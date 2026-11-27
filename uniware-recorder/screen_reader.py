@@ -282,6 +282,7 @@ def read_screen(image: Image.Image) -> list[dict]:
     merged = _split_at_columns(image, merged, char_width, cursor)
     _read_missing_program_numbers(readable, merged, char_width)
     _read_gapped_numbers(readable, merged)
+    _read_missing_list_numbers(readable, merged, char_width, cursor, image)
     for line in merged:
         line.pop("words", None)
     merged.sort(key=lambda line: (line["y"] // 8, line["x"]))
@@ -331,6 +332,73 @@ def _read_gapped_numbers(image: Image.Image, lines: list[dict]):
         digits = "".join(re.sub(r"[^0-9]", "", word["text"]) for word in asyncio.run(_ocr(crop)))
         if len(digits) == len(text):
             line["text"] = digits
+
+
+def _read_missing_list_numbers(image: Image.Image, lines: list[dict], char_width: float, cursor=None, original=None):
+    """Windows' text recognition sometimes drops a whole number in a list
+    row (Prg. 243: "LTD  Unitrade Sjaak van  0 B 26-11-2026" for "... van d
+    743442 0 B ..."), while it is clear on screen. A column of 5+ digit
+    numbers (3+ rows, same left edge) with a row of the list that has
+    nothing in it: that cell is read again, enlarged, and added."""
+    numbers = [line for line in lines if re.fullmatch(r"\d{5,}", line["text"])]
+    columns = []
+    for line in sorted(numbers, key=lambda item: item["x"]):
+        column = next((group for group in columns if abs(group[0]["x"] - line["x"]) <= 4), None)
+        if column is None:
+            columns.append([line])
+        else:
+            column.append(line)
+    added = []
+    for column in columns:
+        if len(column) < 3:
+            continue
+        ys = sorted(line["y"] for line in column)
+        gaps = sorted(ys[index + 1] - ys[index] for index in range(len(ys) - 1))
+        step = gaps[0] if gaps else 26
+        if step < 12:
+            continue
+        left = min(line["x"] for line in column)
+        right = max(line["x"] + (line.get("w") or 0) for line in column)
+        length = max(len(line["text"]) for line in column)
+        # The list's rows: every screen row with text from the column's first
+        # row to one row past its last.
+        row_ys = sorted({line["y"] for line in lines if ys[0] - step * 1.5 <= line["y"] <= ys[-1] + step * 1.5})
+        rows = []
+        for y in row_ys:
+            if not rows or y - rows[-1] > 6:
+                rows.append(y)
+        for y in rows:
+            if any(abs(line["y"] - y) <= 6 for line in column):
+                continue
+            # Only a row of the list (its other cells there), never anything else.
+            others = [line for line in lines if abs(line["y"] - y) <= 6]
+            if len(others) < 2:
+                continue
+            if any(line["x"] < right and line["x"] + (line.get("w") or 0) > left for line in others):
+                continue
+            # The enlarged read is touchy (one pixel more gave "qA3AA2"):
+            # a few cut-outs and sizes; the number they agree on.
+            votes = {}
+            for pad, top, bottom, scale in ((1.0, 6, 25, 3), (0.9, 6, 24, 3), (0.6, 5, 24, 3), (1.0, 6, 24, 4), (1.0, 6, 24, 2)):
+                box = (int(max(0, left - char_width * pad)), int(max(0, y - top)), int(min(image.width, right + char_width * pad)), int(min(image.height, y + bottom)))
+                crop = image.crop(box)
+                crop = crop.resize((crop.width * scale, crop.height * scale), Image.LANCZOS)
+                digits = "".join(re.sub(r"[^0-9]", "", _fix_zeros(word["text"]) if _ZERO_WORD_RE.fullmatch(word["text"]) else word["text"]) for word in asyncio.run(_ocr(crop)))
+                if len(digits) == length:
+                    votes[digits] = votes.get(digits, 0) + 1
+                    if votes[digits] >= 2:
+                        break
+            if not votes:
+                continue
+            digits = max(votes, key=votes.get)
+            cell = (left, y, right, y + 16)
+            added.append({
+                "y": y, "x": round(left), "w": round(right - left), "text": digits,
+                "highlighted": _is_highlighted(original or image, cell),
+                "cursor": _on_cursor(cursor, cell) if cursor is not None else False,
+                "words": [],
+            })
+    lines.extend(added)
 
 
 def _split_at_columns(image, lines: list[dict], char_width: float, cursor) -> list[dict]:
