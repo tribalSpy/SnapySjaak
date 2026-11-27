@@ -2546,7 +2546,49 @@ class ActionRun:
             send_combo(controller, key)
             time.sleep(0.05)
 
+    def _cursor_row_text(self, hwnd, target: str) -> str:
+        _, _, _, _, _, layout = self._read(hwnd, timeout=1.5)
+        rows = _teal_list_cursor(list_items(layout, target))
+        rows = [row for row in rows if "[" not in row["text"] and "▼" not in row["text"]]
+        cursor = [row["text"] for row in rows if row["highlighted"]]
+        return cursor[0] if len(cursor) == 1 else ""
+
+    def _choose_row_by_steps(self, hwnd, controller, target: str, label: str, max_rows: int = 150) -> bool:
+        """Down one row at a time to the end of the list, then Up to its top,
+        each time reading only the cursor row: True once it shows `target`."""
+        self.say(f"{label}: '{target}' not readable on screen -- going through the list row by row")
+        for direction in ("Down", "Up"):
+            previous, same = None, 0
+            for _ in range(max_rows):
+                self._check(hwnd)
+                text = self._cursor_row_text(hwnd, target)
+                if text and value_matches(text, target):
+                    self.say(f"{label}: '{target}' selected ({text[:60]})")
+                    return True
+                # The same cursor row twice after a press: the list's end.
+                same = same + 1 if text and text == previous else 0
+                if same >= 2:
+                    break
+                previous = text
+                send_combo(controller, direction)
+                time.sleep(0.25)
+        return False
+
     def _choose_row(self, hwnd, controller, target: str, label: str):
+        """See _choose_row_fast. A number it can't find: the reader can drop
+        a number on a teal row (743442 right under the cursor read as "LTD
+        Unitrade Sjaak van o B ..."), while the cursor row reads well -- so
+        then the list is walked row by row, looking at the cursor row only."""
+        try:
+            return self._choose_row_fast(hwnd, controller, target, label)
+        except RuntimeError as error:
+            if not target.strip().isdigit() or "is not in the list" not in str(error) or self.stop_requested:
+                raise
+            if self._choose_row_by_steps(hwnd, controller, target, label):
+                return None
+            raise RuntimeError(f"{label}: '{target}' is not in the list today (also walked row by row).") from None
+
+    def _choose_row_fast(self, hwnd, controller, target: str, label: str):
         """Move the highlight in a list to the row showing `target`: read the
         list, count the rows between the highlight and that row, press
         Down/Up that often, read again to check. Rows not on screen: scroll
