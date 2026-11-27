@@ -2620,8 +2620,17 @@ class ActionRun:
                     rows = best
                     highlighted = [index for index, row in enumerate(rows) if row["highlighted"]]
             if not highlighted:
+                # Just opened (a message box still drawing over it): look
+                # again a few times before giving up.
+                blind = getattr(self, "_blind_reads", 0) + 1
+                self._blind_reads = blind
+                if blind <= 4:
+                    time.sleep(0.8)
+                    continue
+                self._blind_reads = 0
                 self._save_problem_screen(image)
                 raise RuntimeError(f"{label}: can't see which row is selected in the list. Stopped (screenshot in outputs).")
+            self._blind_reads = 0
             current = highlighted[0]
             found = find_row(rows, target)
             if found == current:
