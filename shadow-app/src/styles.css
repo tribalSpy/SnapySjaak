@@ -3041,6 +3041,22 @@ button.fin-tile:hover { border-color: var(--fin-series-1); box-shadow: 0 0 14px 
   font-size: 0.78rem;
   font-weight: 700;
   margin-bottom: 3px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ik-cal-arrow {
+  padding: 0 7px;
+  min-height: 0;
+  line-height: 1.3;
+  font-size: 0.95rem;
+  border-radius: 6px;
+}
+
+.ik-cal-arrow:disabled {
+  opacity: 0.35;
+  cursor: default;
 }
 
 .ik-cal-grid {

@@ -21103,10 +21103,25 @@ function IkKpiStrip({ rows, onGrower = null, from = "", to = "", company = "", b
   );
 }
 
+// The calendar's arrows: the period's months one month earlier / later
+// (first of the first month .. last of the last month).
+function inkoopShiftPeriodByMonths(from, to, step) {
+  const shift = (iso) => {
+    const [year, month] = String(iso).split("-").map(Number);
+    const date = new Date(year, month - 1 + step, 1);
+    return { year: date.getFullYear(), month: date.getMonth() + 1 };
+  };
+  const first = shift(from);
+  const last = shift(to);
+  const pad = (number) => String(number).padStart(2, "0");
+  const lastDay = new Date(last.year, last.month, 0).getDate();
+  return { from: `${first.year}-${pad(first.month)}-01`, to: `${last.year}-${pad(last.month)}-${pad(lastDay)}` };
+}
+
 // Small heat-map months: a square per day coloured by matched %, the
 // numbers in the tooltip. Click: that day; shift-click: up to that day;
 // click it again: the whole period.
-function IkMiniCalendar({ rows, from, to, day, onDay }) {
+function IkMiniCalendar({ rows, from, to, day, onDay, onShift = null }) {
   const byDate = new Map();
   for (const row of rows || []) byDate.set(row.date, [...(byDate.get(row.date) || []), row]);
   // Every month of the period (a year for one grower), side by side in a
@@ -21131,7 +21146,11 @@ function IkMiniCalendar({ rows, from, to, day, onDay }) {
         const count = new Date(year, monthNumber, 0).getDate();
         return (
           <div key={month} className="ik-cal-month">
-            <div className="ik-cal-title">{new Date(year, monthNumber - 1, 1).toLocaleDateString("en-GB", { month: "short", year: "numeric" })}</div>
+            <div className="ik-cal-title">
+              {onShift && month === months[0] && <button type="button" className="ik-cal-arrow" title="The month before" onClick={() => onShift(-1)}>‹</button>}
+              <span>{new Date(year, monthNumber - 1, 1).toLocaleDateString("en-GB", { month: "short", year: "numeric" })}</span>
+              {onShift && month === months[months.length - 1] && <button type="button" className="ik-cal-arrow" title="The month after" disabled={month >= inkoopMonthStart(localDateIso())} onClick={() => onShift(1)}>›</button>}
+            </div>
             <div className="ik-cal-grid">
               {["M", "T", "W", "T", "F", "S", "S"].map((label, index) => <span key={`h${index}`} className="ik-cal-head">{label}</span>)}
               {Array.from({ length: blanks }, (_, index) => <span key={`b${index}`} />)}
@@ -21721,7 +21740,7 @@ function InkoopTraceWorkspace({ bar, setBar, overview, company, onOpenTrackTrace
           )}
         </div>
         <div className="data-table-card ik-card">
-          <IkMiniCalendar rows={calendarRows} from={bar.from} to={bar.to} day={bar.day} onDay={(day) => setBar((current) => ({ ...current, day }))} />
+          <IkMiniCalendar rows={calendarRows} from={bar.from} to={bar.to} day={bar.day} onDay={(day) => setBar((current) => ({ ...current, day }))} onShift={(step) => setBar((current) => ({ ...current, ...inkoopShiftPeriodByMonths(current.from, current.to, step), day: null }))} />
         </div>
       </div>
       <IkTraceTable rows={rows} from={from} to={to} company={company} bar={bar} setBar={setBar} onOpenTrackTrace={onOpenTrackTrace} onResolved={() => overview.reload?.()} />
@@ -22738,7 +22757,7 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
     <div className="ik-tt">
       <aside className="ik-tt-rail">
         <div className="data-table-card ik-card">
-          <IkMiniCalendar rows={calendarRows} from={bar.from} to={bar.to} day={bar.day} onDay={(day) => setBar((current) => ({ ...current, day }))} />
+          <IkMiniCalendar rows={calendarRows} from={bar.from} to={bar.to} day={bar.day} onDay={(day) => setBar((current) => ({ ...current, day }))} onShift={(step) => setBar((current) => ({ ...current, ...inkoopShiftPeriodByMonths(current.from, current.to, step), day: null }))} />
           <div className="ik-open-basis" role="group" aria-label="Open money counts">
             <span className="muted">Open €:</span>
             <button type="button" className={`ik-chip${openWithConnect ? "" : " on"}`} onClick={() => chooseOpenWithConnect(false)} aria-pressed={!openWithConnect}
