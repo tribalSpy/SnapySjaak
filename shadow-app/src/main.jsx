@@ -3056,6 +3056,16 @@ function financeAuditFactuurCheckLabels(row, invoiceDocuments) {
   };
 }
 
+// How many of a sending's factuur numbers (its categories' own, second set
+// and extra facturen) have their factuur PDF in -- on any sending, as the
+// daily fetch counts them. { have, total, missing }.
+function financeAuditGroupFactuurCount(group, invoiceDocuments) {
+  const have = new Set((Array.isArray(invoiceDocuments) ? invoiceDocuments : []).map((doc) => normalizeUkdocsMatchToken(doc.invoice_number)).filter(Boolean));
+  const wanted = [...new Set(group.rows.flatMap((row) => ukdocsPrintInvoiceTokens(`${row.factuur_nummer || ""} ${row.extra_invoices || ""}`)))];
+  const missing = wanted.filter((token) => !have.has(token));
+  return { have: wanted.length - missing.length, total: wanted.length, missing };
+}
+
 function financeAuditGroupInvoiceStatus(group, invoiceDocuments) {
   const docs = Array.isArray(invoiceDocuments) ? invoiceDocuments : [];
   let anyChecked = false;
@@ -5694,6 +5704,8 @@ function UkdocsPage({ currentUser, onNavigate }) {
                 {financeAuditGroups.map((group) => {
                   const isExpanded = financeAuditExpanded.has(group.shipment_id);
                   const invoiceStatus = financeAuditGroupInvoiceStatus(group, state?.finance_audit_invoice_documents);
+                  const factuurCount = financeAuditGroupFactuurCount(group, state?.finance_audit_invoice_documents);
+                  const allIn = factuurCount.have === factuurCount.total;
                   return (
                     <React.Fragment key={group.shipment_id}>
                       <tr
@@ -5717,11 +5729,17 @@ function UkdocsPage({ currentUser, onNavigate }) {
                           {group.factuur_nummers.join("/") || "-"}
                           {invoiceStatus !== "none" && (
                             <span
-                              className={`ukdocs-status-badge ${invoiceStatus === "match" ? "success" : "danger"}`}
-                              title="Factuur check across this sending's categories"
+                              className={`ukdocs-status-badge ${invoiceStatus === "mismatch" ? "danger" : allIn ? "success" : "info"}`}
+                              title={`Factuur check across this sending's categories -- ${factuurCount.have} of ${factuurCount.total} factuur PDF(s) in${factuurCount.missing.length ? `; still missing: ${factuurCount.missing.join(", ")}` : ""}`}
                             >
-                              {invoiceStatus === "match" ? "Factuur OK" : "Factuur MISMATCH"}
+                              {invoiceStatus === "match" ? "Factuur OK" : "Factuur MISMATCH"}{factuurCount.total ? ` ${factuurCount.have}/${factuurCount.total}` : ""}
                             </span>
+                          )}
+                          {invoiceStatus === "none" && factuurCount.total > 0 && (
+                            <span className="ukdocs-status-badge muted" title={`No factuur PDF in yet -- missing: ${factuurCount.missing.join(", ")}`}>Factuur 0/{factuurCount.total}</span>
+                          )}
+                          {invoiceStatus !== "none" && !allIn && (
+                            <div className="fa-mismatch-reason" title="These factuur numbers have no PDF yet (the daily fetch asks for them again)">Missing: {factuurCount.missing.join(", ")}</div>
                           )}
                           {invoiceStatus === "mismatch" && group.rows.map((row) => {
                             // The reason (line by line): just found, or the
