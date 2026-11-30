@@ -3951,8 +3951,15 @@ function financeAuditNeededInvoices(state, { from = addDaysToIsoDate(localDateIs
       ];
       for (const group of groups) {
         if (!group.invoice_numbers.length) continue;
+        // The customer's other Uniware codes: the recorder tries them when a
+        // factuur isn't under the first (Glendale: I GM K, then I GM W).
+        const otherRefs = [...new Set([
+          mainRef, String(shipment.extra_factuur_ref || "").trim(), String(customer?.uniware_factuur_ref_extra || "").trim(),
+          String(shipment.second_factuur_ref || "").trim(), String(customer?.uniware_factuur_ref_second || "").trim(),
+        ].filter(Boolean))].filter((ref) => ref !== group.ref);
         const entry = {
           ref: group.ref,
+          other_refs: otherRefs,
           invoice_numbers: group.invoice_numbers,
           shipment_id: shipment.id,
           category,

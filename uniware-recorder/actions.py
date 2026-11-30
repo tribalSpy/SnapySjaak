@@ -104,6 +104,10 @@ def save_action(action: dict):
     temp.replace(path)
 
 
+# About a month of factuur numbers (Uniware numbers some 900 a week): the
+# row-by-row search never goes further than that past the wanted factuur.
+MONTH_OF_FACTUREN = 4000
+
 DATE_WORDS = ("today", "tomorrow", "yesterday", "next_workday", "last_workday")
 
 
@@ -1632,6 +1636,10 @@ class ActionRun:
                         break
             if source is None:
                 source = dump_file_of_window(pid, title, self.started.timestamp(), extra, self.used_dump_files)
+                # Never an old tab's file, however it was found (743496 got
+                # the old view13lsuu9d.pdf = factuur 742561 this way).
+                if source is not None and (source.name.lower() in skipped_old or old_file(source.name)):
+                    source = None
             if source is None:
                 if time.time() - started > max_wait + 30:
                     raise RuntimeError(f"{label}: could not find the file shown in '{title}'. Tell which folder it is in under Edit (Uniware saves its dump in).")
@@ -2546,6 +2554,22 @@ class ActionRun:
             send_combo(controller, key)
             time.sleep(0.05)
 
+    def _list_has_unread_rows(self, hwnd, target: str) -> bool:
+        """The list on screen has a row without a readable number of the
+        target's length (a gap in the number column): only then can the
+        target hide in it."""
+        _, _, _, _, _, layout = self._read(hwnd, timeout=1.5)
+        rows = _teal_list_cursor(list_items(layout, target))
+        pattern = r"(?<!\d)\d{%d}(?!\d)" % len(target)
+        with_number = [row for row in rows if re.search(pattern, row["text"])]
+        if len(with_number) < 3:
+            return True
+        if any(not re.search(pattern, row["text"]) for row in rows[rows.index(with_number[0]):rows.index(with_number[-1]) + 1]):
+            return True
+        gaps = sorted(rows[index + 1]["y"] - rows[index]["y"] for index in range(rows.index(with_number[0]), rows.index(with_number[-1])))
+        step = gaps[len(gaps) // 2] if gaps else 0
+        return bool(step) and any(gap > 1.6 * step for gap in gaps)
+
     def _cursor_row_text(self, hwnd, target: str) -> str:
         _, _, _, _, _, layout = self._read(hwnd, timeout=1.5)
         rows = _teal_list_cursor(list_items(layout, target))
@@ -2557,6 +2581,7 @@ class ActionRun:
         """Down one row at a time to the end of the list, then Up to its top,
         each time reading only the cursor row: True once it shows `target`."""
         self.say(f"{label}: '{target}' not readable on screen -- going through the list row by row")
+        wanted = int(target)
         for direction in ("Down", "Up"):
             previous, same = None, 0
             for _ in range(max_rows):
@@ -2565,6 +2590,12 @@ class ActionRun:
                 if text and value_matches(text, target):
                     self.say(f"{label}: '{target}' selected ({text[:60]})")
                     return True
+                # About a month of facturen past the wanted one (some 4000
+                # numbers): it isn't further this way.
+                number = next((int(found) for found in re.findall(r"(?<!\d)\d{%d}(?!\d)" % len(target), text or "")), None)
+                if number is not None and abs(number - wanted) > MONTH_OF_FACTUREN and ((direction == "Down" and number < wanted) or (direction == "Up" and number > wanted)):
+                    self.say(f"{label}: at {number} -- more than a month past {target} going {direction.lower()}, not further")
+                    break
                 # The same cursor row twice after a press: the list's end.
                 same = same + 1 if text and text == previous else 0
                 if same >= 2:
@@ -2583,6 +2614,8 @@ class ActionRun:
             return self._choose_row_fast(hwnd, controller, target, label)
         except RuntimeError as error:
             if not target.strip().isdigit() or "is not in the list" not in str(error) or self.stop_requested:
+                raise
+            if not self._list_has_unread_rows(hwnd, target):
                 raise
             if self._choose_row_by_steps(hwnd, controller, target, label):
                 return None
@@ -2773,6 +2806,9 @@ class ActionRun:
                 items.append({
                     "key": number,
                     "ref": ref,
+                    # Tried in turn when the factuur isn't under ref.
+                    "other_refs": [str(other).strip() for other in entry.get("other_refs") or [] if str(other).strip() and str(other).strip() != ref],
+                    "date": str(entry.get("date") or ""),
                     "row": len(items) + 1,
                     "type": "factuur",
                     "label": "",
@@ -2939,8 +2975,20 @@ class ActionRun:
             self.current_item = (settings["list"], item["key"])
             self.say(f"{label}: ({position}/{len(items)}) {settings['field']} = {item['key']}")
             files_before = len(self.exported_files)
+            refs = [str(item.get("ref") or "")] + [ref for ref in item.get("other_refs") or [] if ref]
             try:
-                self._run_steps(hwnd, controller, steps, start, end, None)
+                for ref_index, ref in enumerate(refs):
+                    if ref_index:
+                        # Not under the first code: the customer's next one.
+                        self.values["ref"] = ref
+                        self.say(f"{label}: {item['key']} not under {refs[ref_index - 1]} -- trying {ref}")
+                        self._recover_for_next_item(hwnd, controller, steps)
+                    try:
+                        self._run_steps(hwnd, controller, steps, start, end, None)
+                        break
+                    except RuntimeError as not_there:
+                        if "is not in the list" not in str(not_there) or ref_index == len(refs) - 1 or self.stop_requested:
+                            raise
             except Exception as error:
                 data = load_day_list(settings["list"])
                 entry = day_list_item(data, item["key"])
