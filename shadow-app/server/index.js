@@ -6,6 +6,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { spawn, execSync, fork } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { AsyncLocalStorage } from "node:async_hooks";
 import zlib from "node:zlib";
 import readline from "node:readline";
 import { Readable } from "node:stream";
@@ -96,10 +97,10 @@ import {
   getInkoopPeriodReport,
   inkoopDataTableDefinitions,
   queryInkoopDataTable,
-  markInkoopMatchDaysPending,
+  markInkoopMatchDaysPending as dbMarkInkoopMatchDaysPending,
   getInkoopMatchedLotRows,
   prioritizeInkoopMatchDays,
-  markStaleInkoopMatchDays,
+  markStaleInkoopMatchDays as dbMarkStaleInkoopMatchDays,
   getInkoopDatesForSuppliers,
   saveInkoopDayIssues,
   getInkoopDayIssues,
@@ -116,6 +117,10 @@ import {
   failInkoopMatchDay,
   retryFailedInkoopMatchDays,
   getInkoopMatchStatus,
+  addInkoopComparisonLog,
+  getInkoopComparisonLog,
+  pruneInkoopComparisonLog,
+  getInkoopComparisonQueue,
   refreshInkoopInvoiceTotals,
   countInkoopInvoiceTotals,
   markInkoopInvoiceTotalsFilled,
@@ -8195,7 +8200,7 @@ async function runInkoopAi2BoxesRefresh() {
     }
     if (dates.size) {
       bumpInkoopMatchVersion();
-      await markInkoopMatchDaysPending([...dates].sort());
+      await markInkoopMatchDaysPending([...dates].sort(), { why: "AI2 nota's read: boxes / referentie / credit numbers filled in on invoice lines" });
       kickInkoopMatchWorker();
     }
   } catch (error) {
@@ -12235,7 +12240,7 @@ async function requeueInkoopDaysHoldingLotsOf(result, date) {
     if (!foreign.length) return;
     const present = await getInkoopStoredLotDays(foreign, ["only_in_erp"]);
     const days = [...new Set([...present].map((key) => key.split("|")[1]))].filter((day) => day <= localDateIso());
-    if (days.length) await markInkoopMatchDaysPending(days);
+    if (days.length) await markInkoopMatchDaysPending(days, { why: `The comparison of ${date} matched lots stored on these days: they are compared again` });
   } catch (error) {
     console.warn(`Inkoop ${date}: re-queuing the days of its lots failed:`, error instanceof Error ? error.message : error);
   }
@@ -13283,6 +13288,42 @@ async function computeInkoopDays(state, from, to) {
   return days;
 }
 
+// The comparison's log book (Inkoop Settings > Log book): who / what put
+// days in the queue and why. A page request carries its user and route,
+// a job its name (inkoopLogContext); the comparison itself is "comparison".
+const inkoopLogContext = new AsyncLocalStorage();
+
+function logInkoopComparison({ kind = "queued", days = 0, dates = null, why = "", what = "", durationMs = null, detail = null } = {}) {
+  if (!isDatabaseEnabled()) return;
+  const context = inkoopLogContext.getStore() || {};
+  const sorted = Array.isArray(dates) ? [...new Set(dates.map(inkoopIsoDate).filter(Boolean))].sort() : [];
+  addInkoopComparisonLog({
+    kind,
+    who: context.who || (INKOOP_MATCH_CHILD ? "comparison" : "system"),
+    what: what || context.what || "",
+    why: why || context.why || "",
+    days,
+    from: sorted[0] || null,
+    to: sorted[sorted.length - 1] || null,
+    durationMs,
+    detail,
+  }).catch((error) => console.error("Inkoop log book:", error instanceof Error ? error.message : error));
+}
+
+// Days put in the queue (again) -- logged with who and why.
+async function markInkoopMatchDaysPending(dates, { why = "", ...options } = {}) {
+  const count = await dbMarkInkoopMatchDaysPending(dates, options);
+  if (count) logInkoopComparison({ kind: "queued", days: count, dates, why });
+  return count;
+}
+
+// Days compared with other master data put in the queue -- logged.
+async function markStaleInkoopMatchDays(fingerprint, why = "") {
+  const count = await dbMarkStaleInkoopMatchDays(fingerprint);
+  if (count) logInkoopComparison({ kind: "queued", days: count, why: why || "Inkoop master data changed: every day compared with the older master data is redone", detail: { all_days: true } });
+  return count;
+}
+
 let inkoopMatchWorker = null;
 let inkoopMatchWorkerAgain = false;
 let inkoopMatchWorkerCurrent = "";
@@ -13355,7 +13396,22 @@ function kickInkoopMatchWorker() {
     inkoopMatchWorkerAgain = true;
     return;
   }
-  inkoopMatchWorker = (async () => {
+  inkoopMatchWorker = inkoopLogContext.run({ who: "comparison", what: "background comparison" }, async () => {
+    // One run (until the queue is empty) is one line in the log book: when
+    // it started, how many days, how long, which failed.
+    const run = { started: 0, done: 0, dates: [], failed: [], slowest: null };
+    const logRun = (kind) => {
+      if (!run.started) return;
+      logInkoopComparison({
+        kind,
+        days: run.done,
+        dates: run.dates,
+        what: kind === "run_progress" ? `${run.done} day(s) compared so far` : `${run.done} day(s) compared`,
+        why: run.failed.length ? `${run.failed.length} failed: ${run.failed.slice(0, 10).map((item) => `${item.date} (${item.error})`).join("; ")}` : "",
+        durationMs: Date.now() - run.started,
+        detail: { failed: run.failed.slice(0, 50), slowest: run.slowest },
+      });
+    };
     try {
       do {
         inkoopMatchWorkerAgain = false;
@@ -13363,6 +13419,12 @@ function kickInkoopMatchWorker() {
           await inkoopWaitForQuietServer();
           const job = await claimNextInkoopMatchDay();
           if (!job) break;
+          if (!run.started) {
+            run.started = Date.now();
+            const queue = await getInkoopComparisonQueue().catch(() => null);
+            const waiting = Number(queue?.pending?.count || 0) + 1;
+            logInkoopComparison({ kind: "run_started", days: waiting, dates: [job.date], what: `starts with ${job.date}`, why: `${waiting} day(s) waiting` });
+          }
           inkoopMatchWorkerCurrent = job.date;
           const started = Date.now();
           try {
@@ -13373,7 +13435,14 @@ function kickInkoopMatchWorker() {
           } catch (error) {
             console.error(`Inkoop comparison of ${job.date} failed:`, error instanceof Error ? error.message : error);
             await failInkoopMatchDay(job.date, job.generation, error instanceof Error ? error.message : String(error)).catch(() => {});
+            run.failed.push({ date: job.date, error: (error instanceof Error ? error.message : String(error)).slice(0, 200) });
           }
+          run.done += 1;
+          run.dates.push(job.date);
+          const tookMs = Date.now() - started;
+          if (!run.slowest || tookMs > run.slowest.ms) run.slowest = { date: job.date, ms: tookMs };
+          // A long backlog: a line every 100 days, so it's seen moving.
+          if (run.done % 100 === 0) logRun("run_progress");
           inkoopMatchWorkerCurrent = "";
           // A day's comparison holds the whole server (one thread) while it
           // runs: a pause of at least 1.5 s and 1.5x the day's time before
@@ -13385,25 +13454,29 @@ function kickInkoopMatchWorker() {
           await new Promise((resolve) => setTimeout(resolve, INKOOP_MATCH_CHILD ? 100 : Math.max(500, Math.min(10000, took))));
         }
       } while (inkoopMatchWorkerAgain);
+      logRun("run_finished");
     } catch (error) {
       console.error("Inkoop comparison worker stopped:", error instanceof Error ? error.message : error);
+      run.failed.push({ date: inkoopMatchWorkerCurrent || "", error: `worker stopped: ${(error instanceof Error ? error.message : String(error)).slice(0, 200)}` });
+      logRun("run_stopped");
     } finally {
       inkoopMatchWorker = null;
       inkoopMatchWorkerCurrent = "";
     }
-  })();
+  });
 }
 
 // After an upload: the days it touched plus the match tolerance either side
 // are to do again.
-async function refreshInkoopDaySummariesForDates(dates) {
+async function refreshInkoopDaySummariesForDates(dates, why = "") {
   const days = [...new Set((dates || []).map(inkoopIsoDate).filter(Boolean))].sort();
   if (!days.length) return;
   const from = addDaysToIsoDate(days[0], -INKOOP_DAY_TOLERANCE_DAYS);
   const to = addDaysToIsoDate(days[days.length - 1], INKOOP_DAY_TOLERANCE_DAYS);
   const lastDay = to < localDateIso() ? to : localDateIso();
   if (from <= lastDay) {
-    await markInkoopMatchDaysPending(inkoopDatesBetween(from, lastDay));
+    const span = days.length > 1 ? `${days[0]} .. ${days[days.length - 1]}` : days[0];
+    await markInkoopMatchDaysPending(inkoopDatesBetween(from, lastDay), { why: why || `Data of ${days.length} day(s) changed (${span}): those days +- ${INKOOP_DAY_TOLERANCE_DAYS} are compared again` });
     kickInkoopMatchWorker();
   }
 }
@@ -13421,6 +13494,11 @@ function inkoopDatesBetween(from, to) {
 // have no row yet are added, days compared with other master data are to do
 // again, invoice totals are filled the first time -- then the worker starts.
 async function startInkoopMatchPipeline() {
+  return inkoopLogContext.run({ who: "system", what: "server start" }, startInkoopMatchPipelineNow);
+}
+
+async function startInkoopMatchPipelineNow() {
+  await pruneInkoopComparisonLog(90).catch(() => {});
   try {
     await resetRunningInkoopMatchDays();
     await cleanDuplicateInkoopInvoiceCopies();
@@ -13428,9 +13506,10 @@ async function startInkoopMatchPipeline() {
     // Levering BB already stored: brief numbers filled in / kept next to
     // Connect's own (only lots that changed are compared again).
     const leveringChanged = await applyInkoopLeveringBbBridge();
-    if (leveringChanged.length) await refreshInkoopDaySummariesForDates(leveringChanged.map((row) => row.erp_date));
+    if (leveringChanged.length) await refreshInkoopDaySummariesForDates(leveringChanged.map((row) => row.erp_date), "Server start: Levering BB brief numbers filled in on stored lots");
     const added = await ensureInkoopMatchDaysForData();
-    const stale = await markStaleInkoopMatchDays(await inkoopCurrentFingerprint());
+    if (added) logInkoopComparison({ kind: "queued", days: added, why: "Server start: days with data that had never been compared" });
+    const stale = await markStaleInkoopMatchDays(await inkoopCurrentFingerprint(), "Server start: days compared with other master data (or an older version of the match rules) are redone");
     if (added || stale) console.log(`Inkoop comparison: ${added} new day(s), ${stale} to redo with current master data.`);
     if (!(await countInkoopInvoiceTotals())) {
       const filled = await refreshInkoopInvoiceTotals(null);
@@ -13451,7 +13530,7 @@ async function cleanInkoopVirtualErpLines() {
   console.log(`Inkoop: ${removed.length} virtual Connect line(s) (VIRTST) removed.`);
   inkoopSummaryCache.clear();
   bumpInkoopMatchVersion();
-  await refreshInkoopDaySummariesForDates(removed.map((row) => row.erp_date));
+  await refreshInkoopDaySummariesForDates(removed.map((row) => row.erp_date), `${removed.length} virtual Connect line(s) (VIRTST) removed`);
   return removed.length;
 }
 
@@ -13462,14 +13541,14 @@ async function cleanDuplicateInkoopInvoiceCopies() {
   console.log(`Inkoop: ${numbers.length} duplicate invoice copy/copies removed (${removed.length} line(s)): ${numbers.slice(0, 20).join(", ")}`);
   inkoopSummaryCache.clear();
   bumpInkoopMatchVersion();
-  await refreshInkoopDaySummariesForDates(removed.map((row) => row.invoice_date));
+  await refreshInkoopDaySummariesForDates(removed.map((row) => row.invoice_date), `${numbers.length} duplicate invoice copy/copies removed`);
   return numbers.length;
 }
 
 // Master data written: days compared with the old master data are to do.
-async function markInkoopMatchDaysStaleForCurrentState() {
+async function markInkoopMatchDaysStaleForCurrentState(why = "") {
   if (!isDatabaseEnabled()) return;
-  const stale = await markStaleInkoopMatchDays(await inkoopCurrentFingerprint());
+  const stale = await markStaleInkoopMatchDays(await inkoopCurrentFingerprint(), why);
   if (stale) kickInkoopMatchWorker();
 }
 
@@ -13900,7 +13979,7 @@ async function requeueWideInkoopHandPairs() {
   }
   const existing = await existingInkoopMatchDates([...all]);
   if (existing.length) {
-    await markInkoopMatchDaysPending(existing);
+    await markInkoopMatchDaysPending(existing, { why: `${pairs} hand link(s) wider than the window: their days are compared again` });
     kickInkoopMatchWorker();
   }
   console.log(`Inkoop: ${pairs} hand link(s) wider than the window -- ${existing.length} day(s) compared again so they count.`);
@@ -16374,7 +16453,7 @@ async function writeInkoopState(state, { targeted = null } = {}) {
   refreshInkoopInvoiceNameCodesLater();
   // Changed master data: the stored comparison of every day is redone in
   // the background (nothing happens when only the import history changed).
-  const everyDay = () => markInkoopMatchDaysStaleForCurrentState().catch((error) => console.error("Marking Inkoop days to redo failed:", error instanceof Error ? error.message : error));
+  const everyDay = () => markInkoopMatchDaysStaleForCurrentState("Inkoop master data saved: every day compared with the older master data is redone").catch((error) => console.error("Marking Inkoop days to redo failed:", error instanceof Error ? error.message : error));
   if (!targeted) {
     everyDay();
     return;
@@ -16404,10 +16483,10 @@ async function markInkoopMatchDaysForGrowerChange({ oldFingerprint, glns = [], f
     for (let shift = -INKOOP_DAY_TOLERANCE_DAYS; shift <= INKOOP_DAY_TOLERANCE_DAYS; shift += 1) around.add(addDaysToIsoDate(date, shift));
   }
   const dates = await existingInkoopMatchDates([...around]);
-  if (dates.length) await markInkoopMatchDaysPending(dates);
+  if (dates.length) await markInkoopMatchDaysPending(dates, { why: `Grower links changed (${codeList.length} code(s), ${growerCount} grower(s)): only their days are compared again` });
   const kept = await restampInkoopMatchDays(oldFingerprint, newFingerprint, dates);
   // Days already out of date before (another change) stay to be redone.
-  const others = await markStaleInkoopMatchDays(newFingerprint);
+  const others = await markStaleInkoopMatchDays(newFingerprint, "Grower links changed: days already out of date are redone too");
   console.log(`Inkoop: grower links changed -- ${dates.length} day(s) compared again (${codeList.length} code(s), ${growerCount} grower(s)), ${kept} day(s) kept${others ? `, ${others} older day(s) also redone` : ""}.`);
   if (dates.length || others) kickInkoopMatchWorker();
 }
@@ -25942,6 +26021,10 @@ async function handleApi(req, res, url) {
     requestUser = { username: "recorder", role: "viewer", permissions: [PERMISSIONS.INKOOP_VIEW] };
     url.pathname = agentInkoopRoute;
   }
+  {
+    const logContext = inkoopLogContext.getStore();
+    if (logContext && requestUser?.username) logContext.who = requestUser.username;
+  }
   // The recorder fetched and sent a day's file successfully: that file of
   // that day counts as in ("fetched:<file>"), also when none of its rows
   // landed on the day itself (they belong to the days around it).
@@ -29669,11 +29752,27 @@ async function handleApi(req, res, url) {
     return;
   }
 
+  // The comparison's log book (Inkoop Settings > Log book): who / what put
+  // days in the queue and why, every run of the worker, and the queue now.
+  if (url.pathname === "/api/inkoop/comparison-log" && req.method === "GET") {
+    if (!requirePermission(res, requestUser, PERMISSIONS.INKOOP_VIEW)) {
+      return;
+    }
+    const [entries, queue, status] = await Promise.all([
+      getInkoopComparisonLog({ limit: Number(url.searchParams.get("limit")) || 300, kind: url.searchParams.get("kind") || "" }),
+      getInkoopComparisonQueue(),
+      getInkoopMatchStatus(),
+    ]);
+    sendJson(res, 200, { entries, queue, status, child: Boolean(inkoopMatchChild?.connected), now: new Date().toISOString() });
+    return;
+  }
+
   if (url.pathname === "/api/inkoop/match-retry" && req.method === "POST") {
     if (!requireAnyPermission(res, requestUser, [PERMISSIONS.INKOOP_VIEW, PERMISSIONS.UKDOCS_VIEW])) {
       return;
     }
     const retried = await retryFailedInkoopMatchDays();
+    if (retried) logInkoopComparison({ kind: "queued", days: retried, why: "Retry failed days (button)" });
     kickInkoopMatchWorker();
     sendJson(res, 200, { retried, ...(await getInkoopMatchStatus()), current: inkoopMatchWorkerCurrent });
     return;
@@ -31148,7 +31247,7 @@ async function handleApi(req, res, url) {
             pending.push(day.date);
           }
         }
-        if (missingSummary.length) await markInkoopMatchDaysPending(missingSummary);
+        if (missingSummary.length) await markInkoopMatchDaysPending(missingSummary, { why: "Calendar opened: these days had no calendar figures yet" });
         if (pending.length) {
           await prioritizeInkoopMatchDays(pending);
           kickInkoopMatchWorker();
@@ -32507,7 +32606,7 @@ async function handleApi(req, res, url) {
     inkoopGrowerDirectoryCache = null;
     bumpInkoopMatchVersion();
     const directory = await inkoopGrowerDirectory(await readInkoopState());
-    const days = isDatabaseEnabled() ? await markStaleInkoopMatchDays(`relearn-${Date.now()}`) : 0;
+    const days = isDatabaseEnabled() ? await markStaleInkoopMatchDays(`relearn-${Date.now()}`, "Relearn growers (button): every day is compared again") : 0;
     kickInkoopMatchWorker();
     sendJson(res, 200, {
       linked: directory.suppliers.filter((supplier) => supplier.codes.length).length,
@@ -34273,8 +34372,13 @@ async function serveWarehouseStatic(req, res, url) {
   createReadStream(resolvedPath).pipe(res);
 }
 
-const server = http.createServer((req, res) => {
+// Each request carries who / what for the comparison's log book.
+const server = http.createServer((req, res) => inkoopLogContext.run({ who: "", what: "" }, () => handleHttpRequest(req, res)));
+
+function handleHttpRequest(req, res) {
   const url = new URL(req.url || "/", `http://${req.headers.host || "127.0.0.1"}`);
+  const logContext = inkoopLogContext.getStore();
+  if (logContext) logContext.what = `${req.method} ${url.pathname}`;
   // Running API requests, for the memory watch (which request was busy
   // when the container grew).
   if (url.pathname.startsWith("/api/")) {
@@ -34320,7 +34424,7 @@ const server = http.createServer((req, res) => {
   serveStatic(req, res, url).catch((error) => {
     sendJson(res, 500, { error: error instanceof Error ? error.message : String(error) });
   });
-});
+}
 
 const port = Number(process.env.PORT || 4174);
 const host = process.env.HOST || "0.0.0.0";
@@ -34669,7 +34773,7 @@ async function startServer() {
       }
       return;
     }
-    const result = await jobFn();
+    const result = await inkoopLogContext.run({ who: "system", what: `job: ${jobName}` }, jobFn);
     if (result?.skipped) {
       console.log(`Online job "${jobName}" skipped: ${result.reason || "not configured"}.`);
     } else if (result && result.ok === false) {
@@ -34910,7 +35014,7 @@ async function startServer() {
     if (systemMode.mode !== "backup") {
       return;
     }
-    const result = await jobFn();
+    const result = await inkoopLogContext.run({ who: "system", what: `job: ${jobName}` }, jobFn);
     if (result?.skipped) {
       console.log(`Backup job "${jobName}" skipped: ${result.reason || "not configured"}.`);
     } else if (result && result.ok === false) {

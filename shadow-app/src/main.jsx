@@ -24613,6 +24613,7 @@ const INKOOP_SETUP_TILES = [
   ["data", "Data", "Every stored table"],
   ["king", "Import naar King", "Journal posts and PDFs to King"],
   ["settings", "Settings", "Master data, facturation groups, start fresh"],
+  ["logbook", "Log book", "Why the comparison ran: what, who, when"],
 ];
 const INKOOP_CLASSIC_TILES = [
   ["calendar", "Calendar (classic)", "The month calendar and the day's result tables"],
@@ -24659,6 +24660,144 @@ function InkoopMenu({ onOpen, monthRows }) {
           {figure[key] && <span className="ik-tile-figure">{figure[key]}</span>}
         </button>
       ))}
+    </div>
+  );
+}
+
+// The comparison's log book: every time days were put in the queue (who,
+// why, which days) and every run of the background comparison (how many
+// days, how long, which failed) -- plus the queue right now, so "is it
+// stuck?" is answered at a glance.
+const INKOOP_LOG_KINDS = {
+  queued: ["Queued", "info"],
+  run_started: ["Run started", "muted"],
+  run_progress: ["Running", "muted"],
+  run_finished: ["Run finished", "success"],
+  run_stopped: ["Run stopped", "danger"],
+};
+
+function formatInkoopLogTime(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  const pad = (number) => String(number).padStart(2, "0");
+  return `${pad(date.getDate())}-${pad(date.getMonth() + 1)}-${date.getFullYear()} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+function formatInkoopLogDuration(ms) {
+  const value = Number(ms);
+  if (!Number.isFinite(value) || value <= 0) return "";
+  const seconds = Math.round(value / 1000);
+  if (seconds < 60) return `${seconds} s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes} min ${seconds % 60} s`;
+  return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+}
+
+function formatInkoopLogDay(iso) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ""));
+  return match ? `${match[3]}-${match[2]}-${match[1]}` : String(iso || "");
+}
+
+function InkoopComparisonLogTab() {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState("");
+  const [kind, setKind] = useState("");
+  const [who, setWho] = useState("");
+  const [open, setOpen] = useState(null);
+  useEffect(() => {
+    let cancelled = false;
+    const load = () => apiJson(`/api/inkoop/comparison-log?limit=500${kind ? `&kind=${encodeURIComponent(kind)}` : ""}`)
+      .then((payload) => { if (!cancelled) { setData(payload); setError(""); } })
+      .catch((loadError) => { if (!cancelled) setError(loadError.message); });
+    load();
+    const timer = setInterval(load, 15000);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [kind]);
+  const entries = (data?.entries || []).filter((entry) => !who || entry.who === who);
+  const people = [...new Set((data?.entries || []).map((entry) => entry.who).filter(Boolean))].sort();
+  const queue = data?.queue;
+  const pending = Number(queue?.pending?.count || 0);
+  const running = queue?.running || [];
+  const lastDone = queue?.last_done;
+  const lastDoneAgoMin = lastDone?.computed_at ? (Date.parse(data.now) - Date.parse(lastDone.computed_at)) / 60000 : null;
+  // Waiting days and nothing finished for 15 minutes: looks stuck.
+  const stuck = (pending > 0 || running.length > 0) && (lastDoneAgoMin == null || lastDoneAgoMin > 15);
+  const failed = data?.status?.failed || [];
+  return (
+    <div className="data-table-card">
+      <div className="section-header"><h2>Log book: Inkoop comparison</h2></div>
+      <p className="sidebar-note">Every time days were put in the queue to compare again (who did it, from where, why, which days), and every run of the background comparison (how many days, how long, which failed). Kept 90 days; refreshes every 15 s.</p>
+      {error && <div className="notice danger">{error}</div>}
+      {data && (
+        <div className="ukdocs-badge-row" style={{ display: "flex", flexWrap: "wrap", gap: 8, margin: "8px 0 12px" }}>
+          <span className={`ukdocs-status-badge ${stuck ? "danger" : pending || running.length ? "info" : "success"}`}>
+            {stuck ? "Looks stuck" : pending || running.length ? "Busy" : "Idle"}
+          </span>
+          <span className="ukdocs-status-badge muted">
+            Waiting: {pending} day(s){pending ? ` (${formatInkoopLogDay(queue?.pending?.first_date)} .. ${formatInkoopLogDay(queue?.pending?.last_date)}, oldest queued ${formatInkoopLogTime(queue?.pending?.oldest_queued_at)})` : ""}
+          </span>
+          <span className="ukdocs-status-badge muted">
+            Running: {running.length ? running.map((item) => formatInkoopLogDay(item.date)).join(", ") : "none"}
+          </span>
+          <span className="ukdocs-status-badge muted">
+            Last day done: {lastDone ? `${formatInkoopLogDay(lastDone.date)} at ${formatInkoopLogTime(lastDone.computed_at)}${lastDone.duration_ms ? ` (took ${formatInkoopLogDuration(lastDone.duration_ms)})` : ""}` : "none"}
+          </span>
+          {failed.length > 0 && <span className="ukdocs-status-badge danger">Failed: {failed.map((item) => formatInkoopLogDay(item.date)).join(", ")}</span>}
+          <span className={`ukdocs-status-badge ${data.child ? "muted" : "warning"}`}>{data.child ? "Comparison process: on" : "Comparison process: off (the app compares itself)"}</span>
+        </div>
+      )}
+      <div className="row-actions" style={{ marginBottom: 8 }}>
+        <label><span>Kind</span>
+          <select value={kind} onChange={(event) => setKind(event.target.value)}>
+            <option value="">All</option>
+            {Object.entries(INKOOP_LOG_KINDS).map(([key, [label]]) => <option key={key} value={key}>{label}</option>)}
+          </select>
+        </label>
+        <label><span>Who</span>
+          <select value={who} onChange={(event) => setWho(event.target.value)}>
+            <option value="">Everyone</option>
+            {people.map((name) => <option key={name} value={name}>{name}</option>)}
+          </select>
+        </label>
+      </div>
+      {!data ? <p className="sidebar-note">Loading...</p> : !entries.length ? <p className="sidebar-note">Nothing logged yet (the log starts with this version).</p> : (
+        <div className="table-wrap">
+          <table className="data-table">
+            <thead>
+              <tr><th>Time</th><th>What</th><th>Who</th><th>From</th><th>Why</th><th>Days</th><th>Dates</th><th>Took</th></tr>
+            </thead>
+            <tbody>
+              {entries.map((entry) => {
+                const [label, tone] = INKOOP_LOG_KINDS[entry.kind] || [entry.kind, "muted"];
+                const failedList = entry.detail?.failed || [];
+                return (
+                  <React.Fragment key={entry.id}>
+                    <tr onClick={() => setOpen(open === entry.id ? null : entry.id)} style={{ cursor: failedList.length || entry.detail?.slowest ? "pointer" : undefined }}>
+                      <td style={{ whiteSpace: "nowrap" }}>{formatInkoopLogTime(entry.at)}</td>
+                      <td><span className={`ukdocs-status-badge ${tone}`}>{label}</span></td>
+                      <td>{entry.who || ""}</td>
+                      <td className="muted">{entry.what || ""}</td>
+                      <td>{entry.detail?.all_days ? <strong>All days: </strong> : null}{entry.why || ""}</td>
+                      <td style={{ textAlign: "right" }}>{entry.days || ""}</td>
+                      <td style={{ whiteSpace: "nowrap" }}>{entry.date_from ? (entry.date_from === entry.date_to ? formatInkoopLogDay(entry.date_from) : `${formatInkoopLogDay(entry.date_from)} .. ${formatInkoopLogDay(entry.date_to)}`) : ""}</td>
+                      <td style={{ whiteSpace: "nowrap" }}>{formatInkoopLogDuration(entry.duration_ms)}</td>
+                    </tr>
+                    {open === entry.id && (failedList.length > 0 || entry.detail?.slowest) && (
+                      <tr>
+                        <td colSpan={8} className="muted">
+                          {entry.detail?.slowest && <div>Slowest day: {formatInkoopLogDay(entry.detail.slowest.date)} ({formatInkoopLogDuration(entry.detail.slowest.ms)})</div>}
+                          {failedList.map((item, index) => <div key={index}>Failed {formatInkoopLogDay(item.date)}: {item.error}</div>)}
+                        </td>
+                      </tr>
+                    )}
+                  </React.Fragment>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   );
 }
@@ -25382,6 +25521,7 @@ function InkoopControlePage({ currentUser }) {
       {activeTab === "overview" && <InkoopOverviewTab onOpenTrackTrace={(target) => openTrackTrace("overview", target)} />}
 
       {activeTab === "king" && <InkoopKingTab />}
+      {activeTab === "logbook" && <InkoopComparisonLogTab />}
       {activeTab === "connectdata" && <InkoopDataDaysCard />}
 
       {activeTab === "growers" && <InkoopGrowersTab />}

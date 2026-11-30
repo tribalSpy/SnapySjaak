@@ -3357,6 +3357,51 @@ export async function retryFailedInkoopMatchDays() {
   return result.rowCount;
 }
 
+// ---- Comparison log book -------------------------------------------------
+
+export async function addInkoopComparisonLog({ kind = "", who = "", what = "", why = "", days = 0, from = null, to = null, durationMs = null, detail = null } = {}) {
+  if (!pool) return;
+  await pool.query(
+    `INSERT INTO inkoop_comparison_log (kind, who, what, why, days, date_from, date_to, duration_ms, detail)
+     VALUES ($1, $2, $3, $4, $5, $6::date, $7::date, $8, $9::jsonb)`,
+    [String(kind).slice(0, 40), String(who).slice(0, 120), String(what).slice(0, 300), String(why).slice(0, 500),
+      Math.max(0, Math.round(Number(days) || 0)), from || null, to || null,
+      durationMs == null ? null : Math.round(Number(durationMs) || 0), detail == null ? null : JSON.stringify(detail)],
+  );
+}
+
+export async function getInkoopComparisonLog({ limit = 300, kind = "" } = {}) {
+  if (!pool) return [];
+  const result = await pool.query(
+    `SELECT id, at, kind, who, what, why, days, to_char(date_from, 'YYYY-MM-DD') AS date_from,
+       to_char(date_to, 'YYYY-MM-DD') AS date_to, duration_ms, detail
+     FROM inkoop_comparison_log WHERE ($2 = '' OR kind = $2) ORDER BY at DESC, id DESC LIMIT $1`,
+    [Math.max(1, Math.min(2000, Number(limit) || 300)), String(kind || "")],
+  );
+  return result.rows;
+}
+
+export async function pruneInkoopComparisonLog(days = 90) {
+  if (!pool) return 0;
+  const result = await pool.query("DELETE FROM inkoop_comparison_log WHERE at < now() - ($1::int * interval '1 day')", [days]);
+  return result.rowCount;
+}
+
+// The queue right now, for the log book: what's waiting since when, what
+// runs, the last day finished.
+export async function getInkoopComparisonQueue() {
+  if (!pool) return null;
+  const [pending, running, last] = await Promise.all([
+    pool.query(`SELECT COUNT(*)::int AS count, min(queued_at) AS oldest_queued_at,
+        to_char(min(match_date), 'YYYY-MM-DD') AS first_date, to_char(max(match_date), 'YYYY-MM-DD') AS last_date
+      FROM inkoop_match_days WHERE status = 'pending'`),
+    pool.query("SELECT to_char(match_date, 'YYYY-MM-DD') AS date, queued_at, attempts FROM inkoop_match_days WHERE status = 'running' ORDER BY match_date DESC"),
+    pool.query(`SELECT to_char(match_date, 'YYYY-MM-DD') AS date, computed_at, duration_ms FROM inkoop_match_days
+      WHERE computed_at IS NOT NULL ORDER BY computed_at DESC LIMIT 1`),
+  ]);
+  return { pending: pending.rows[0], running: running.rows, last_done: last.rows[0] || null };
+}
+
 export async function getInkoopMatchStatus() {
   if (!pool) {
     return { counts: {}, running: [], failed: [], last_computed_at: null };
@@ -5699,6 +5744,27 @@ const databaseMigrations = [
   `,
   `
     CREATE INDEX IF NOT EXISTS inkoop_match_days_queue_idx ON inkoop_match_days (status, priority DESC, match_date DESC)
+  `,
+  // The comparison's log book (Inkoop Settings): every time days were put
+  // in the queue -- by whom, why, which days -- and every run of the
+  // worker (how many days, how long, which failed). Kept 90 days.
+  `
+    CREATE TABLE IF NOT EXISTS inkoop_comparison_log (
+      id bigserial PRIMARY KEY,
+      at timestamptz NOT NULL DEFAULT now(),
+      kind text NOT NULL DEFAULT '',
+      who text NOT NULL DEFAULT '',
+      what text NOT NULL DEFAULT '',
+      why text NOT NULL DEFAULT '',
+      days integer NOT NULL DEFAULT 0,
+      date_from date,
+      date_to date,
+      duration_ms integer,
+      detail jsonb
+    )
+  `,
+  `
+    CREATE INDEX IF NOT EXISTS inkoop_comparison_log_at_idx ON inkoop_comparison_log (at DESC)
   `,
   // The day's Track & Trace / follow-up lines, built once when the day is
   // compared (Track & Trace read a month of whole day results for them on
