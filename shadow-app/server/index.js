@@ -12227,6 +12227,12 @@ async function inkoopResultOnDayKept(match, date) {
 // A day just stored that holds lots of other days (pairs by supplier): a day
 // that still has one of them as a lot without invoice is compared again, so
 // no lot counts twice.
+// Only once per lot and day (with the same master data): when that day's own
+// comparison still leaves the lot open, comparing it again changes nothing
+// -- without this two neighbouring days sent each other back for ever
+// (01-09 <-> 02-09, 01-12), and the newest days going first, the older
+// days waiting behind them were never reached.
+const inkoopLotRequeued = new Set();
 async function requeueInkoopDaysHoldingLotsOf(result, date) {
   try {
     const foreign = [];
@@ -12239,7 +12245,11 @@ async function requeueInkoopDaysHoldingLotsOf(result, date) {
     }
     if (!foreign.length) return;
     const present = await getInkoopStoredLotDays(foreign, ["only_in_erp"]);
-    const days = [...new Set([...present].map((key) => key.split("|")[1]))].filter((day) => day <= localDateIso());
+    const fingerprint = await inkoopCurrentFingerprint();
+    if (inkoopLotRequeued.size > 50000) inkoopLotRequeued.clear();
+    const fresh = [...present].filter((key) => !inkoopLotRequeued.has(`${key}|${fingerprint}`));
+    for (const key of fresh) inkoopLotRequeued.add(`${key}|${fingerprint}`);
+    const days = [...new Set(fresh.map((key) => key.split("|")[1]))].filter((day) => day <= localDateIso());
     if (days.length) await markInkoopMatchDaysPending(days, { why: `The comparison of ${date} matched lots stored on these days: they are compared again` });
   } catch (error) {
     console.warn(`Inkoop ${date}: re-queuing the days of its lots failed:`, error instanceof Error ? error.message : error);
