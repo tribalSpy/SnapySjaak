@@ -20893,8 +20893,19 @@ function IkFilterBar({ bar, setBar, companies, company, setCompany, growers = []
         {bar.grower && <button type="button" className="ik-chip on" onClick={() => setBar((current) => ({ ...current, grower: "" }))}>{bar.grower} ✕</button>}
         {bar.day && <button type="button" className="ik-chip on" title="Picked in the calendar" onClick={() => setBar((current) => ({ ...current, day: null }))}>{bar.day.from === bar.day.to ? fustOverviewDate(bar.day.from) : `${fustOverviewDate(bar.day.from)} – ${fustOverviewDate(bar.day.to)}`} ✕</button>}
       </div>
+      {/* A workspace's own choices (Track & Trace: Open €, ± 4 days) go here. */}
+      <div className="ik-filter-group ik-bar-extra" id="ik-bar-extra" />
     </div>
   );
+}
+
+// The filter bar's slot for a workspace's own choices (null until it's there).
+function useIkBarExtraSlot() {
+  const [slot, setSlot] = useState(null);
+  useEffect(() => {
+    setSlot(document.getElementById("ik-bar-extra"));
+  }, []);
+  return slot;
 }
 
 // One grower's lines of a tile (its own statuses), loaded when the grower
@@ -22039,6 +22050,7 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
   // "± 4 days": the lists and pools also show the 4 days before and after
   // the period (a purchase booked a few days apart) -- read along when the
   // whole stays within 31 days.
+  const barExtraSlot = useIkBarExtraSlot();
   const [wideDays, setWideDays] = useState(() => {
     try {
       return window.localStorage.getItem("inkoop-tt-wide-days") === "1";
@@ -22758,17 +22770,25 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
       <aside className="ik-tt-rail">
         <div className="data-table-card ik-card">
           <IkMiniCalendar rows={calendarRows} from={bar.from} to={bar.to} day={bar.day} onDay={(day) => setBar((current) => ({ ...current, day }))} onShift={(step) => setBar((current) => ({ ...current, ...inkoopShiftPeriodByMonths(current.from, current.to, step), day: null }))} />
-          <div className="ik-open-basis" role="group" aria-label="Open money counts">
-            <span className="muted">Open €:</span>
-            <button type="button" className={`ik-chip${openWithConnect ? "" : " on"}`} onClick={() => chooseOpenWithConnect(false)} aria-pressed={!openWithConnect}
-              title="Only the invoice lines without their lot">Invoices</button>
-            <button type="button" className={`ik-chip${openWithConnect ? " on" : ""}`} onClick={() => chooseOpenWithConnect(true)} aria-pressed={openWithConnect}
-              title="Also the Connect lots without an invoice">+ Connect</button>
-          </div>
-          <label className="checkbox-label ik-open-basis" title={canWiden ? "The lists and the pools also show the lines and lots of the 4 days before and after the period" : "Only for a period up to 23 days (31 days with the 4 days either side)"}>
-            <input type="checkbox" checked={wideDays} disabled={!canWiden} onChange={(event) => chooseWideDays(event.target.checked)} />
-            <span>Lines and lots ± 4 days{wideDays && !canWiden ? " (period too long)" : ""}</span>
-          </label>
+          {(() => {
+            // In the filter bar at the top (here when the bar isn't there).
+            const choices = (
+              <>
+                <div className="ik-open-basis" role="group" aria-label="Open money counts">
+                  <span className="muted">Open €:</span>
+                  <button type="button" className={`ik-chip${openWithConnect ? "" : " on"}`} onClick={() => chooseOpenWithConnect(false)} aria-pressed={!openWithConnect}
+                    title="Only the invoice lines without their lot">Invoices</button>
+                  <button type="button" className={`ik-chip${openWithConnect ? " on" : ""}`} onClick={() => chooseOpenWithConnect(true)} aria-pressed={openWithConnect}
+                    title="Also the Connect lots without an invoice">+ Connect</button>
+                </div>
+                <label className="checkbox-label ik-open-basis" title={canWiden ? "The lists and the pools also show the lines and lots of the 4 days before and after the period" : "Only for a period up to 23 days (31 days with the 4 days either side)"}>
+                  <input type="checkbox" checked={wideDays} disabled={!canWiden} onChange={(event) => chooseWideDays(event.target.checked)} />
+                  <span>Lines and lots ± 4 days{wideDays && !canWiden ? " (period too long)" : ""}</span>
+                </label>
+              </>
+            );
+            return barExtraSlot ? createPortal(choices, barExtraSlot) : choices;
+          })()}
           <form className="ik-find" onSubmit={(event) => { event.preventDefault(); const value = findText.trim(); if (value.length >= 4) setFindQuery(value); }}>
             <input value={findText} onChange={(event) => setFindText(event.target.value)} placeholder="Find lot / partij / brief / invoice…"
               title="Every day and grower: a Connect lot number, a partij or brief number (FALMJBB finds FALMJBa/b/c), or an invoice number" />

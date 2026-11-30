@@ -5651,3 +5651,20 @@ table.data-table.balance-table.ik-table.ik-inv-invoices td:nth-child(n+7), table
 
 /* Product search: "· 👁 2 left out" -- lots the comparison leaves out. */
 .ik-left-out-link { color: var(--ik-accent); text-decoration: underline; cursor: pointer; }
+
+/* The filter bar's slot for a workspace's own choices (Track & Trace). */
+.ik-bar-extra:empty { display: none; }
+.ik-bar-extra .ik-open-basis { margin-top: 0; }
+
+/* The calendar fills its column (Track & Trace's rail, the Dashboard's
+   card): a month as wide as the box, its days as big as fits. */
+.ik-tt-rail .ik-cal-month,
+.ik-top .ik-cal-month { flex: 0 0 100%; }
+.ik-tt-rail .ik-cal-grid,
+.ik-top .ik-cal-grid { grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; }
+.ik-tt-rail .ik-cal-grid .ik-cal-day,
+.ik-top .ik-cal-grid .ik-cal-day { width: 100%; height: 30px; font-size: 0.78rem; border-radius: 5px; }
+.ik-tt-rail .ik-cal-head,
+.ik-top .ik-cal-head { font-size: 0.72rem; }
+.ik-tt-rail .ik-cal-title,
+.ik-top .ik-cal-title { font-size: 0.9rem; justify-content: space-between; }
