@@ -2882,6 +2882,23 @@ class ActionRun:
         snappysjaak.mark_inkoop_day_fetched(kind, day)
         self.say(f"SnappySjaak Inkoop: {label} of {self.run_date():%d-%m-%Y} marked as fetched")
 
+    def _on_start_screen(self, hwnd, title: str) -> bool:
+        """The start screen, also when its program number wasn't read
+        ("Prg. -- Hoofdmenu" for "Prg. 000 Hoofdmenu"): read again a few
+        times, then the screen's name after the number is enough."""
+        wanted = self.action.get("start_title") or ""
+        name_of = lambda text: re.sub(r"^\s*prg\.?\s*[^a-z]*", "", str(text or "").strip().lower()).strip()
+        for _ in range(3):
+            time.sleep(0.5)
+            _, screen_id, again, *_rest = self._read(hwnd)
+            if screen_id == self.action["start_screen"]:
+                return True
+            title = again or title
+        if name_of(wanted) and name_of(title) == name_of(wanted):
+            self.say(f"Start: '{title}' taken as '{wanted}' (the program number wasn't read)")
+            return True
+        return False
+
     def run(self):
         self.active = True
         try:
@@ -2902,7 +2919,7 @@ class ActionRun:
                 # route steers from there); from inside a program, go back
                 # to the menu first.
                 screen_id, title, selected, text, layout = self._back_to_menu(hwnd, controller, (screen_id, title, selected, text, layout))
-            elif self.action.get("start_screen") and screen_id != self.action["start_screen"]:
+            elif self.action.get("start_screen") and screen_id != self.action["start_screen"] and not self._on_start_screen(hwnd, title):
                 raise RuntimeError(f"Uniware is on '{title}', but this action starts on '{self.action.get('start_title') or self.action['start_screen']}'. Go there first.")
             self.say(f"Start: {title}")
             opens_window = any(step.get("opens_window") for step in steps)
