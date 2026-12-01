@@ -79,6 +79,8 @@
     {
       "key": "Shift+F11",
       "until_title": "Alles",
+      "until_header": "sort",
+      "until_not": ["niet verwerkte", "niet gecheckte"],
       "until_max": 8,
       "to": "prg-510",
       "to_title": "Prg. 510 Alles",

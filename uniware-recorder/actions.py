@@ -3176,6 +3176,37 @@ class ActionRun:
             self._capture(hwnd, number, bool(step.get("capture_pages")), controller, reading)
         return selected
 
+    @staticmethod
+    def _header_has(image, wanted: str) -> bool:
+        """A text in the top part of the screen (above the list), as a word."""
+        try:
+            lines = screen_reader.strip_chrome(screen_reader.read_screen(image))
+        except Exception:
+            return False
+        limit = image.height * 0.15
+        pattern = re.compile(rf"(?<![a-z]){re.escape(wanted)}(?![a-z])")
+        return any(line["y"] < limit and pattern.search(str(line.get("text", "")).lower()) for line in lines)
+
+    @staticmethod
+    def _header_shows_none_of(image, step: dict) -> bool:
+        """The wanted filter known by what it isn't: Windows' text reading
+        doesn't read the lone "Alles" in Prg. 510's teal box at all (enlarged,
+        black on white: nothing) -- but it reads the other filters ("Niet
+        verwerkte", "Niet gecheckte") fine. until_not: those; until_header: a
+        text that must be on top (e.g. "sort"), so an unread screen never
+        counts."""
+        others = [str(item).strip().lower() for item in (step.get("until_not") or []) if str(item).strip()]
+        must = str(step.get("until_header") or "").strip().lower()
+        if not others or not must:
+            return False
+        try:
+            lines = screen_reader.strip_chrome(screen_reader.read_screen(image))
+        except Exception:
+            return False
+        top = " ".join(str(line.get("text", "")) for line in lines if line["y"] < image.height * 0.15).lower()
+        top = re.sub(r"\s+", " ", top)
+        return must in top and not any(other in top for other in others)
+
     def _press_until_title(self, hwnd, controller, step: dict, number: int):
         """A key pressed until the screen's title shows a text (e.g. F11
         until "Alles": a list's filter cycles, and where it starts differs);
@@ -3186,8 +3217,12 @@ class ActionRun:
         reading = self._read(hwnd)
         while True:
             title = reading[2] or ""
-            if wanted in title.lower():
-                self.say(f"Step {number}: '{title}' after {presses} x {step['key']}")
+            # The title the screen is known by isn't always the line with the
+            # filter: on Prg. 510 "Alles" sits in its own box next to "Sort:
+            # Omschr", and the title read was "Prg. 510 sort: Omschr" -- Alles
+            # was on screen and passed by 8 times. The whole top is looked at.
+            if wanted in title.lower() or self._header_has(reading[0], wanted) or self._header_shows_none_of(reading[0], step):
+                self.say(f"Step {number}: '{wanted}' on top after {presses} x {step['key']} (title '{title}')")
                 return reading[3]
             if presses >= limit:
                 raise RuntimeError(f"'{step['until_title']}' not on top after {limit} x {step['key']} (now: '{title}').")
