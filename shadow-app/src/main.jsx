@@ -22781,8 +22781,11 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
     const retour = retourOf(issue);
     const lotPieces = Number(issue.erp_row?.pieces) || 0;
     const lotValue = parseFloat(issue.erp_row?.t_price) || 0;
+    // Same pieces and same price per piece as the ticked line / lot: the top
+    // of the pool list gets a badge, not only its place.
+    const topMatch = Boolean(like?.why?.includes("same pieces") && like.why.includes("same € / pc"));
     return (
-      <div key={issue.id} id={`ik-item-${issue.id}`} className={`ik-item ${sideKey}${isPicked ? " picked" : ""}${issue.status !== "open" ? " handled" : ""}`}
+      <div key={issue.id} id={`ik-item-${issue.id}`} className={`ik-item ${sideKey}${isPicked ? " picked" : ""}${issue.status !== "open" ? " handled" : ""}${topMatch ? " ik-top-match" : ""}`}
         onContextMenu={issue.explained ? undefined : (event) => openVerifyMenu(event, issue)} title={issue.explained ? undefined : "Right-click: resolve as Geverifieerd"}>
         <span className="ik-item-tick">
           {issue.detail?.manual_pair_id ? <span title="Linked by hand">🔗</span> : key ? <input type="checkbox" checked={isPicked} onChange={() => togglePick(issue)} /> : null}
@@ -22791,6 +22794,7 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
           <span className="ik-item-top">
             <span title={issue.issue_type === "mismatch" ? "Matched, but the pieces differ: link the missing lot(s)" : "No Connect lot"}>{issue.issue_type === "mismatch" ? "⚠ pieces" : "✗"} {fustOverviewDate(inkoopIssueInvoiceDay(issue))}</span>
             {retour && <span className="ik-retour-icon" title={`Correction: ${retour.pieces} pcs booked to a retour customer in the dispatch`}>↩</span>}
+            {topMatch && <span className="ik-top-match-badge" title={`Top match: ${like.why.join(" · ")}`}>★ Top match{like.why.includes("same day") ? " · same day" : ""}</span>}
             <strong>{issue.description}</strong>
             <span className="ik-item-money">{priceOf(issue) ? `${formatInkoopEuro(priceOf(issue))}/pc · ` : ""}{formatInkoopEuro(issue.value)}</span>
           </span>

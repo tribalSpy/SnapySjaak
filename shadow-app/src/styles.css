@@ -3748,6 +3748,21 @@ button.ik-kpi:hover {
   text-overflow: ellipsis;
 }
 
+.ik-item.ik-top-match {
+  box-shadow: inset 4px 0 0 #3fb950;
+}
+
+.ik-top-match-badge {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: #1f6f3a;
+  color: #e9fff0;
+  font-size: 0.8em;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
 .ik-fu-verified-sources {
   margin: 6px 0 10px;
 }
