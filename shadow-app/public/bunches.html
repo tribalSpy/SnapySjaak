@@ -93,6 +93,20 @@
       display: block;
       font-size: 1.35rem;
     }
+    a.button { display: inline-block; text-decoration: none; }
+    .import-summary { display: flex; flex-wrap: wrap; gap: 8px; }
+    .import-chip { border-radius: 999px; padding: 4px 12px; font-weight: 700; font-size: 0.9rem; border: 1px solid var(--line); }
+    .import-chip.new, tr.import-new td:first-child { color: #1f6f4a; }
+    .import-chip.new { background: #e6f6ee; border-color: #b9dccb; }
+    .import-chip.update { background: #fff4dc; border-color: #ecd6ae; color: #744f0d; }
+    .import-chip.unchanged { background: #f2f4f7; color: var(--muted); }
+    .import-chip.error { background: #fdeaea; border-color: #e4bbbb; color: var(--danger); }
+    tr.import-unchanged td { color: var(--muted); }
+    tr.import-error td { background: #fff6f6; }
+    .import-status { font-weight: 700; white-space: nowrap; }
+    .import-status.new { color: #1f6f4a; }
+    .import-status.update { color: #744f0d; }
+    .import-status.error { color: var(--danger); }
     .page { display: none; }
     .page.active { display: block; }
     .grid {
@@ -355,6 +369,21 @@
           </div>
         </article>
       </div>
+      <article class="panel stack" style="margin-top:16px;" id="articleImportPanel">
+        <div class="row" style="justify-content:space-between;">
+          <h2>Import articles from Excel</h2>
+          <div class="row">
+            <a class="button" href="/api/bunches/articles/template.xlsx" download>Download template</a>
+            <a class="button" href="/api/bunches/articles/export.xlsx" download>Export current articles</a>
+          </div>
+        </div>
+        <div class="muted">Columns: <strong>Broncode</strong>, <strong>Omschrijving</strong>, <strong>Variant</strong> (required) · Broncode inlezen, Afronden, Zonder tak (ja / nee) optional. The first row holds the column names; .xlsx or .csv. Nothing is saved until you press Import.</div>
+        <div class="row">
+          <input id="articleImportFile" type="file" accept=".xlsx,.csv" style="max-width:420px;">
+          <button class="button secondary" id="articleImportPreviewBtn" type="button">Preview</button>
+        </div>
+        <div id="articleImportResult"></div>
+      </article>
       <article class="panel stack" style="margin-top:16px;">
         <div class="row" style="justify-content:space-between;">
           <h2>Article master</h2>
@@ -773,6 +802,112 @@
       showFlash("Article saved.");
     }
 
+    // Import articles from Excel: preview (nothing saved), then import --
+    // the server reads the file again and only adds new articles, existing
+    // ones only with the tick box.
+    const articleImport = { file: null, preview: null, busy: false };
+
+    function readFileBase64(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || "").split(",").pop());
+        reader.onerror = () => reject(new Error("Could not read the file"));
+        reader.readAsDataURL(file);
+      });
+    }
+
+    function importValueText(field, value) {
+      if (value === null || value === undefined || value === "") return "–";
+      if (field === "zonder_tak") return value ? "ja" : "nee";
+      return String(value);
+    }
+
+    function renderArticleImport() {
+      const box = document.getElementById("articleImportResult");
+      const preview = articleImport.preview;
+      if (!preview) { box.innerHTML = ""; return; }
+      const summary = preview.summary || {};
+      const update = document.getElementById("articleImportUpdate")?.checked || false;
+      const toImport = (summary.new || 0) + (update ? summary.update || 0 : 0);
+      const rows = [...preview.rows].sort((left, right) => ["error", "new", "update", "unchanged"].indexOf(left.status) - ["error", "new", "update", "unchanged"].indexOf(right.status) || left.row_number - right.row_number);
+      const statusLabel = { new: "new", update: "update", unchanged: "unchanged", error: "error" };
+      box.innerHTML = `
+        <div class="stack">
+          <div class="row" style="justify-content:space-between;">
+            <div class="import-summary">
+              <span class="muted">${escapeHtml(preview.file_name || "")}:</span>
+              <span class="import-chip new">${summary.new || 0} new</span>
+              <span class="import-chip update">${summary.update || 0} update</span>
+              <span class="import-chip unchanged">${summary.unchanged || 0} unchanged</span>
+              <span class="import-chip error">${summary.error || 0} error(s)</span>
+            </div>
+            <div class="row">
+              ${summary.update ? `<label class="tag"><input id="articleImportUpdate" type="checkbox" style="width:auto;" ${update ? "checked" : ""}> Also update existing articles (${summary.update})</label>` : ""}
+              <button class="button primary" id="articleImportApplyBtn" type="button" ${toImport && !articleImport.busy ? "" : "disabled"}>${articleImport.busy ? "Importing…" : `Import ${toImport} article(s)`}</button>
+            </div>
+          </div>
+          ${summary.error ? `<div class="warning">${summary.error} row(s) with an error are skipped -- fix them in the file and preview again to add them.</div>` : ""}
+          ${summary.update && !update ? `<div class="muted">${summary.update} broncode(s) already exist with other values: they stay as they are unless you tick "Also update existing articles".</div>` : ""}
+          <div class="table-wrap" style="max-height:60vh;">
+            <table>
+              <thead><tr><th>Row</th><th>Status</th><th>Broncode</th><th>Description</th><th>Variant</th><th>Inlezen code</th><th>Round</th><th>Zonder tak</th><th>Details</th></tr></thead>
+              <tbody>
+                ${rows.map((row) => {
+                  const values = row.values || {};
+                  const details = row.status === "error"
+                    ? row.errors.map(escapeHtml).join("<br>")
+                    : row.status === "update"
+                      ? [row.reactivate ? "inactive → active again" : "", ...row.changes.map((change) => `${escapeHtml(change.label)}: ${escapeHtml(importValueText(change.field, change.from))} → <strong>${escapeHtml(importValueText(change.field, change.to))}</strong>`)].filter(Boolean).join("<br>")
+                      : row.status === "unchanged" ? "already the same" : "";
+                  return `<tr class="import-${row.status}">
+                    <td>${row.row_number}</td>
+                    <td><span class="import-status ${row.status}">${statusLabel[row.status] || row.status}${row.status === "update" && !update ? " (skipped)" : ""}</span></td>
+                    <td>${escapeHtml(importValueText("broncode", values.broncode))}</td>
+                    <td>${escapeHtml(values.omschrijving || "")}</td>
+                    <td>${escapeHtml(values.variant_code || "")}</td>
+                    <td>${escapeHtml(importValueText("broncode_inlezen", values.broncode_inlezen))}</td>
+                    <td>${escapeHtml(importValueText("afronden", values.afronden))}</td>
+                    <td>${escapeHtml(row.status === "new" ? (values.zonder_tak ? "ja" : "nee") : importValueText("zonder_tak", values.zonder_tak))}</td>
+                    <td>${details}</td>
+                  </tr>`;
+                }).join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>`;
+      document.getElementById("articleImportUpdate")?.addEventListener("change", renderArticleImport);
+      document.getElementById("articleImportApplyBtn")?.addEventListener("click", () => applyArticleImport().catch((error) => { articleImport.busy = false; renderArticleImport(); showFlash(error.message, "error"); }));
+    }
+
+    async function previewArticleImport() {
+      const file = document.getElementById("articleImportFile").files[0];
+      if (!file) { showFlash("Choose an .xlsx or .csv file first.", "error"); return; }
+      if (file.size > 5 * 1024 * 1024) { showFlash("The file is larger than 5 MB.", "error"); return; }
+      articleImport.file = { name: file.name, content_base64: await readFileBase64(file) };
+      articleImport.preview = null;
+      renderArticleImport();
+      articleImport.preview = await api("/api/bunches/articles/import/preview", { method: "POST", body: JSON.stringify({ file: articleImport.file }) });
+      renderArticleImport();
+    }
+
+    async function applyArticleImport() {
+      if (!articleImport.file || !articleImport.preview) return;
+      const update = document.getElementById("articleImportUpdate")?.checked || false;
+      const summary = articleImport.preview.summary || {};
+      const count = (summary.new || 0) + (update ? summary.update || 0 : 0);
+      if (!window.confirm(`Import ${summary.new || 0} new article(s)${update ? ` and update ${summary.update || 0} existing` : ""}?`)) return;
+      articleImport.busy = true;
+      renderArticleImport();
+      const result = await api("/api/bunches/articles/import/apply", { method: "POST", body: JSON.stringify({ file: articleImport.file, update_existing: update }) });
+      articleImport.busy = false;
+      articleImport.preview = null;
+      articleImport.file = null;
+      document.getElementById("articleImportFile").value = "";
+      renderArticleImport();
+      await refreshState();
+      showFlash(`Imported: ${result.added} added, ${result.updated} updated${result.skipped_existing ? `, ${result.skipped_existing} existing left as they were` : ""}.${count !== result.added + result.updated ? " (The list changed since the preview.)" : ""}`);
+    }
+
     async function deactivateArticle(broncode) {
       if (!window.confirm("Deactivate this article?")) return;
       await api(`/api/bunches/articles/${broncode}`, { method: "DELETE" });
@@ -847,6 +982,8 @@
     document.getElementById("refreshStateBtn").addEventListener("click", () => refreshState(true).catch((error) => showFlash(error.message, "error")));
     document.getElementById("saveArticleBtn").addEventListener("click", () => saveArticle().catch((error) => showFlash(error.message, "error")));
     document.getElementById("resetArticleBtn").addEventListener("click", resetArticleForm);
+    document.getElementById("articleImportPreviewBtn").addEventListener("click", () => previewArticleImport().catch((error) => showFlash(error.message, "error")));
+    document.getElementById("articleImportFile").addEventListener("change", () => { articleImport.preview = null; articleImport.file = null; renderArticleImport(); });
     document.getElementById("bulkOnBtn").addEventListener("click", () => bulkSetZonderTak(true).catch((error) => showFlash(error.message, "error")));
     document.getElementById("bulkOffBtn").addEventListener("click", () => bulkSetZonderTak(false).catch((error) => showFlash(error.message, "error")));
     document.getElementById("saveApeBtn").addEventListener("click", () => saveApe().catch((error) => showFlash(error.message, "error")));

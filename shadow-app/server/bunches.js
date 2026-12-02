@@ -252,6 +252,111 @@ function normalizeArticleEntry(entry) {
   };
 }
 
+// Article import (Excel / CSV): one row as read from the file (raw cell
+// values) checked strictly -- a cell the form would read loosely ("nee" as
+// true, "1.234" as 1234) is an error here, never a guess.
+const ARTICLE_IMPORT_FIELD_LABELS = {
+  omschrijving: "omschrijving",
+  variant_code: "variant",
+  broncode_inlezen: "inlezen",
+  afronden: "afronden",
+  zonder_tak: "zonder tak",
+};
+
+function importCellText(value) {
+  if (value == null) return "";
+  if (typeof value === "number") return Number.isFinite(value) ? String(value) : "";
+  return String(value).replace(/\s+/g, " ").trim();
+}
+
+// A whole number from a cell: an Excel number, or digits only ("2751476",
+// "2751476.0" / "2751476,0" as Excel sometimes writes them). null = empty.
+function importWholeNumber(value) {
+  if (typeof value === "number") return Number.isInteger(value) && value >= 0 ? value : NaN;
+  const text = importCellText(value).replace(/\s/g, "");
+  if (!text) return null;
+  const match = text.match(/^(\d+)(?:[.,]0+)?$/);
+  return match ? Number(match[1]) : NaN;
+}
+
+const IMPORT_YES = new Set(["ja", "j", "yes", "y", "1", "x", "true", "waar", "wahr"]);
+const IMPORT_NO = new Set(["nee", "n", "no", "0", "false", "onwaar", "-"]);
+function importYesNo(value) {
+  if (typeof value === "boolean") return value;
+  const text = importCellText(value).toLowerCase();
+  if (!text) return null;
+  if (IMPORT_YES.has(text)) return true;
+  if (IMPORT_NO.has(text)) return false;
+  return undefined;
+}
+
+export function checkArticleImportRows(rows, articles) {
+  const byBroncode = new Map((articles || []).map((article) => [article.broncode, article]));
+  const seen = new Map();
+  const checked = [];
+  for (const raw of rows || []) {
+    const errors = [];
+    const broncode = importWholeNumber(raw.broncode);
+    const omschrijving = importCellText(raw.omschrijving);
+    const variantCode = importCellText(raw.variant_code);
+    const inlezen = importWholeNumber(raw.broncode_inlezen);
+    const afronden = importWholeNumber(raw.afronden);
+    const zonderTak = importYesNo(raw.zonder_tak);
+    if (broncode == null) errors.push("no broncode");
+    else if (Number.isNaN(broncode) || broncode <= 0) errors.push(`broncode "${importCellText(raw.broncode)}" is not a whole number`);
+    if (!omschrijving) errors.push("no omschrijving");
+    if (!variantCode) errors.push("no variant");
+    else if (!/\d/.test(variantCode)) errors.push(`variant "${variantCode}" has no number (the takken, e.g. YBU3K)`);
+    if (Number.isNaN(inlezen)) errors.push(`inlezen "${importCellText(raw.broncode_inlezen)}" is not a whole number`);
+    if (Number.isNaN(afronden)) errors.push(`afronden "${importCellText(raw.afronden)}" is not a whole number`);
+    if (zonderTak === undefined) errors.push(`zonder tak "${importCellText(raw.zonder_tak)}" -- use ja / nee`);
+    if (Number.isInteger(broncode) && broncode > 0) {
+      if (seen.has(broncode)) errors.push(`broncode ${broncode} is also on row ${seen.get(broncode)}`);
+      else seen.set(broncode, raw.row_number);
+    }
+    const values = {
+      broncode: Number.isInteger(broncode) ? broncode : null,
+      omschrijving,
+      variant_code: variantCode,
+      broncode_inlezen: Number.isInteger(inlezen) ? inlezen : null,
+      afronden: Number.isInteger(afronden) ? afronden : null,
+      zonder_tak: typeof zonderTak === "boolean" ? zonderTak : null,
+    };
+    if (errors.length) {
+      checked.push({ row_number: raw.row_number, status: "error", errors, values, changes: [] });
+      continue;
+    }
+    const existing = byBroncode.get(broncode);
+    if (!existing) {
+      checked.push({ row_number: raw.row_number, status: "new", errors: [], values, changes: [] });
+      continue;
+    }
+    // An empty optional cell keeps what the article has.
+    const next = {
+      omschrijving,
+      variant_code: variantCode,
+      broncode_inlezen: values.broncode_inlezen ?? existing.broncode_inlezen ?? null,
+      afronden: values.afronden ?? existing.afronden ?? null,
+      zonder_tak: values.zonder_tak ?? Boolean(existing.zonder_tak),
+    };
+    const changes = Object.keys(next)
+      .filter((field) => (next[field] ?? null) !== (existing[field] ?? null))
+      .map((field) => ({ field, label: ARTICLE_IMPORT_FIELD_LABELS[field], from: existing[field] ?? null, to: next[field] ?? null }));
+    const reactivate = existing.active === false;
+    checked.push({
+      row_number: raw.row_number,
+      status: changes.length || reactivate ? "update" : "unchanged",
+      reactivate,
+      errors: [],
+      values: { broncode, ...next },
+      changes,
+    });
+  }
+  const summary = { new: 0, update: 0, unchanged: 0, error: 0 };
+  for (const row of checked) summary[row.status] += 1;
+  return { rows: checked, summary };
+}
+
 function normalizeApeEntry(entry) {
   return {
     omschrijving: String(entry?.omschrijving || "").trim(),
@@ -877,6 +982,43 @@ export function createBunchesService({ statePath, seedDir }) {
     return normalized;
   }
 
+  async function previewArticleImport(rows) {
+    const state = await readState();
+    return checkArticleImportRows(rows, state.articles);
+  }
+
+  // The checked rows in one read-modify-write: new articles added, existing
+  // ones only when asked; nothing removed, APE and runs untouched.
+  async function applyArticleImport(rows, { updateExisting = false } = {}) {
+    const state = await readState();
+    const before = { articles: state.articles.length, ape: state.ape.length, runs: state.runs.length };
+    const checked = checkArticleImportRows(rows, state.articles);
+    const now = new Date().toISOString();
+    let added = 0;
+    let updated = 0;
+    for (const row of checked.rows) {
+      if (row.status === "new") {
+        state.articles.push(normalizeArticleEntry({ ...row.values, zonder_tak: Boolean(row.values.zonder_tak), active: true, updated_at: now }));
+        added += 1;
+      } else if (row.status === "update" && updateExisting) {
+        const index = state.articles.findIndex((entry) => entry.broncode === row.values.broncode);
+        if (index < 0) continue;
+        state.articles[index] = normalizeArticleEntry({ ...state.articles[index], ...row.values, active: true, updated_at: now });
+        updated += 1;
+      }
+    }
+    if (state.articles.length < before.articles || state.ape.length !== before.ape || state.runs.length !== before.runs) {
+      throw new Error("Import stopped: it would remove articles, APE or runs -- nothing was saved");
+    }
+    if (added || updated) await writeState(state);
+    return { added, updated, skipped_existing: updateExisting ? 0 : checked.summary.update, summary: checked.summary };
+  }
+
+  async function listArticles() {
+    const state = await readState();
+    return state.articles;
+  }
+
   async function deactivateArticle(broncode) {
     const state = await readState();
     const article = state.articles.find((entry) => entry.broncode === broncode);
@@ -1016,6 +1158,9 @@ export function createBunchesService({ statePath, seedDir }) {
     updateRunLabel,
     deleteRun,
     upsertArticle,
+    previewArticleImport,
+    applyArticleImport,
+    listArticles,
     deactivateArticle,
     bulkSetZonderTak,
     upsertApe,

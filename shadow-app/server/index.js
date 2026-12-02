@@ -7151,6 +7151,149 @@ async function renderLineChartPng({ title, points, width = 480, height = 300 }) 
 // caller (already holding exactly what it wants exported, formatted the
 // same way it's displayed) never has to keep a server-side column mapping
 // in sync with the table.
+// Bunches article import: the file's rows by header (Dutch or English, any
+// order), raw cell values -- bunches.js checks them.
+const BUNCHES_ARTICLE_IMPORT_HEADERS = {
+  broncode: ["broncode", "artikel", "artikelcode", "article", "articlecode"],
+  omschrijving: ["omschrijving", "description", "naam", "name"],
+  variant_code: ["variant", "variantcode", "variantecode"],
+  broncode_inlezen: ["broncodeinlezen", "inlezen", "inlezencode", "inlezenbroncode"],
+  afronden: ["afronden", "afronding", "round", "rounding"],
+  zonder_tak: ["zondertak", "withouttak", "notak"],
+};
+const BUNCHES_ARTICLE_IMPORT_MAX_ROWS = 5000;
+
+function bunchesImportHeaderField(value) {
+  const key = String(value ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  return Object.keys(BUNCHES_ARTICLE_IMPORT_HEADERS).find((field) => BUNCHES_ARTICLE_IMPORT_HEADERS[field].includes(key)) || "";
+}
+
+function bunchesImportCellValue(value) {
+  if (value == null) return "";
+  if (value instanceof Date) return value.toISOString().slice(0, 10);
+  if (typeof value === "object") {
+    if (Array.isArray(value.richText)) return value.richText.map((part) => part.text || "").join("");
+    if ("result" in value) return value.result ?? "";
+    if ("text" in value) return value.text ?? "";
+    return "";
+  }
+  return value;
+}
+
+// Rows of cell arrays -> { rows: [{ row_number, broncode, ... }] }: the
+// header row is the first (of the first 10) with a Broncode column.
+function bunchesImportRowsFromTable(table) {
+  for (let headerIndex = 0; headerIndex < Math.min(10, table.length); headerIndex += 1) {
+    const columns = (table[headerIndex].cells || []).map(bunchesImportHeaderField);
+    if (!columns.includes("broncode")) continue;
+    const missing = ["broncode", "omschrijving", "variant_code"].filter((field) => !columns.includes(field));
+    if (missing.length) {
+      throw new Error(`Column(s) missing: ${missing.map((field) => ({ broncode: "Broncode", omschrijving: "Omschrijving", variant_code: "Variant" })[field]).join(", ")} -- download the template for the right headers`);
+    }
+    const rows = [];
+    for (const line of table.slice(headerIndex + 1)) {
+      const row = { row_number: line.row_number };
+      columns.forEach((field, column) => {
+        if (field && row[field] === undefined) row[field] = bunchesImportCellValue(line.cells[column]);
+      });
+      if (!Object.keys(BUNCHES_ARTICLE_IMPORT_HEADERS).some((field) => String(row[field] ?? "").trim() !== "")) continue;
+      rows.push(row);
+    }
+    if (rows.length > BUNCHES_ARTICLE_IMPORT_MAX_ROWS) throw new Error(`More than ${BUNCHES_ARTICLE_IMPORT_MAX_ROWS} rows -- split the file`);
+    return rows;
+  }
+  throw new Error("No header row with a Broncode column found -- download the template for the right headers");
+}
+
+function bunchesImportCsvTable(text) {
+  const lines = String(text).replace(/^\uFEFF/, "").split(/\r?\n/);
+  const first = lines.find((line) => line.trim()) || "";
+  const delimiter = first.includes(";") ? ";" : first.includes("\t") ? "\t" : ",";
+  const splitLine = (line) => {
+    const cells = [];
+    let cell = "";
+    let quoted = false;
+    for (let index = 0; index < line.length; index += 1) {
+      const char = line[index];
+      if (quoted) {
+        if (char === '"' && line[index + 1] === '"') { cell += '"'; index += 1; } else if (char === '"') quoted = false; else cell += char;
+      } else if (char === '"') quoted = true;
+      else if (char === delimiter) { cells.push(cell); cell = ""; } else cell += char;
+    }
+    cells.push(cell);
+    return cells;
+  };
+  return lines.map((line, index) => ({ row_number: index + 1, cells: splitLine(line) })).filter((line) => line.cells.some((cell) => cell.trim()));
+}
+
+async function parseBunchesArticleImportFile(file) {
+  const base64 = String(file?.content_base64 || "");
+  if (!base64) throw new Error("No file");
+  const buffer = Buffer.from(base64, "base64");
+  if (!buffer.length) throw new Error("The file is empty");
+  const name = String(file?.name || "").toLowerCase();
+  const isZip = buffer[0] === 0x50 && buffer[1] === 0x4b;
+  if (!isZip) {
+    if (name.endsWith(".xls")) throw new Error("Old .xls files can't be read -- save it as .xlsx (or .csv) first");
+    return bunchesImportRowsFromTable(bunchesImportCsvTable(buffer.toString("utf8")));
+  }
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(buffer);
+  let lastError = null;
+  for (const sheet of workbook.worksheets) {
+    const table = [];
+    sheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
+      const cells = [];
+      row.eachCell({ includeEmpty: true }, (cell, column) => { cells[column - 1] = cell.value; });
+      table.push({ row_number: rowNumber, cells });
+    });
+    try {
+      return bunchesImportRowsFromTable(table);
+    } catch (error) {
+      lastError = error;
+      if (!String(error?.message || "").startsWith("No header row")) throw error;
+    }
+  }
+  throw lastError || new Error("The workbook has no sheets");
+}
+
+// The article layout (template and export): the same headers the import reads.
+async function buildBunchesArticlesWorkbook(articles, withGuide) {
+  const workbook = new ExcelJS.Workbook();
+  const sheet = workbook.addWorksheet("Artikelen");
+  sheet.columns = [
+    { header: "Broncode", key: "broncode", width: 14 },
+    { header: "Omschrijving", key: "omschrijving", width: 36 },
+    { header: "Variant", key: "variant_code", width: 12 },
+    { header: "Broncode inlezen", key: "broncode_inlezen", width: 18 },
+    { header: "Afronden", key: "afronden", width: 12 },
+    { header: "Zonder tak", key: "zonder_tak", width: 12 },
+  ];
+  sheet.getRow(1).font = { bold: true };
+  sheet.views = [{ state: "frozen", ySplit: 1 }];
+  for (const article of articles) {
+    sheet.addRow({
+      broncode: article.broncode, omschrijving: article.omschrijving, variant_code: article.variant_code,
+      broncode_inlezen: article.broncode_inlezen ?? null, afronden: article.afronden ?? null, zonder_tak: article.zonder_tak ? "ja" : "nee",
+    });
+  }
+  if (withGuide) {
+    const guide = workbook.addWorksheet("Uitleg");
+    guide.columns = [{ header: "Kolom", key: "column", width: 18 }, { header: "Verplicht", key: "required", width: 10 }, { header: "Uitleg", key: "text", width: 90 }];
+    guide.getRow(1).font = { bold: true };
+    guide.addRows([
+      { column: "Broncode", required: "ja", text: "Het artikelnummer (heel getal), bv. 2751476. Bestaat het al, dan is de regel een wijziging (alleen met \"ook bestaande bijwerken\")." },
+      { column: "Omschrijving", required: "ja", text: "De naam van het artikel, bv. Bun alchem. Plast 3T." },
+      { column: "Variant", required: "ja", text: "De variantcode, bv. YBU3P. Het getal erin is het aantal takken." },
+      { column: "Broncode inlezen", required: "nee", text: "De code voor het Inlezen-bestand (heel getal). Leeg bij een bestaand artikel = blijft zoals het is." },
+      { column: "Afronden", required: "nee", text: "Rond het aantal stelen naar boven af op een veelvoud hiervan (heel getal). Leeg = niet afronden / blijft zoals het is." },
+      { column: "Zonder tak", required: "nee", text: "ja / nee (ook yes / no, 1 / 0, x). Leeg = nee bij een nieuw artikel, blijft zoals het is bij een bestaand." },
+      { column: "", required: "", text: "De eerste rij zijn de kolomnamen; de volgorde maakt niet uit. Lege rijen worden overgeslagen. Ook .csv (met ; of ,) werkt." },
+    ]);
+  }
+  return workbook.xlsx.writeBuffer();
+}
+
 async function buildRowsExcelWorkbook(sheetName, rows) {
   const workbook = new ExcelJS.Workbook();
   const sheet = workbook.addWorksheet(sanitizeExcelSheetName(sheetName, new Set()));
@@ -26797,6 +26940,54 @@ async function handleApi(req, res, url) {
     const body = await readRequestJson(req);
     try {
       sendJson(res, 200, { article: await bunchesService.upsertArticle(body) });
+    } catch (error) {
+      sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
+    }
+    return;
+  }
+
+  // Many articles at once from an Excel / CSV file: preview (nothing saved),
+  // then apply (the file read again here, new ones added, existing ones only
+  // with update_existing).
+  if ((url.pathname === "/api/bunches/articles/import/preview" || url.pathname === "/api/bunches/articles/import/apply") && req.method === "POST") {
+    if (!requirePermission(res, requestUser, PERMISSIONS.BUNCHES_VIEW)) {
+      return;
+    }
+    try {
+      const body = await readRequestJson(req, 8 * 1024 * 1024);
+      const rows = await parseBunchesArticleImportFile(body?.file);
+      if (url.pathname.endsWith("/preview")) {
+        sendJson(res, 200, { file_name: String(body?.file?.name || ""), ...(await bunchesService.previewArticleImport(rows)) });
+      } else {
+        const result = await bunchesService.applyArticleImport(rows, { updateExisting: body?.update_existing === true });
+        console.log(`Bunches article import by ${requestUser?.username || "?"} (${String(body?.file?.name || "file")}): ${result.added} added, ${result.updated} updated`);
+        sendJson(res, 200, result);
+      }
+    } catch (error) {
+      sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
+    }
+    return;
+  }
+
+  if ((url.pathname === "/api/bunches/articles/template.xlsx" || url.pathname === "/api/bunches/articles/export.xlsx") && req.method === "GET") {
+    if (!requirePermission(res, requestUser, PERMISSIONS.BUNCHES_VIEW)) {
+      return;
+    }
+    try {
+      const template = url.pathname.endsWith("/template.xlsx");
+      const articles = template
+        ? [
+          { broncode: 2751476, omschrijving: "Bun alchem. Plast 3T", variant_code: "YBU3P", broncode_inlezen: 1573048, afronden: null, zonder_tak: false },
+          { broncode: 2751479, omschrijving: "Voorbeeld artikel 2", variant_code: "YBU3P", broncode_inlezen: 241830, afronden: 10, zonder_tak: true },
+        ]
+        : (await bunchesService.listArticles()).filter((article) => article.active !== false).sort((left, right) => left.omschrijving.localeCompare(right.omschrijving));
+      const buffer = await buildBunchesArticlesWorkbook(articles, template);
+      res.writeHead(200, {
+        "content-type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "content-disposition": `attachment; filename="${template ? "bunches-artikelen-template" : `bunches-artikelen-${localDateIso()}`}.xlsx"`,
+        "cache-control": "private, no-store",
+      });
+      res.end(buffer);
     } catch (error) {
       sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
     }
