@@ -20868,7 +20868,11 @@ function IkRing({ pct, size = 76, label = "matched" }) {
   const radius = small ? (size - stroke - 2) / 2 : (size - 10) / 2;
   const circumference = 2 * Math.PI * radius;
   const value = pct === null || pct === undefined || !Number.isFinite(pct) ? null : Math.max(0, Math.min(100, pct));
-  const tone = value === null ? "" : value >= 99.95 ? "good" : value < 50 ? "bad" : "mid";
+  // Never rounded up to 100: 99.7 stays 99.7 (one decimal, cut not rounded);
+  // a small ring shows whole numbers below 99.
+  const full = value !== null && value >= 99.995;
+  const tone = value === null ? "" : full ? "good" : value < 50 ? "bad" : "mid";
+  const shown = value === null ? "" : full ? "100" : value === 0 ? "0" : small && value < 99 && value >= 10 ? String(Math.floor(value)) : (Math.floor(value * 10) / 10).toFixed(1);
   return (
     <div className={`ik-ring ${tone}`} style={{ width: size, height: size }} title={value === null ? "No figures" : `${value.toFixed(1)}% ${label}`}>
       <svg viewBox={`0 0 ${size} ${size}`} width={size} height={size} aria-hidden="true">
@@ -20879,7 +20883,7 @@ function IkRing({ pct, size = 76, label = "matched" }) {
         )}
       </svg>
       <div className="ik-ring-label">
-        <strong style={small ? { fontSize: `${Math.round(size * 0.23)}px` } : undefined}>{value === null ? "–" : `${small ? "" : value >= 99.95 ? "✓ " : value < 0.05 ? "✗ " : ""}${value >= 10 || value === 0 ? Math.round(value) : value.toFixed(1)}%`}</strong>
+        <strong style={small ? { fontSize: `${Math.round(size * 0.23)}px` } : undefined}>{value === null ? "–" : `${small ? "" : full ? "✓ " : value < 0.05 ? "✗ " : ""}${shown}%`}</strong>
         <small>{label}</small>
       </div>
     </div>
@@ -22950,8 +22954,8 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
           <span className="ik-item-top">
             <span title={issue.issue_type === "mismatch" ? "Matched, but the pieces differ: link the missing lot(s)" : "No Connect lot"}>{issue.issue_type === "mismatch" ? "⚠ pieces" : "✗"} {fustOverviewDate(inkoopIssueInvoiceDay(issue))}</span>
             {retour && <span className="ik-retour-icon" title={`Correction: ${retour.pieces} pcs booked to a retour customer in the dispatch`}>↩</span>}
-            {topMatch && <span className="ik-top-match-badge" title={`Top match: ${like.why.join(" · ")}`}>★ Top match{like.why.includes("same day") ? " · same day" : ""}</span>}
             <strong>{issue.description}</strong>
+            {topMatch && <span className="ik-top-match-badge" title={`Top match: ${like.why.join(" · ")}`}>★ Top match{like.why.includes("same day") ? " · same day" : ""}</span>}
             <span className="ik-item-money">{priceOf(issue) ? `${formatInkoopEuro(priceOf(issue))}/pc · ` : ""}{formatInkoopEuro(issue.value)}</span>
           </span>
           {like && <span className="ik-item-sub"><span className="ik-other-grower">{issue.grower}</span>{like.why.length ? <span className="ik-like"> · {like.why.join(" · ")}</span> : null}</span>}

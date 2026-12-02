@@ -3274,13 +3274,19 @@ button.fin-tile:hover { border-color: var(--fin-series-1); box-shadow: 0 0 14px 
 }
 
 .ik-item-top {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  display: flex;
+  align-items: center;
   gap: 8px;
   font-size: 0.85rem;
 }
 
+.ik-item-top > span {
+  flex: none;
+}
+
 .ik-item-top strong {
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3754,6 +3760,7 @@ button.ik-kpi:hover {
 
 .ik-top-match-badge {
   display: inline-block;
+  flex: none;
   padding: 1px 8px;
   border-radius: 999px;
   background: #1f6f3a;
