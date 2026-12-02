@@ -18642,6 +18642,13 @@ function inkoopInvoiceTranscript(line) {
   });
 }
 
+// A Connect lot's kind (its T column): flowers, plants or accessories.
+const IK_LOT_KIND = { B: ["🌷", "Flowers (Bloemen)"], P: ["🪴", "Plants (Planten)"], A: ["📦", "Accessories (Accessoires)"] };
+function IkLotKind({ t }) {
+  const kind = IK_LOT_KIND[String(t || "").trim().toUpperCase()];
+  return kind ? <span className="ik-lot-kind" title={`Connect: ${kind[1]}`}>{kind[0]}</span> : null;
+}
+
 function inkoopErpTranscript(erpRow) {
   if (!erpRow) {
     return "-";
@@ -21449,6 +21456,7 @@ function IkPairLines({ from, to, company, grower, bar, flow = "", date = "", sta
                 <td className="ik-con">
                   {connectSide ? (
                     <span className="ik-oneline">
+                      {line.lot_t ? <IkLotKind t={line.lot_t} /> : null}
                       {line.lot ? <span className="muted">Lot {String(line.lot).split("+").length > 3 ? `${String(line.lot).split("+").length} lots (pool)` : line.lot}</span> : null}
                       {line.status === "connect_only" ? <strong>{line.description}</strong> : line.lot_description ? <strong title="The lot's own product in Connect">{line.lot_description}</strong> : null}
                       <span>{side(line.erp_quantity, line.erp_price, line.erp_total, line.lot_items, line.lot_cont)}</span>
@@ -22954,6 +22962,7 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
           <span className="ik-item-top">
             <span title={issue.issue_type === "mismatch" ? "Matched, but the pieces differ: link the missing lot(s)" : "No Connect lot"}>{issue.issue_type === "mismatch" ? "⚠ pieces" : "✗"} {fustOverviewDate(inkoopIssueInvoiceDay(issue))}</span>
             {retour && <span className="ik-retour-icon" title={`Correction: ${retour.pieces} pcs booked to a retour customer in the dispatch`}>↩</span>}
+            {issue.issue_type === "gap_erp" && <IkLotKind t={issue.erp_row?.t} />}
             <strong>{issue.description}</strong>
             {topMatch && <span className="ik-top-match-badge" title={`Top match: ${like.why.join(" · ")}`}>★ Top match{like.why.includes("same day") ? " · same day" : ""}</span>}
             <span className="ik-item-money">{priceOf(issue) ? `${formatInkoopEuro(priceOf(issue))}/pc · ` : ""}{formatInkoopEuro(issue.value)}</span>
@@ -22967,7 +22976,7 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
           <span className="muted ik-item-sub">
             {issue.issue_type === "gap_erp" ? inkoopErpTranscript(issue.erp_row) : inkoopInvoiceTranscript(issue.detail)}
           </span>
-          {issue.issue_type === "mismatch" && <span className="ik-item-sub ik-con-text">Connect: {inkoopErpTranscript(issue.erp_row)} · difference <InkoopMoneyDiff value={issue.money_diff} /></span>}
+          {issue.issue_type === "mismatch" && <span className="ik-item-sub ik-con-text">Connect: <IkLotKind t={issue.erp_row?.t} /> {inkoopErpTranscript(issue.erp_row)} · difference <InkoopMoneyDiff value={issue.money_diff} /></span>}
           {retour && (
             <span className="ik-item-sub ik-retour-note" title="From the Connect dispatch: pieces of this lot booked to a retour customer -- the credit is expected for them">
               ↩ correction: {retour.pieces} pcs to retour{retour.to.length ? ` (${retour.to.join(", ")})` : ""} · {formatInkoopEuro(retour.value)}

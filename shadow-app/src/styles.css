@@ -3758,6 +3758,12 @@ button.ik-kpi:hover {
   box-shadow: inset 4px 0 0 #3fb950;
 }
 
+.ik-lot-kind {
+  font-size: 1.05em;
+  line-height: 1;
+  cursor: help;
+}
+
 .ik-top-match-badge {
   display: inline-block;
   flex: none;
