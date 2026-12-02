@@ -23700,6 +23700,23 @@ function useInkoopFollowup(query, round) {
   return { data, error, loading };
 }
 
+// The grower inside the group a line comes from (the server works it out:
+// the invoice's supplier, else the Connect lot's Avc. / Transp / Suppl.).
+const IK_SUB_GROWER_FIELD = { suppl: "Suppl.", avc: "Avc.", transp: "Transp" };
+function ikSubGrowerName(item) {
+  const name = item?.sub_grower?.name || "";
+  const plain = (value) => String(value || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  return name && plain(name) !== plain(item?.grower) ? name : "";
+}
+function ikSubGrowerTitle(item) {
+  const sub = item?.sub_grower;
+  if (!sub) return "";
+  const parts = [];
+  if (sub.invoice_name) parts.push(`Invoice: ${sub.invoice_name}`);
+  if (sub.codes?.length) parts.push(`Connect: ${sub.codes.map((entry) => `${IK_SUB_GROWER_FIELD[entry.field] || entry.field} ${entry.code}${entry.name ? ` (${entry.name})` : ""}`).join(" · ")}`);
+  return parts.join("\n");
+}
+
 // One list of follow-up lines: tick for bulk, click for the drawer, quick
 // actions per row.
 function IkFollowupTable({ items, settings, picked, setPicked, onOpen, quick, showAge = false, onMenu }) {
@@ -23727,7 +23744,10 @@ function IkFollowupTable({ items, settings, picked, setPicked, onOpen, quick, sh
                 </td>
                 {showAge && <td className={quiet ? "ik-fu-warn" : ""}>{quiet ? "⚠ " : ""}{ikFollowupAgeDays(item)} d</td>}
                 <td>{fustOverviewDate(item.day || item.date)}</td>
-                <td className="ik-fu-ellipsis" title={item.grower}>{item.grower}</td>
+                <td className="ik-fu-ellipsis" title={[item.grower, ikSubGrowerTitle(item)].filter(Boolean).join("\n")}>
+                  {item.grower}
+                  {ikSubGrowerName(item) ? <div className="muted ik-fu-sub-grower">↳ {ikSubGrowerName(item)}{item.sub_grower?.code && !item.sub_grower?.invoice_name ? ` (${item.sub_grower.code})` : ""}</div> : null}
+                </td>
                 <td>{item.flow}</td>
                 <td className="ik-fu-ellipsis" title={`${item.description}${item.reason ? ` -- ${item.reason}` : ""}`}><strong>{item.description}</strong>{item.credit ? <span className="ik-credit-in"> · ✓ {ikRetourCreditText(item.credit)}{ikClaimCreditCompare(item)}</span> : item.reason ? <span className="ik-fu-warn"> · ⚠ {item.reason}</span> : null}{item.status !== "open" ? <span className="muted"> · {INKOOP_FU_STATUS_LABEL[item.status] || item.status}</span> : null}</td>
                 <td className="ik-fu-ellipsis ik-inv-text" title={ikFollowupInvoiceText(item)}>{ikFollowupInvoiceText(item) || "-"}</td>
@@ -24308,6 +24328,41 @@ function IkFollowupDayTree({ items, settings, picked, setPicked, onOpen, quick, 
   );
 }
 
+// Where a kind's money comes from: per grower and, inside a group, per own
+// grower (the invoice's supplier or the Connect lot's grower code).
+function IkFollowupVerifiedSources({ list, total }) {
+  const rows = new Map();
+  for (const item of list) {
+    const sub = ikSubGrowerName(item);
+    const key = `${item.grower || "-"}|${sub}`;
+    if (!rows.has(key)) rows.set(key, { grower: item.grower || "-", sub, codes: new Set(), items: [] });
+    const row = rows.get(key);
+    row.items.push(item);
+    if (item.sub_grower?.code) row.codes.add(item.sub_grower.code);
+  }
+  const sorted = [...rows.values()].sort((left, right) => Math.abs(total(right.items, "money_diff")) - Math.abs(total(left.items, "money_diff")) || left.grower.localeCompare(right.grower));
+  if (!sorted.length) return null;
+  return (
+    <div className="table-wrap">
+      <table className="data-table balance-table ik-fu-verified-sources">
+        <thead><tr><th>Grower</th><th>From (in the group)</th><th>Lines</th><th>Invoice €</th><th>Connect €</th><th>Difference</th></tr></thead>
+        <tbody>
+          {sorted.map((row) => (
+            <tr key={`${row.grower}|${row.sub}`}>
+              <td>{row.grower}</td>
+              <td>{row.sub || <span className="muted">-</span>}{row.codes.size ? <span className="muted"> ({[...row.codes].join(", ")})</span> : null}</td>
+              <td>{row.items.length}</td>
+              <td>{formatInkoopEuro(total(row.items, "invoice_value"))}</td>
+              <td>{formatInkoopEuro(total(row.items, "connect_value"))}</td>
+              <td><InkoopMoneyDiff value={total(row.items, "money_diff")} /></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 // The lines resolved as Geverifieerd in the period: per kind the lines and
 // the money (invoice, Connect, difference), then the lines of each kind.
 function IkFollowupVerified({ items, settings, picked, setPicked, onOpen, quick }) {
@@ -24342,6 +24397,7 @@ function IkFollowupVerified({ items, settings, picked, setPicked, onOpen, quick 
             <span>{kind.list.length} line(s)</span>
             <span>difference <InkoopMoneyDiff value={total(kind.list, "money_diff")} /></span>
           </div>
+          <IkFollowupVerifiedSources list={kind.list} total={total} />
           <IkFollowupTable items={kind.list} settings={settings} picked={picked} setPicked={setPicked} onOpen={onOpen} quick={quick} />
         </div>
       ))}

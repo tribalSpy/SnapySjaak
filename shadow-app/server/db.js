@@ -770,6 +770,19 @@ export async function getInkoopAfgemeldMessages({ from, to } = {}) {
 }
 
 // The first and last Connect date of these lots.
+// The three places a Connect lot names a grower (Suppl., Avc., Transp), per lot.
+export async function getInkoopErpLotCodes(lots) {
+  const valid = [...new Set((lots || []).map((lot) => String(lot ?? "").trim()).filter((lot) => /^[0-9]{1,18}$/.test(lot)))];
+  const codes = new Map();
+  if (!pool || !valid.length) return codes;
+  const result = await pool.query(
+    "SELECT lot::text AS lot, COALESCE(suppl, '') AS suppl, COALESCE(avc, '') AS avc, COALESCE(transp, '') AS transp FROM inkoop_erp_lines WHERE lot = ANY($1::bigint[])",
+    [valid],
+  );
+  for (const row of result.rows) codes.set(String(row.lot), { suppl: row.suppl, avc: row.avc, transp: row.transp });
+  return codes;
+}
+
 export async function getInkoopErpDatesForLots(lots) {
   if (!pool || !Array.isArray(lots) || !lots.length) {
     return { from: "", to: "" };

@@ -3742,6 +3742,16 @@ button.ik-kpi:hover {
   text-overflow: ellipsis;
 }
 
+.ik-fu-table .ik-fu-sub-grower {
+  font-size: 0.85em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ik-fu-verified-sources {
+  margin: 6px 0 10px;
+}
+
 .ik-fu-table .ik-fu-quick .link-button + .link-button {
   margin-left: 10px;
 }

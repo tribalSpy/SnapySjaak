@@ -88,6 +88,7 @@ import {
   getInkoopMatchRowsForLots,
   getInkoopStoredLotDays,
   getInkoopMatchedLots,
+  getInkoopErpLotCodes,
   getKingExportsByInvoice,
   getInkoopInvoiceTraceLines,
   getInkoopTraceLots,
@@ -16089,6 +16090,41 @@ async function inkoopRetourDispatchRows(state, range) {
 
 // The invoice account (flowers / plants) of the follow-up lines' invoice
 // lines, read by line id (the comparison leaves it out).
+// The grower inside a group a follow-up line comes from: a facturation group
+// (europashopsfdconnection) is many growers. The invoice line's supplier
+// name; else the Connect lot's grower of that group, from the three places a
+// lot names one (Avc., Transp, Suppl.) -- each code is listed with its own
+// name so the line shows where it was booked.
+async function inkoopAttachSubGrowers(state, items) {
+  if (!items.length) return items;
+  const ownName = new Map();
+  for (const entry of [...Object.values(state.supplier_map || {}), ...Object.values(state.supplier_name_map || {}), ...Object.values(state.supplier_fh_map || {})]) {
+    const code = normalizeInkoopKey(entry?.code);
+    const name = String(entry?.name || "").replace(/\s+/g, " ").trim();
+    if (code && name && !ownName.has(code)) ownName.set(code, name);
+  }
+  const codeToName = buildInkoopCodeNameMap(state.supplier_map, state.supplier_name_map, state.supplier_fh_map, state.facturation_groups);
+  const plain = (value) => String(value || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const lots = items.map((item) => String(item.lot?.lot ?? "").trim()).filter(Boolean);
+  const stored = isDatabaseEnabled() && lots.length ? await getInkoopErpLotCodes(lots).catch(() => new Map()) : new Map();
+  return items.map((item) => {
+    const lotCodes = stored.get(String(item.lot?.lot ?? "").trim()) || { suppl: item.lot?.suppl || "" };
+    const codes = [["suppl", lotCodes.suppl], ["avc", lotCodes.avc], ["transp", lotCodes.transp]]
+      .map(([field, value]) => ({ field, code: normalizeInkoopKey(value) }))
+      .filter((entry) => entry.code)
+      .map((entry) => ({ ...entry, name: ownName.get(entry.code) || "" }));
+    const isGrower = (entry) => entry.name && !INKOOP_POOL_CODES.has(entry.code) && !inkoopNonGrowerCodes.has(entry.code);
+    const group = plain(item.grower);
+    const ofGroup = (entry) => isGrower(entry) && group && plain(codeToName.get(entry.code)) === group;
+    const pick = ["avc", "transp", "suppl"].map((field) => codes.find((entry) => entry.field === field)).filter(Boolean);
+    const chosen = pick.find(ofGroup) || codes.find((entry) => entry.field === "suppl" && isGrower(entry)) || pick.find(isGrower) || null;
+    const invoiceName = String(item.invoice?.supplier_name || "").replace(/\s+/g, " ").trim();
+    const name = invoiceName || chosen?.name || "";
+    if (!name && !codes.length) return item;
+    return { ...item, sub_grower: { name, code: chosen?.code || "", codes, invoice_name: invoiceName } };
+  });
+}
+
 async function inkoopAttachLineAccounts(items) {
   const wanted = items.filter((item) => item.invoice?.id && !item.invoice.account);
   if (!wanted.length) return items;
@@ -32387,7 +32423,7 @@ async function handleApi(req, res, url) {
         }
       }
       if (grower) items = items.filter((item) => String(item.grower || "").toLowerCase().includes(grower));
-      items = await inkoopAttachLineAccounts(await inkoopAttachRetourCredits(await inkoopRefreshSnapshotInvoices(items)));
+      items = await inkoopAttachSubGrowers(state, await inkoopAttachLineAccounts(await inkoopAttachRetourCredits(await inkoopRefreshSnapshotInvoices(items))));
       let merged = await inkoopAttachSupplierCredits(items.map((item) => inkoopFollowupWithStatus(item, statusById.get(item.id))));
       if (category) merged = merged.filter((item) => item.category === category);
       if (claimsOnly) merged = merged.filter(isClaim);
