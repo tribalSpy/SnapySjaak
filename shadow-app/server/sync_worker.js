@@ -76,8 +76,12 @@ function runCommand({ label, command, args, cwd }) {
       env: process.env,
     });
 
-    child.stdout.on("data", (chunk) => log.write(chunk));
-    child.stderr.on("data", (chunk) => log.write(chunk));
+    // The last lines it wrote: the reason when it fails (a crash before
+    // the script could write its own status).
+    let tail = "";
+    const keep = (chunk) => { tail = `${tail}${chunk}`.slice(-2000); };
+    child.stdout.on("data", (chunk) => { log.write(chunk); keep(chunk); });
+    child.stderr.on("data", (chunk) => { log.write(chunk); keep(chunk); });
     child.on("error", (error) => {
       log.end();
       reject(error);
@@ -89,7 +93,8 @@ function runCommand({ label, command, args, cwd }) {
         resolve();
         return;
       }
-      reject(new Error(`${label} exited with code ${code}`));
+      const lastLines = tail.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).slice(-3).join(" | ");
+      reject(new Error(`${label} exited with code ${code}${lastLines ? `: ${lastLines.slice(0, 600)}` : ""}`));
     });
   });
 }
@@ -144,9 +149,18 @@ async function main() {
     pollerRan = await runPollerIfAvailable(startedAt);
     await runIndexSync(options, startedAt, pollerRan);
   } catch (error) {
+    // The index script writes its own reason ("Rebuild found 0 runs ...",
+    // a Google Drive error): kept, instead of only "exited with code 1".
+    let reason = error instanceof Error ? error.message : String(error);
+    try {
+      const own = JSON.parse(await fs.readFile(syncStatusPath, "utf8"));
+      if (own?.state === "failed" && own.error && Date.parse(own.updated_at || "") >= Date.parse(startedAt) - 1000) reason = String(own.error);
+    } catch {
+      // No status of its own: the exit message (with its last lines).
+    }
     await writeStatus("failed", pollerRan ? `poller_then_${options.mode}` : options.mode, {
       started_at: startedAt,
-      error: error instanceof Error ? error.message : String(error),
+      error: reason,
     });
     process.exitCode = 1;
   }
