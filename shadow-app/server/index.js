@@ -32070,7 +32070,22 @@ async function handleApi(req, res, url) {
       // also: growers opened in Track & Trace's pools (FloraHolland codes,
       // another grower) -- their lines and lots are searched along.
       const also = String(url.searchParams.get("also") || "").split("|").map((name) => name.trim()).filter(Boolean).slice(0, 12);
+      // No grower: every grower at once (Track & Trace's "Pairs for every
+      // grower") -- a few days at most, and per grower only its suggestions
+      // with the lines and lots they hold (not its whole open list).
+      const everyGrower = !normalizeUkdocsText(url.searchParams.get("grower"));
+      if (everyGrower && (!range.from || !range.to || inkoopDaySpan(range.from, range.to) > 7)) {
+        sendJson(res, 400, { error: "Every grower at once: pick a day (at most 7 days)." });
+        return;
+      }
       const found = await inkoopDetectiveSearch(state, range, url.searchParams.get("company"), url.searchParams.get("grower"), also);
+      if (everyGrower) {
+        found.growers = found.growers.filter((group) => group.suggestions.length).map((group) => {
+          const lineIds = new Set(group.suggestions.flatMap((item) => item.line_ids));
+          const lots = new Set(group.suggestions.flatMap((item) => item.lots));
+          return { ...group, lines: group.lines.filter((line) => lineIds.has(line.id)), lots: group.lots.filter((lot) => lots.has(lot.lot)) };
+        });
+      }
       sendJson(res, 200, { from: range.from, to: range.to, ...found });
     } catch (error) {
       sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });

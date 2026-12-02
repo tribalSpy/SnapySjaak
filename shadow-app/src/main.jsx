@@ -22070,6 +22070,162 @@ function IkSuggestions({ from, to, company, grower, also = [], onLinked }) {
   );
 }
 
+// Find pairs for every grower of a day (7 days at most) at once: the same
+// rules as Find pairs inside a grower, the suggestions grouped per grower.
+// Accept one, a grower's or all; nothing is linked until Save.
+function IkAllSuggestions({ from, to, company, onOpenGrower, onLinked }) {
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [accepted, setAccepted] = useState({});
+  const [saved, setSaved] = useState(() => new Set());
+  const [saving, setSaving] = useState("");
+  const [unfolded, setUnfolded] = useState({});
+  useEffect(() => { setData(null); setAccepted({}); setSaved(new Set()); setUnfolded({}); setError(""); }, [from, to, company]);
+  const days = from && to ? inkoopDaysBetween(from, to) + 1 : 0;
+  const tooLong = !days || days > 7;
+  const keyOf = (item) => `${item.line_ids.join(",")}|${item.lots.join(",")}`;
+  function search() {
+    setLoading(true);
+    setError("");
+    const params = new URLSearchParams({ from, to });
+    if (company) params.set("company", company);
+    apiJson(`/api/inkoop/detective?${params.toString()}`)
+      .then((payload) => { setData(payload); setAccepted({}); setUnfolded({}); })
+      .catch((loadError) => setError(loadError.message))
+      .finally(() => setLoading(false));
+  }
+  // Each line and lot once: a pair already under an earlier (bigger) grower
+  // is not repeated under its alike grower.
+  const groups = useMemo(() => {
+    const usedLines = new Set();
+    const usedLots = new Set();
+    return (data?.growers || []).map((group) => {
+      const suggestions = (group.suggestions || []).filter((item) => {
+        if (item.line_ids.some((id) => usedLines.has(id)) || item.lots.some((lot) => usedLots.has(lot))) return false;
+        item.line_ids.forEach((id) => usedLines.add(id));
+        item.lots.forEach((lot) => usedLots.add(lot));
+        return true;
+      });
+      return { ...group, suggestions };
+    }).filter((group) => group.suggestions.length);
+  }, [data]);
+  const live = (group) => group.suggestions.filter((item) => !saved.has(keyOf(item)));
+  const liveGroups = groups.filter((group) => live(group).length);
+  const allLive = liveGroups.flatMap((group) => live(group).map((item) => ({ item, group })));
+  const sum = (list, field) => Math.round(list.reduce((total, { item }) => total + (Number(item[field]) || 0), 0) * 100) / 100;
+  const acceptedList = Object.values(accepted);
+  const toggle = (entries, on) => setAccepted((current) => {
+    const next = { ...current };
+    for (const entry of entries) {
+      const key = keyOf(entry.item);
+      if (on) next[key] = entry;
+      else delete next[key];
+    }
+    return next;
+  });
+  async function saveAccepted() {
+    const list = Object.entries(accepted);
+    const done = [];
+    setError("");
+    try {
+      for (const [key, { item, group }] of list) {
+        setSaving(`Saving ${done.length + 1} / ${list.length}…`);
+        const lineById = new Map(group.lines.map((line) => [line.id, line]));
+        const lotByNumber = new Map(group.lots.map((lot) => [lot.lot, lot]));
+        const dates = [...item.line_ids.map((id) => lineById.get(id)?.date), ...item.lots.map((lot) => lotByNumber.get(lot)?.date)].filter(Boolean);
+        await inkoopSaveManualPair({ lineIds: item.line_ids, lots: item.lots, dates, note: `detective (every grower): ${item.reason || item.kind}`.slice(0, 280), source: "detective" });
+        done.push(key);
+      }
+    } catch (saveError) {
+      setError(`${done.length} saved, then: ${saveError.message}`);
+    } finally {
+      setSaving("");
+      setSaved((current) => new Set([...current, ...done]));
+      setAccepted((current) => Object.fromEntries(Object.entries(current).filter(([key]) => !done.includes(key))));
+      if (done.length) {
+        const items = list.filter(([key]) => done.includes(key)).map(([, entry]) => entry.item);
+        onLinked?.({ lineIds: items.flatMap((item) => item.line_ids), lots: items.flatMap((item) => item.lots) });
+      }
+    }
+  }
+  const allOpen = liveGroups.length > 0 && liveGroups.every((group) => unfolded[group.grower]);
+  return (
+    <div className="data-table-card ik-card ik-all-pairs">
+      <div className="ik-side-head">
+        <strong>🔎 Pairs for every grower</strong>
+        <span className="muted">{days ? `${fustOverviewDate(from)}${from !== to ? ` – ${fustOverviewDate(to)}` : ""}` : ""} -- the same rules as Find pairs inside a grower; nothing is linked until you Save</span>
+        <span className="row-actions" style={{ marginLeft: "auto" }}>
+          <button type="button" onClick={search} disabled={loading || tooLong || Boolean(saving)}>{loading ? "Searching every grower…" : data ? "Search again" : "Find pairs for every grower"}</button>
+          {allLive.length > 0 && (
+            acceptedList.length === allLive.length
+              ? <button type="button" onClick={() => setAccepted({})}>Accept none</button>
+              : <button type="button" onClick={() => toggle(allLive, true)} title="Accept every pair below -- then Save accepted">Accept all {allLive.length}</button>
+          )}
+          <button type="button" className="primary" onClick={saveAccepted} disabled={Boolean(saving) || !acceptedList.length}>{saving || `Save ${acceptedList.length || ""} accepted`.replace("  ", " ")}</button>
+        </span>
+      </div>
+      {tooLong && <div className="muted">Pick a day in the calendar (or a period of at most 7 days) to search every grower at once.</div>}
+      {error && <div className="notice danger">{error}</div>}
+      {data && !liveGroups.length && <div className="muted">{saved.size ? `✓ All ${saved.size} pair(s) saved.` : "No pairs found by the rules for any grower in these days."}</div>}
+      {liveGroups.length > 0 && (
+        <div className="ik-all-pairs-sum">
+          <span><strong>{allLive.length}</strong> pair(s) at <strong>{liveGroups.length}</strong> grower(s)</span>
+          <span>invoice {formatInkoopEuro(sum(allLive, "invoice_value"))} ↔ Connect {formatInkoopEuro(sum(allLive, "connect_value"))}</span>
+          <span>difference <InkoopMoneyDiff value={sum(allLive, "difference")} /></span>
+          <span className="muted">{acceptedList.length} accepted{saved.size ? ` · ${saved.size} saved` : ""}</span>
+          <button type="button" className="link-button" onClick={() => setUnfolded(allOpen ? {} : Object.fromEntries(liveGroups.map((group) => [group.grower, true])))}>{allOpen ? "Fold all" : "Unfold all"}</button>
+        </div>
+      )}
+      {liveGroups.map((group) => {
+        const items = live(group).map((item) => ({ item, group }));
+        const acceptedHere = items.filter(({ item }) => accepted[keyOf(item)]).length;
+        const open = Boolean(unfolded[group.grower]);
+        const lineById = new Map(group.lines.map((line) => [line.id, line]));
+        const lotByNumber = new Map(group.lots.map((lot) => [lot.lot, lot]));
+        return (
+          <div key={group.grower} className={`ik-all-pairs-grower${acceptedHere === items.length ? " all-on" : ""}`}>
+            <div className="ik-all-pairs-head">
+              <button type="button" className="link-button" onClick={() => setUnfolded((current) => ({ ...current, [group.grower]: !open }))}>
+                {open ? "▾" : "▸"} <strong>{group.grower}</strong>
+              </button>
+              {group.also?.length ? <span className="muted" title={`Searched along: ${group.also.join(", ")}`}>+{group.also.length} alike</span> : null}
+              <span>{items.length} pair(s)</span>
+              <span>difference <InkoopMoneyDiff value={sum(items, "difference")} /></span>
+              <span className={acceptedHere ? "ik-all-pairs-accepted" : "muted"}>{acceptedHere ? `✓ ${acceptedHere} accepted` : "none accepted"}</span>
+              <span className="row-actions" style={{ marginLeft: "auto" }}>
+                {acceptedHere === items.length
+                  ? <button type="button" onClick={() => toggle(items, false)}>Undo {group.grower.length > 18 ? "grower" : group.grower}</button>
+                  : <button type="button" onClick={() => toggle(items, true)}>Accept {items.length === 1 ? "it" : `all ${items.length}`}</button>}
+                {onOpenGrower && <button type="button" className="link-button" onClick={() => onOpenGrower(group.grower)} title="Open this grower in Track & Trace">Open grower →</button>}
+              </span>
+            </div>
+            {open && (
+              <div className="ik-suggest-grid">
+                {items.map(({ item }) => {
+                  const key = keyOf(item);
+                  const on = Boolean(accepted[key]);
+                  return (
+                    <div key={key} className={`ik-suggest${on ? " on" : ""}`}>
+                      <div className="ik-inv-text">{item.line_ids.map((id) => <div key={id}>{inkoopDetectiveLineText(lineById.get(id))}</div>)}</div>
+                      <div className="ik-con-text">{item.lots.map((lot) => <div key={lot}>{inkoopDetectiveLotText(lotByNumber.get(lot))}</div>)}</div>
+                      <div className="ik-suggest-why">
+                        <span>{item.reason || item.kind}{item.span_days ? ` · ${item.span_days} day(s) apart` : " · same day"}</span>
+                        <IkSuggestionMoney item={item} />
+                        <label className="checkbox-label"><input type="checkbox" checked={on} onChange={() => toggle([{ item, group }], !on)} /><span>Accept</span></label>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 // A suggestion's money from the invoice's side: invoice − Connect (+ red:
 // the invoice is higher, we pay more; − green: lower), and per piece.
 function IkSuggestionMoney({ item }) {
@@ -23028,10 +23184,25 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
       </aside>
       <section className="ik-tt-main">
         {!chosen ? (
+          <>
           <div className="data-table-card ik-card">
             <IkKpiStrip rows={inkoopBarRows(allRows, bar)} from={from} to={to} company={company} bar={bar} onGrower={(grower) => setBar((current) => ({ ...current, grower }))} />
             <div className="notice">Pick a grower on the left, or type it in the bar above. Its invoice lines and Connect lots then stand side by side to check and link.</div>
           </div>
+          <IkAllSuggestions from={from} to={to} company={company}
+            onOpenGrower={(grower) => setBar((current) => ({ ...current, grower }))}
+            onLinked={(linked) => {
+              if (linked) {
+                setHiddenKeys((current) => ({
+                  ...current,
+                  ...Object.fromEntries([...(linked.lineIds || []).map((id) => [`line:${id}`, true]), ...(linked.lots || []).map((lot) => [`lot:${lot}`, true])]),
+                }));
+              }
+              setPairsKey((value) => value + 1);
+              setIssueRound((value) => value + 1);
+              overview.reload();
+            }} />
+          </>
         ) : (
           <>
             <div className="data-table-card ik-card ik-tt-head">
