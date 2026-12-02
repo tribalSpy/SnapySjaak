@@ -469,7 +469,7 @@ function messageRow(row) {
 
 // Follow-up lines moved to a department: one task per grower for that
 // department's team.
-export async function autoTasksForFollowupMove({ department, departmentLabel, entries, note, by }) {
+export async function autoTasksForFollowupMove({ department, departmentLabel, entries, note, by, keyPrefix = "followup" }) {
   try {
     if (!isDatabaseEnabled() || !department || !entries?.length) return;
     const config = await readTaskConfig();
@@ -488,7 +488,7 @@ export async function autoTasksForFollowupMove({ department, departmentLabel, en
       const days = [...new Set(list.map((entry) => entry.day).filter(Boolean))].sort();
       await createSystemTask({
         source: "followup",
-        source_key: `followup:${department}:${hash}`,
+        source_key: `${keyPrefix}:${department}:${hash}`,
         title: `Follow-up for ${departmentLabel || department}: ${grower} -- ${list.length} line(s)${money ? `, € ${money.toFixed(2)}` : ""}`,
         body: [note ? `Reason: ${note}` : "", days.length ? `Day(s): ${days.join(", ")}` : "", `Sent by ${by || "?"}`].filter(Boolean).join("\n"),
         assignee_team: team,
@@ -500,6 +500,55 @@ export async function autoTasksForFollowupMove({ department, departmentLabel, en
     }
   } catch (error) {
     console.error("Follow-up task not made:", error?.message || error);
+  }
+}
+
+// Catch-up (every hour): open follow-up lines in a department other than
+// Control (Inkoop, Finance) that no open follow-up task holds -- sent before
+// the follow-up tasks existed, while the rule was off, or from Corrections --
+// get their task now: one per grower for that department's team, as when
+// they are sent. Lines in a claim have the claim's tasks.
+export async function catchUpFollowupTasks(departmentLabels = {}) {
+  try {
+    if (!isDatabaseEnabled()) return { made: 0 };
+    const config = await readTaskConfig();
+    if (!config.followup.enabled) return { made: 0 };
+    const departments = Object.keys(config.followup.department_team || {}).filter((key) => key !== "control" && config.followup.department_team[key]);
+    if (!departments.length) return { made: 0 };
+    const lines = await dbQuery(
+      `SELECT id, department, to_char(item_date, 'YYYY-MM-DD') AS day, snapshot
+         FROM inkoop_issue_status
+        WHERE department = ANY($1::text[]) AND COALESCE(status, 'open') IN ('open', 'investigating') AND claim_id IS NULL`,
+      [departments],
+    );
+    if (!lines.rows.length) return { made: 0 };
+    const held = new Set();
+    const open = await dbQuery("SELECT link FROM app_tasks WHERE source = 'followup' AND status IN ('open', 'in_progress')");
+    for (const row of open.rows) for (const id of row.link?.item_ids || []) held.add(String(id));
+    const byDepartment = new Map();
+    for (const row of lines.rows) {
+      if (held.has(String(row.id))) continue;
+      const snapshot = row.snapshot || {};
+      byDepartment.set(row.department, [...(byDepartment.get(row.department) || []), {
+        id: String(row.id), grower: snapshot.grower || "", day: snapshot.day || row.day || "", money_diff: snapshot.money_diff,
+      }]);
+    }
+    let made = 0;
+    for (const [department, entries] of byDepartment) {
+      await autoTasksForFollowupMove({
+        department,
+        departmentLabel: departmentLabels[department] || department,
+        entries,
+        note: "These lines were in this department without a task (catch-up)",
+        by: "system",
+        keyPrefix: "followup-catchup",
+      });
+      made += entries.length;
+    }
+    return { made };
+  } catch (error) {
+    console.error("Follow-up catch-up tasks:", error?.message || error);
+    return { made: 0, error: error?.message || String(error) };
   }
 }
 
