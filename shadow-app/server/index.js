@@ -15869,6 +15869,8 @@ const INKOOP_FOLLOWUP_DEPARTMENTS = [
   ["inkoop", "Inkoop"],
   ["finance", "Finance"],
 ];
+// When the Follow-up page last made the missing follow-up tasks.
+let followupCatchUpAt = 0;
 const INKOOP_FOLLOWUP_STATUSES = ["open", "investigating", "claimed", "resolved"];
 // How a line was verified when it is resolved (Geverifieerd): the Verified
 // tab sums the differences per kind.
@@ -32317,6 +32319,12 @@ async function handleApi(req, res, url) {
   if (url.pathname === "/api/inkoop/followup" && req.method === "GET") {
     if (!requirePermission(res, requestUser, PERMISSIONS.INKOOP_VIEW)) {
       return;
+    }
+    // The Follow-up opened: lines in Inkoop / Finance without a task get
+    // theirs now (at most once a minute), not only at the hourly catch-up.
+    if (isDatabaseEnabled() && Date.now() - followupCatchUpAt > 60000) {
+      followupCatchUpAt = Date.now();
+      catchUpFollowupTasks(Object.fromEntries(INKOOP_FOLLOWUP_DEPARTMENTS)).catch(() => {});
     }
     try {
       const state = await readInkoopState();
