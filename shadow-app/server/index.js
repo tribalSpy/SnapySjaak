@@ -294,6 +294,9 @@ const syncStatusPath = path.join(cacheDir, "index_sync_status.json");
 const usersPath = path.join(cacheDir, "shadow-users.json");
 const fustActionsPath = path.join(cacheDir, "fust-actions.json");
 const fustSettingsPath = path.join(cacheDir, "fust-settings.json");
+// Partner API keys (Fust > Cust/transport info > Partner API): only a hash
+// of each key is kept.
+const fustPartnerKeysPath = path.join(cacheDir, "fust-partner-keys.json");
 const systemModePath = path.join(cacheDir, "system-mode.json");
 const clockRecordsPath = path.join(cacheDir, "clock-records.json");
 const ukdocsStatePath = path.join(cacheDir, "ukdocs-state.json");
@@ -2049,7 +2052,7 @@ function guessMimeType(filePath) {
 
 // The important state files: guarded against a save that suddenly drops
 // most of their records, and copied to the database every hour.
-const PROTECTED_STATE_FILES = ["ukdocs-state.json", "fust-actions.json", "inkoop-state.json", "dag-foutjes.json", "bunches-state.json", "shadow-users.json", "clock-records.json", "expedition-stickers.json", "fust-settings.json", "warehouse-dashboard-settings.json"];
+const PROTECTED_STATE_FILES = ["ukdocs-state.json", "fust-actions.json", "inkoop-state.json", "dag-foutjes.json", "bunches-state.json", "shadow-users.json", "clock-records.json", "expedition-stickers.json", "fust-settings.json", "warehouse-dashboard-settings.json", "fust-partner-keys.json"];
 
 // How many records a state file holds: the zendingen + customers of the
 // UKdocs state; otherwise every top-level list's length and map's size.
@@ -6806,6 +6809,163 @@ function buildOverview(actions) {
       vk: entry.in.vk - entry.out.vk,
     },
   }));
+}
+
+// The Fust table per customer per day (Fust > Overview grouped "per day"):
+// every day, its customers with OUT / IN / balance per fust kind. Used by the
+// partner API.
+const FUST_METRIC_KEYS = ["dc", "cctag", "dcs", "dco", "pal", "vk"];
+
+function buildFustDailyByCustomer(actions) {
+  const emptyMetrics = () => Object.fromEntries(FUST_METRIC_KEYS.map((key) => [key, 0]));
+  const grouped = new Map();
+  for (const action of actions) {
+    const date = String(action.action_date || "").slice(0, 10);
+    if (!date) continue;
+    const key = `${date}__${action.country}__${action.customer_name}`;
+    if (!grouped.has(key)) {
+      grouped.set(key, {
+        date,
+        week: action.week ?? null,
+        country: action.country,
+        customer_name: action.customer_name,
+        customer_codes: new Set(),
+        connect_names: new Set(),
+        out: emptyMetrics(),
+        in: emptyMetrics(),
+      });
+    }
+    const entry = grouped.get(key);
+    if (entry.week == null && action.week != null) entry.week = action.week;
+    if (action.customer_code) entry.customer_codes.add(action.customer_code);
+    if (action.connect_name) entry.connect_names.add(action.connect_name);
+    const target = action.type === "OUT" ? entry.out : entry.in;
+    for (const metric of FUST_METRIC_KEYS) target[metric] += Number(action.metrics?.[metric] || 0);
+  }
+  const days = new Map();
+  for (const entry of grouped.values()) {
+    if (!days.has(entry.date)) days.set(entry.date, { date: entry.date, week: entry.week, customers: [] });
+    const day = days.get(entry.date);
+    if (day.week == null && entry.week != null) day.week = entry.week;
+    day.customers.push({
+      country: entry.country,
+      customer_name: entry.customer_name,
+      customer_code: [...entry.customer_codes].sort().join(", "),
+      connect_names: [...entry.connect_names].sort((left, right) => left.localeCompare(right)),
+      out: entry.out,
+      in: entry.in,
+      balance: Object.fromEntries(FUST_METRIC_KEYS.map((key) => [key, entry.in[key] - entry.out[key]])),
+    });
+  }
+  return [...days.values()]
+    .sort((left, right) => left.date.localeCompare(right.date))
+    .map((day) => ({
+      ...day,
+      customers: day.customers.sort((left, right) => left.customer_name.localeCompare(right.customer_name) || left.country.localeCompare(right.country)),
+    }));
+}
+
+function fustDailyToCsv(days) {
+  const cell = (value) => {
+    const text = String(value ?? "");
+    return /[";\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  };
+  const header = ["date", "week", "country", "customer_name", "customer_code", "connect_names",
+    ...FUST_METRIC_KEYS.map((key) => `out_${key}`), ...FUST_METRIC_KEYS.map((key) => `in_${key}`), ...FUST_METRIC_KEYS.map((key) => `balance_${key}`)];
+  const lines = [header.join(";")];
+  for (const day of days) {
+    for (const customer of day.customers) {
+      lines.push([
+        day.date, day.week ?? "", customer.country, customer.customer_name, customer.customer_code, customer.connect_names.join(", "),
+        ...FUST_METRIC_KEYS.map((key) => customer.out[key]), ...FUST_METRIC_KEYS.map((key) => customer.in[key]), ...FUST_METRIC_KEYS.map((key) => customer.balance[key]),
+      ].map(cell).join(";"));
+    }
+  }
+  return `${lines.join("\r\n")}\r\n`;
+}
+
+// Partner API keys: {id, name, countries, key_hash, key_hint, created_at,
+// created_by, last_used_at, calls_day, calls_today}. The key itself is
+// shown once when made and never stored.
+function hashFustPartnerKey(key) {
+  return crypto.createHash("sha256").update(String(key || ""), "utf8").digest("hex");
+}
+
+async function readFustPartnerKeys() {
+  const payload = await readJsonFile(fustPartnerKeysPath, { partners: [] });
+  return Array.isArray(payload?.partners) ? payload.partners : [];
+}
+
+async function writeFustPartnerKeys(partners) {
+  await writeJsonFile(fustPartnerKeysPath, { partners });
+}
+
+function publicFustPartner(partner) {
+  return {
+    id: partner.id,
+    name: partner.name,
+    countries: partner.countries || [],
+    key_hint: partner.key_hint || "",
+    created_at: partner.created_at || "",
+    created_by: partner.created_by || "",
+    last_used_at: partner.last_used_at || "",
+    calls_today: partner.calls_day === localDateIso() ? Number(partner.calls_today || 0) : 0,
+  };
+}
+
+function readPartnerApiKey(req) {
+  const header = String(req.headers["x-api-key"] || "").trim();
+  if (header) return header;
+  const authorization = String(req.headers.authorization || "").trim();
+  return authorization.toLowerCase().startsWith("bearer ") ? authorization.slice(7).trim() : "";
+}
+
+async function findFustPartnerByKey(req) {
+  const key = readPartnerApiKey(req);
+  if (!key) return null;
+  const actual = Buffer.from(hashFustPartnerKey(key), "hex");
+  const partners = await readFustPartnerKeys();
+  return partners.find((partner) => {
+    const expected = Buffer.from(String(partner.key_hash || ""), "hex");
+    return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
+  }) || null;
+}
+
+// Calls per partner: counted in memory, written to the file at most once a
+// minute (last used + calls today), and a limit of 60 calls a minute.
+const fustPartnerUsage = new Map();
+
+function fustPartnerRateLimited(partnerId) {
+  const now = Date.now();
+  const usage = fustPartnerUsage.get(partnerId) || { windowStart: now, count: 0, pending: 0, lastWrite: 0 };
+  if (now - usage.windowStart > 60000) {
+    usage.windowStart = now;
+    usage.count = 0;
+  }
+  usage.count += 1;
+  usage.pending += 1;
+  fustPartnerUsage.set(partnerId, usage);
+  return usage.count > 60;
+}
+
+async function recordFustPartnerCall(partnerId) {
+  const usage = fustPartnerUsage.get(partnerId);
+  if (!usage || Date.now() - usage.lastWrite < 60000) return;
+  usage.lastWrite = Date.now();
+  const calls = usage.pending;
+  usage.pending = 0;
+  try {
+    const partners = await readFustPartnerKeys();
+    const partner = partners.find((item) => item.id === partnerId);
+    if (!partner) return;
+    const today = localDateIso();
+    partner.calls_today = (partner.calls_day === today ? Number(partner.calls_today || 0) : 0) + calls;
+    partner.calls_day = today;
+    partner.last_used_at = new Date().toISOString();
+    await writeFustPartnerKeys(partners);
+  } catch (error) {
+    console.error("Partner API usage:", error instanceof Error ? error.message : error);
+  }
 }
 
 function sanitizeAuditEntryName(name) {
@@ -25055,6 +25215,80 @@ async function handleApi(req, res, url) {
     return;
   }
 
+  // Partner API: the Fust table per customer per day, read-only, for a
+  // partner's app with its own key (made in Fust > Cust/transport info).
+  if (url.pathname === "/api/partner/fust/daily") {
+    res.setHeader("access-control-allow-origin", "*");
+    res.setHeader("access-control-allow-headers", "x-api-key, authorization");
+    res.setHeader("access-control-allow-methods", "GET, OPTIONS");
+    if (req.method === "OPTIONS") {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    if (req.method !== "GET") {
+      sendJson(res, 405, { error: "Only GET" });
+      return;
+    }
+    const partner = await findFustPartnerByKey(req);
+    if (!partner) {
+      sendJson(res, 401, { error: "Missing or invalid API key (send it in the X-API-Key header)" });
+      return;
+    }
+    if (fustPartnerRateLimited(partner.id)) {
+      sendJson(res, 429, { error: "Too many requests: at most 60 a minute" });
+      return;
+    }
+    recordFustPartnerCall(partner.id).catch(() => {});
+    const from = String(url.searchParams.get("from") || "").trim();
+    const to = String(url.searchParams.get("to") || from).trim();
+    const isoDay = /^\d{4}-\d{2}-\d{2}$/;
+    if (!isoDay.test(from) || !isoDay.test(to) || Number.isNaN(Date.parse(`${from}T00:00:00Z`)) || Number.isNaN(Date.parse(`${to}T00:00:00Z`))) {
+      sendJson(res, 400, { error: "from and to are required as YYYY-MM-DD (e.g. ?from=2026-11-01&to=2026-11-30)" });
+      return;
+    }
+    if (to < from) {
+      sendJson(res, 400, { error: "to is before from" });
+      return;
+    }
+    const spanDays = Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400000) + 1;
+    if (spanDays > 93) {
+      sendJson(res, 400, { error: `At most 93 days per request (asked ${spanDays}); split the period` });
+      return;
+    }
+    const allowedCountries = (partner.countries || []).map((country) => String(country).toUpperCase()).filter(Boolean);
+    const askedCountry = String(url.searchParams.get("country") || "").trim().toUpperCase();
+    const askedCustomer = String(url.searchParams.get("customer") || "").trim().toLowerCase();
+    const { actions } = await loadCurrentFustActionsSnapshot();
+    const selected = actions.filter((action) => {
+      const date = String(action.action_date || "").slice(0, 10);
+      if (!date || date < from || date > to) return false;
+      const country = String(action.country || "").toUpperCase();
+      if (allowedCountries.length && !allowedCountries.includes(country)) return false;
+      if (askedCountry && country !== askedCountry) return false;
+      if (askedCustomer && !String(action.customer_name || "").toLowerCase().includes(askedCustomer)) return false;
+      return true;
+    });
+    const days = buildFustDailyByCustomer(selected);
+    if (String(url.searchParams.get("format") || "").toLowerCase() === "csv") {
+      res.writeHead(200, {
+        "content-type": "text/csv; charset=utf-8",
+        "content-disposition": `attachment; filename="fust-daily-${from}-${to}.csv"`,
+        "cache-control": "no-store",
+      });
+      res.end(`\ufeff${fustDailyToCsv(days)}`);
+      return;
+    }
+    sendJson(res, 200, {
+      from,
+      to,
+      generated_at: new Date().toISOString(),
+      units: FUST_METRIC_KEYS,
+      days,
+    });
+    return;
+  }
+
   if (url.pathname === "/api/auth/me") {
     const users = await readUsers();
     const user = await getRequestUser(req);
@@ -33171,6 +33405,58 @@ async function handleApi(req, res, url) {
     });
     res.end(buffer);
     return;
+  }
+
+  // Partner API keys (Fust > Cust/transport info > Partner API).
+  if (url.pathname === "/api/fust/partner-keys" || url.pathname.startsWith("/api/fust/partner-keys/")) {
+    if (!requirePermission(res, requestUser, PERMISSIONS.FUST_MANAGE)) {
+      return;
+    }
+    if (url.pathname === "/api/fust/partner-keys" && req.method === "GET") {
+      const partners = await readFustPartnerKeys();
+      sendJson(res, 200, { partners: partners.map(publicFustPartner) });
+      return;
+    }
+    if (url.pathname === "/api/fust/partner-keys" && req.method === "POST") {
+      const body = await readRequestJson(req);
+      const name = String(body?.name || "").trim().slice(0, 80);
+      if (!name) {
+        sendJson(res, 400, { error: "A name is required" });
+        return;
+      }
+      const countries = [...new Set((Array.isArray(body?.countries) ? body.countries : String(body?.countries || "").split(/[\s,;]+/))
+        .map((country) => String(country).trim().toUpperCase())
+        .filter((country) => /^[A-Z]{2,3}$/.test(country)))];
+      const key = `sjk_${crypto.randomBytes(24).toString("base64url")}`;
+      const partner = {
+        id: crypto.randomBytes(8).toString("hex"),
+        name,
+        countries,
+        key_hash: hashFustPartnerKey(key),
+        key_hint: `${key.slice(0, 8)}...${key.slice(-4)}`,
+        created_at: new Date().toISOString(),
+        created_by: requestUser?.username || "",
+        last_used_at: "",
+        calls_day: "",
+        calls_today: 0,
+      };
+      const partners = await readFustPartnerKeys();
+      await writeFustPartnerKeys([...partners, partner]);
+      sendJson(res, 201, { partner: publicFustPartner(partner), key });
+      return;
+    }
+    if (req.method === "DELETE" && url.pathname.startsWith("/api/fust/partner-keys/")) {
+      const id = decodeURIComponent(url.pathname.slice("/api/fust/partner-keys/".length));
+      const partners = await readFustPartnerKeys();
+      if (!partners.some((partner) => partner.id === id)) {
+        sendJson(res, 404, { error: "Partner not found" });
+        return;
+      }
+      await writeFustPartnerKeys(partners.filter((partner) => partner.id !== id));
+      fustPartnerUsage.delete(id);
+      sendJson(res, 200, { ok: true });
+      return;
+    }
   }
 
   if (url.pathname === "/api/fust/customer-contacts") {

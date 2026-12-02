@@ -14151,6 +14151,8 @@ function FustPage({ currentUser, menuVersion }) {
           actions={actionsData?.actions || []}
         />
       )}
+
+      {activeTab === "contacts" && <FustPartnerApi />}
     </section>
   );
 }
@@ -15640,6 +15642,140 @@ function FustCustomerContacts({ loading, actions }) {
             </tbody>
           </table>
         </div>
+      </div>
+    </div>
+  );
+}
+
+// Partner API: keys for a partner's app to fetch the Fust table per
+// customer per day (GET /api/partner/fust/daily). A key is shown once.
+function FustPartnerApi() {
+  const [partners, setPartners] = useState([]);
+  const [error, setError] = useState("");
+  const [name, setName] = useState("");
+  const [countries, setCountries] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [newKey, setNewKey] = useState(null);
+  const baseUrl = `${window.location.origin}/api/partner/fust/daily`;
+
+  const load = () => apiJson("/api/fust/partner-keys")
+    .then((payload) => { setPartners(payload?.partners || []); setError(""); })
+    .catch((loadError) => setError(loadError instanceof Error ? loadError.message : String(loadError)));
+  useEffect(() => { load(); }, []);
+
+  async function addPartner() {
+    setBusy(true);
+    setError("");
+    try {
+      const payload = await apiJson("/api/fust/partner-keys", {
+        method: "POST",
+        body: JSON.stringify({ name, countries }),
+      });
+      setNewKey({ name: payload.partner?.name || name, key: payload.key });
+      setName("");
+      setCountries("");
+      await load();
+    } catch (addError) {
+      setError(addError instanceof Error ? addError.message : String(addError));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function revoke(partner) {
+    if (!window.confirm(`Revoke the key of "${partner.name}"? Their app stops working right away.`)) return;
+    try {
+      await apiJson(`/api/fust/partner-keys/${encodeURIComponent(partner.id)}`, { method: "DELETE" });
+      await load();
+    } catch (revokeError) {
+      setError(revokeError instanceof Error ? revokeError.message : String(revokeError));
+    }
+  }
+
+  const exampleFrom = addDaysToIso(todayIso(), -7);
+  const exampleTo = todayIso();
+  const exampleUrl = `${baseUrl}?from=${exampleFrom}&to=${exampleTo}`;
+  const copy = (text) => navigator.clipboard?.writeText(text).catch(() => {});
+
+  return (
+    <div className="overview-stack">
+      <div className="data-table-card">
+        <div className="section-header"><h2>Partner API</h2></div>
+        <p>
+          A partner's app can fetch the Fust table per customer per day (the same figures as Overview grouped per day),
+          read-only, with its own key. Make a key per partner; it is shown once, so copy it and send it to them.
+          Countries empty = all countries.
+        </p>
+        {error && <div className="notice danger">{error}</div>}
+        <div className="row-actions" style={{ marginBottom: 12, alignItems: "flex-end" }}>
+          <label><span>Partner name</span>
+            <input value={name} onChange={(event) => setName(event.target.value)} placeholder="e.g. Transport X" />
+          </label>
+          <label><span>Countries (optional)</span>
+            <input value={countries} onChange={(event) => setCountries(event.target.value)} placeholder="e.g. FR, BE" />
+          </label>
+          <button type="button" className="primary" onClick={addPartner} disabled={busy || !name.trim()}>
+            {busy ? "Making..." : "Make key"}
+          </button>
+        </div>
+        {newKey && (
+          <div className="notice" style={{ marginBottom: 12 }}>
+            <p><strong>Key for {newKey.name}</strong> (shown only now):</p>
+            <p style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+              <code style={{ wordBreak: "break-all" }}>{newKey.key}</code>
+              <button type="button" onClick={() => copy(newKey.key)}>Copy key</button>
+            </p>
+            <p style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+              <code style={{ wordBreak: "break-all" }}>{`curl -H "X-API-Key: ${newKey.key}" "${exampleUrl}"`}</code>
+              <button type="button" onClick={() => copy(`curl -H "X-API-Key: ${newKey.key}" "${exampleUrl}"`)}>Copy example</button>
+            </p>
+            <button type="button" onClick={() => setNewKey(null)}>I've copied it</button>
+          </div>
+        )}
+        <div className="table-wrap">
+          <table className="data-table">
+            <thead>
+              <tr><th>Partner</th><th>Countries</th><th>Key</th><th>Made</th><th>Last used</th><th>Calls today</th><th /></tr>
+            </thead>
+            <tbody>
+              {partners.map((partner) => (
+                <tr key={partner.id}>
+                  <td>{partner.name}</td>
+                  <td>{partner.countries.length ? partner.countries.join(", ") : "All"}</td>
+                  <td><code>{partner.key_hint}</code></td>
+                  <td>{partner.created_at ? new Date(partner.created_at).toLocaleString() : ""}{partner.created_by ? ` (${partner.created_by})` : ""}</td>
+                  <td>{partner.last_used_at ? new Date(partner.last_used_at).toLocaleString() : "Never"}</td>
+                  <td>{partner.calls_today}</td>
+                  <td><button type="button" className="danger" onClick={() => revoke(partner)}>Revoke</button></td>
+                </tr>
+              ))}
+              {!partners.length && <tr><td colSpan="7">No partner keys yet.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div className="data-table-card">
+        <div className="section-header"><h2>How the partner calls it</h2></div>
+        <p><strong>GET</strong> <code>{baseUrl}?from=YYYY-MM-DD&amp;to=YYYY-MM-DD</code></p>
+        <ul>
+          <li>Header <code>X-API-Key: &lt;their key&gt;</code> (or <code>Authorization: Bearer &lt;key&gt;</code>).</li>
+          <li><code>from</code> / <code>to</code>: required, at most 93 days per call. Optional: <code>country=FR</code>, <code>customer=</code> (part of the name), <code>format=csv</code> (one row per day + customer).</li>
+          <li>Units: dc, cctag (CC-tag), dcs, dco, pal, vk. <code>balance</code> = in - out.</li>
+          <li>At most 60 calls a minute. 401 = wrong or revoked key.</li>
+        </ul>
+        <pre style={{ whiteSpace: "pre-wrap", fontSize: 12 }}>{`{
+  "from": "${exampleFrom}", "to": "${exampleTo}",
+  "units": ["dc","cctag","dcs","dco","pal","vk"],
+  "days": [
+    { "date": "${exampleTo}", "week": 49,
+      "customers": [
+        { "country": "FR", "customer_name": "...", "customer_code": "...", "connect_names": ["..."],
+          "out": { "dc": 12, "cctag": 0, "dcs": 0, "dco": 0, "pal": 1, "vk": 0 },
+          "in":  { "dc": 4,  "cctag": 0, "dcs": 0, "dco": 0, "pal": 0, "vk": 0 },
+          "balance": { "dc": -8, "cctag": 0, "dcs": 0, "dco": 0, "pal": -1, "vk": 0 } }
+      ] }
+  ]
+}`}</pre>
       </div>
     </div>
   );
