@@ -22246,6 +22246,20 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
   };
   const openOf = (sum) => sum.not_matched_value + (openWithConnect ? sum.connect_only_value : 0);
   const [showOthers, setShowOthers] = useState(false);
+  // Clock lots left out of the comparison (VIJVER / BW "N" with a clock AVC
+  // like W0091B): loaded only while their fold is open.
+  const [showKlokLeftOut, setShowKlokLeftOut] = useState(false);
+  const [klokLeftOut, setKlokLeftOut] = useState(null);
+  const [klokSearch, setKlokSearch] = useState("");
+  useEffect(() => {
+    if (!showKlokLeftOut) return undefined;
+    let cancelled = false;
+    setKlokLeftOut(null);
+    apiJson(`/api/inkoop/left-out-klok-lots?from=${encodeURIComponent(dayFrom)}&to=${encodeURIComponent(dayTo)}`)
+      .then((payload) => { if (!cancelled) setKlokLeftOut(payload); })
+      .catch((loadError) => { if (!cancelled) setKlokLeftOut({ error: loadError instanceof Error ? loadError.message : String(loadError), lots: [] }); });
+    return () => { cancelled = true; };
+  }, [showKlokLeftOut, dayFrom, dayTo, matchRound]);
   const [linkDock, setLinkDock] = useState(() => { try { return ["float", "side", "top"].includes(window.localStorage.getItem("ik-tt-link-dock")) ? window.localStorage.getItem("ik-tt-link-dock") : "float"; } catch { return "float"; } });
   const [linkPos, setLinkPos] = useState(() => { try { const pos = JSON.parse(window.localStorage.getItem("ik-tt-link-pos") || "null"); return pos && Number.isFinite(pos.x) && Number.isFinite(pos.y) ? pos : null; } catch { return null; } });
   const chooseLinkDock = (value) => { setLinkDock(value); try { window.localStorage.setItem("ik-tt-link-dock", value); } catch { /* per browser only */ } };
@@ -23143,6 +23157,51 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
                       {!otherShown.length && <div className="muted">No open lots of other growers in this period.</div>}
                     </>
                   )}
+                </div>
+                <div className="ik-others">
+                  <button type="button" className="link-button" onClick={() => setShowKlokLeftOut((value) => !value)} aria-expanded={showKlokLeftOut}>
+                    {showKlokLeftOut ? "▾" : "▸"} Clock lots left out of the comparison (VIJVER / BW N, AVC W…){klokLeftOut?.lots ? ` (${klokLeftOut.lots.length})` : ""}
+                  </button>
+                  {showKlokLeftOut && (() => {
+                    if (!klokLeftOut) return <div className="muted">Loading…</div>;
+                    if (klokLeftOut.error) return <div className="notice danger">{klokLeftOut.error}</div>;
+                    const words = klokSearch.trim().toUpperCase().split(/\s+/).filter(Boolean);
+                    const shown = klokLeftOut.lots
+                      .filter((lot) => !hiddenKeys[`lot:${lot.lot}`])
+                      .filter((lot) => { const text = `${lot.lot} ${lot.description} ${lot.pav} ${lot.suppl} ${lot.avc} ${lot.transp} ${lot.pieces} ${lot.price}`.toUpperCase(); return words.every((word) => text.includes(word)); });
+                    return (
+                      <>
+                        <div className="muted">Bought at the clock (AVC is a clock code) but booked under a code the comparison leaves out, so they are in no list. Tick one with this grower's invoice line and Link: linked by hand it counts.</div>
+                        <div className="ik-side-head">
+                          <input className="ik-side-search" value={klokSearch} placeholder="Search…" onChange={(event) => setKlokSearch(event.target.value)} title="Product, lot, partij, codes, pieces, price -- every word" />
+                        </div>
+                        {shown.slice(0, 150).map((lot) => {
+                          const issue = {
+                            id: `klok-left-out:${lot.lot}`, issue_type: "gap_erp", status: "open", description: lot.description, date: lot.date, grower: lot.suppl, value: lot.total,
+                            erp_row: { lot: lot.lot, pieces: lot.pieces, price: lot.price, t_price: lot.total, date: lot.date, pav: lot.pav, suppl: lot.suppl, avc: lot.avc, transp: lot.transp, description: lot.description },
+                          };
+                          const isPicked = Boolean(picked[pickKey(issue)]);
+                          return (
+                            <div key={lot.lot} className={`ik-item con other${isPicked ? " picked" : ""}`}>
+                              <span className="ik-item-tick"><input type="checkbox" checked={isPicked} onChange={() => togglePick(isPicked ? picked[pickKey(issue)] : issue)} /></span>
+                              <div className="ik-item-body">
+                                <span className="ik-item-top">
+                                  <span>✗ {fustOverviewDate(lot.date)}</span>
+                                  <strong>{lot.description}</strong>
+                                  <span className="ik-item-money">{lot.price ? `${formatInkoopEuro(lot.price)}/pc · ` : ""}{formatInkoopEuro(lot.total)}</span>
+                                </span>
+                                <span className="muted ik-item-sub">Lot {lot.lot} · partij {lot.pav || "–"} · {lot.pieces} pcs · lev. {lot.suppl || "–"} · AVC {lot.avc || "–"}{lot.transp ? ` · transp. ${lot.transp}` : ""}</span>
+                                <span className="ik-item-sub ik-item-reason">⚠ {lot.reason}: left out of the comparison</span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                        {shown.length > 150 && <div className="muted">… {shown.length - 150} more -- narrow it with the search.</div>}
+                        {!shown.length && <div className="muted">No left-out clock lots in this period.</div>}
+                        {klokLeftOut.truncated && <div className="muted">More than 2000 clock lots in this period: choose a shorter period.</div>}
+                      </>
+                    );
+                  })()}
                 </div>
               </div>
             </div>

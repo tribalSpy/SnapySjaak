@@ -30522,6 +30522,50 @@ async function handleApi(req, res, url) {
     return;
   }
 
+  // Track & Trace linking window: Connect lots bought at the clock (their
+  // AVC is a clock code: W0091B, W08D10) but left out of the comparison
+  // (booked under VIJVER / another BW "N" or "no purchase" code) -- so they
+  // can be ticked and linked by hand to an invoice line (then they count).
+  // Lots the stored comparison has anyway (BW N lot counted by its partij)
+  // are left out of this list.
+  if (url.pathname === "/api/inkoop/left-out-klok-lots" && req.method === "GET") {
+    if (!requirePermission(res, requestUser, PERMISSIONS.INKOOP_VIEW)) {
+      return;
+    }
+    try {
+      const isoDay = /^\d{4}-\d{2}-\d{2}$/;
+      const to = isoDay.test(String(url.searchParams.get("to") || "")) ? String(url.searchParams.get("to")) : localDateIso();
+      let from = isoDay.test(String(url.searchParams.get("from") || "")) ? String(url.searchParams.get("from")) : addDaysToIsoDate(to, -30);
+      if (from < addDaysToIsoDate(to, -62)) from = addDaysToIsoDate(to, -62);
+      const state = await readInkoopState();
+      const excludedCodes = inkoopExcludedErpCodes(state);
+      const excludedSet = new Set(excludedCodes);
+      const handLots = inkoopHandLinkedLots(state);
+      const found = await searchInkoopErpLines({ from, to, avcPattern: "^W[0-9][0-9A-Z]{4}$", limit: 2000 });
+      const rows = (found.rows || []).filter((row) => !handLots.has(String(row.lot).trim()) && !(Number(row.pieces) < 0));
+      const counted = new Set(excludeInkoopInternalBunchRows(rows, state.supplier_bw_map, excludedCodes, null, handLots));
+      const leftOut = rows.filter((row) => !counted.has(row));
+      const stored = await getInkoopStoredLotDays(leftOut.map((row) => ({ lot: String(row.lot), date: row.erp_date })), Object.keys(INKOOP_OVERVIEW_STATUS)).catch(() => new Set());
+      const lots = leftOut
+        .filter((row) => !stored.has(`${row.lot}|${row.erp_date}`))
+        .map((row) => {
+          const suppl = normalizeInkoopKey(row.suppl);
+          const bwCode = [row.suppl, row.avc].map((value) => normalizeInkoopKey(value)).find((code) => state.supplier_bw_map?.[code]);
+          const bw = bwCode ? state.supplier_bw_map[bwCode].bw : "";
+          return {
+            lot: String(row.lot), date: row.erp_date, description: normalizeUkdocsText(row.description), pav: normalizeUkdocsText(row.pav),
+            suppl, avc: normalizeInkoopKey(row.avc), transp: normalizeInkoopKey(row.transp),
+            pieces: Number(row.pieces) || 0, price: Number(row.price) || 0, total: Math.round((Number(row.t_price) || 0) * 100) / 100,
+            reason: excludedSet.has(suppl) ? `${suppl} is "not a purchase"` : bw ? `${bwCode} is BW "${bw}"` : "left out of the comparison",
+          };
+        });
+      sendJson(res, 200, { from, to, truncated: Boolean(found.truncated), lots });
+    } catch (error) {
+      sendJson(res, 500, { error: error instanceof Error ? error.message : String(error) });
+    }
+    return;
+  }
+
   if (url.pathname === "/api/inkoop/find" && req.method === "GET") {
     if (!requirePermission(res, requestUser, PERMISSIONS.INKOOP_VIEW)) {
       return;

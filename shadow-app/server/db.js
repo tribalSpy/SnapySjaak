@@ -3878,7 +3878,7 @@ export async function getInkoopCreditPurchaseCandidates(credits) {
 // and any of product, supplier code, PAV / lot and the customers the lot was
 // dispatched to ("Dispatched to : <code>" rows of the dump, stored per lot
 // in inkoop_dispatch_lots). Product and supplier match every word.
-export async function searchInkoopErpLines({ from, to, product, supplier, pav, customerCodes, limit = 500 } = {}) {
+export async function searchInkoopErpLines({ from, to, product, supplier, pav, customerCodes, avcPattern, limit = 500 } = {}) {
   if (!pool || !from || !to) {
     return { rows: [], truncated: false };
   }
@@ -3897,6 +3897,11 @@ export async function searchInkoopErpLines({ from, to, product, supplier, pav, c
   if (pav) {
     values.push(like(pav));
     conditions.push(`(e.pav ILIKE $${values.length} OR e.lot::text ILIKE $${values.length})`);
+  }
+  // AVC as a regular expression (the clock buyer codes: W0091B, W08D10).
+  if (avcPattern) {
+    values.push(String(avcPattern));
+    conditions.push(`upper(btrim(COALESCE(e.avc, ''))) ~ $${values.length}`);
   }
   if (Array.isArray(customerCodes)) {
     values.push(customerCodes.map((code) => String(code).toUpperCase()));
