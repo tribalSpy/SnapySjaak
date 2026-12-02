@@ -24350,7 +24350,7 @@ function IkFollowupVerified({ items, settings, picked, setPicked, onOpen, quick 
   );
 }
 
-function InkoopFollowupWorkspace({ bar, onOpenTrackTrace, onOpenConnectData, matchRound = 0 }) {
+function InkoopFollowupWorkspace({ bar, setBar = null, onOpenTrackTrace, onOpenConnectData, matchRound = 0 }) {
   const [settings, reloadSettings] = useInkoopFollowupSettings();
   const [tab, setTab] = useState("todo");
   const [department, setDepartment] = useState(() => {
@@ -24398,6 +24398,32 @@ function InkoopFollowupWorkspace({ bar, onOpenTrackTrace, onOpenConnectData, mat
   const items = (data?.items || [])
     .filter((item) => (!bar.flows?.length || bar.flows.includes(item.flow) || !INKOOP_FLOWS.includes(item.flow)) && (!bar.bw?.length || bar.bw.includes(item.bw || "?")))
     .map(ikFollowupWithClaim);
+  // Opened (from the dashboard), a department or a grower chosen: the BW /
+  // flow chips its lines need are switched on, so the count on the tile is
+  // what is shown inside (a line sent to Inkoop with BW D was hidden while
+  // D was off). Once per choice -- a chip turned off by hand stays off.
+  // The list loaded is the one asked (not the previous one still shown).
+  const queryKey = JSON.stringify(query);
+  const loadedKey = useRef("");
+  useEffect(() => { if (data) loadedKey.current = queryKey; }, [data]);
+  const autoFilter = useRef(true);
+  const [autoFilterNote, setAutoFilterNote] = useState("");
+  useEffect(() => { autoFilter.current = true; }, [department, tab, bar.grower, bar.from, bar.to]);
+  useEffect(() => {
+    if (!autoFilter.current || !setBar || !data || loading || loadedKey.current !== queryKey) return;
+    autoFilter.current = false;
+    const all = data.items || [];
+    const scope = category || claimsTab || verified || tab === "growers" || tab === "weeks" ? all : all.filter((item) => item.department === department);
+    const needBw = bar.bw?.length ? [...new Set(scope.map((item) => item.bw || "?"))].filter((bw) => INKOOP_BAR_BW.includes(bw) && !bar.bw.includes(bw)) : [];
+    const needFlows = bar.flows?.length ? [...new Set(scope.map((item) => item.flow))].filter((flow) => INKOOP_FLOWS.includes(flow) && !bar.flows.includes(flow)) : [];
+    if (!needBw.length && !needFlows.length) return;
+    setBar((current) => ({
+      ...current,
+      bw: needBw.length ? [...(current.bw || []), ...needBw.filter((bw) => !(current.bw || []).includes(bw))] : current.bw,
+      flows: needFlows.length ? [...(current.flows || []), ...needFlows.filter((flow) => !(current.flows || []).includes(flow))] : current.flows,
+    }));
+    setAutoFilterNote(`Switched on so every line shows: ${[...needBw.map((bw) => `BW ${bw}`), ...needFlows].join(", ")}`);
+  }, [data, loading, queryKey, department, tab, bar.bw, bar.flows, setBar, category, claimsTab, verified]);
   const departments = settings?.departments || data?.departments || [];
   const countBy = (key) => items.filter((item) => item.department === key).length;
   const valueBy = (key) => items.filter((item) => item.department === key).reduce((sum, item) => sum + Math.abs(Number(item.money_diff) || 0), 0);
@@ -24495,6 +24521,12 @@ function InkoopFollowupWorkspace({ bar, onOpenTrackTrace, onOpenConnectData, mat
         <button type="button" className="link-button" onClick={() => setEditCategories((value) => !value)}>{editCategories ? "Close categories" : "Categories…"}</button>
       </div>
       {editCategories && settings && <IkFollowupCategoryEditor settings={settings} onSaved={() => { reloadSettings(); setEditCategories(false); reload(); }} />}
+      {autoFilterNote && (
+        <div className="notice info" style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <span>{autoFilterNote}</span>
+          <button type="button" className="link-button" onClick={() => setAutoFilterNote("")}>OK</button>
+        </div>
+      )}
       {!category && !claimsTab && waiting.length > 0 && (
         <div className="notice info ik-fu-waiting">
           ⏳ {waiting.length} day(s) not in the follow-up yet -- their data is not complete:{" "}
@@ -25535,10 +25567,13 @@ function InkoopControlePage({ currentUser }) {
   const backToFollowup = () => { if (ttReturn?.bar) setBar(ttReturn.bar); const tab = ttReturn?.tab || "fu"; setTtReturn(null); setActiveTab(tab); };
   // focus: an invoice line id to show and tick there (from Matched
   // differences) -- every flow, and its betaalwijze added when filtered out.
-  const openTrackTrace = (fromTab, { grower, from, to, focus = "", bw = "" }) => {
+  const openTrackTrace = (fromTab, { grower, from, to, focus = "", bw = "", needBw = "", needFlow = "" }) => {
     setTtReturn({ bar, tab: fromTab });
     setBar((current) => ({
       ...current, grower, from, to, day: null,
+      // The opened line's BW / flow chip on, so it is in the lists.
+      ...(needBw && current.bw?.length && !current.bw.includes(needBw) && INKOOP_BAR_BW.includes(needBw) ? { bw: [...current.bw, needBw] } : {}),
+      ...(needFlow && current.flows?.length && !current.flows.includes(needFlow) && INKOOP_FLOWS.includes(needFlow) ? { flows: [...current.flows, needFlow] } : {}),
       ...(focus ? {
         focus,
         flows: [],
@@ -25625,8 +25660,8 @@ function InkoopControlePage({ currentUser }) {
 
       {activeTab === "trace" && !barTooLong && <InkoopTraceWorkspace bar={bar} setBar={setBar} overview={overview} company={selectedCompany} onOpenTrackTrace={(target) => openTrackTrace("trace", target)} />}
       {activeTab === "fu" && !barTooLong && (
-        <InkoopFollowupWorkspace bar={bar} matchRound={matchRound} onOpenConnectData={() => setActiveTab("connectdata")}
-          onOpenTrackTrace={(item) => openTrackTrace("fu", { grower: item.grower, from: item.day || item.date, to: item.day || item.date })} />
+        <InkoopFollowupWorkspace bar={bar} setBar={setBar} matchRound={matchRound} onOpenConnectData={() => setActiveTab("connectdata")}
+          onOpenTrackTrace={(item) => openTrackTrace("fu", { grower: item.grower, from: item.day || item.date, to: item.day || item.date, needBw: item.bw || "?", needFlow: item.flow })} />
       )}
       {activeTab === "md" && !barTooLong && (
         <InkoopMatchedDiffsWorkspace bar={bar} matchRound={matchRound}
