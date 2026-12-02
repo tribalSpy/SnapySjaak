@@ -87,6 +87,7 @@ import {
   getInkoopInvoiceResolvedRows,
   getInkoopMatchRowsForLots,
   getInkoopStoredLotDays,
+  getInkoopMatchedLots,
   getKingExportsByInvoice,
   getInkoopInvoiceTraceLines,
   getInkoopTraceLots,
@@ -32274,7 +32275,15 @@ async function handleApi(req, res, url) {
       // Lines linked by hand whose day isn't compared again yet: linked
       // already -- not open (the comparison makes them matched).
       const handLinked = inkoopHandLinkedKeys(state);
-      const merged = issues.filter((issue) => !inkoopIssueHandLinked(issue, handLinked)).map((issue) => {
+      // A lot that another day's comparison matched (01-11 matched lot
+      // 44978305 of 02-11, whose own day still had it open): matched is
+      // matched -- not a lot without an invoice, not offered to link.
+      const openLots = issues.filter((issue) => issue.issue_type === "gap_erp").map((issue) => issue.erp_row?.lot);
+      const matchedElsewhere = isDatabaseEnabled() && openLots.length
+        ? await getInkoopMatchedLots(openLots, addDaysToIsoDate(range.from, -10), addDaysToIsoDate(range.to, 10)).catch(() => new Set())
+        : new Set();
+      const merged = issues.filter((issue) => !inkoopIssueHandLinked(issue, handLinked)
+        && !(issue.issue_type === "gap_erp" && matchedElsewhere.has(String(issue.erp_row?.lot ?? "").trim()))).map((issue) => {
         const stored = statusById.get(issue.id);
         return {
           ...issue,

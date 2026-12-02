@@ -2654,6 +2654,23 @@ export async function getInkoopMatchRowsForLots(lots) {
 
 // Which of these (lot, day) pairs a stored day holds in one of `lists`
 // ("lot|day" strings) -- by the day's own rows (the date + list index).
+// Which of these lots a stored day between from and to has matched (to an
+// invoice line, also "figures differ") -- such a lot is never also a lot
+// without an invoice on its own day.
+export async function getInkoopMatchedLots(lots, from, to) {
+  const wanted = [...new Set((lots || []).map((lot) => String(lot ?? "").trim()).filter((lot) => lot && !lot.includes("+")))];
+  if (!pool || !wanted.length || !from || !to) return new Set();
+  const result = await pool.query(
+    `SELECT DISTINCT x.lot
+       FROM inkoop_match_rows m
+       CROSS JOIN LATERAL unnest(string_to_array(regexp_replace(m.lot, '\\s', '', 'g'), '+')) AS x(lot)
+      WHERE m.match_date BETWEEN $2::date AND $3::date AND m.list IN ('matched_ok', 'matched_mismatch') AND m.lot <> ''
+        AND x.lot = ANY($1::text[])`,
+    [wanted, from, to],
+  );
+  return new Set(result.rows.map((row) => row.lot));
+}
+
 export async function getInkoopStoredLotDays(items, lists) {
   const wanted = (items || []).filter((item) => item?.lot && /^\d{4}-\d{2}-\d{2}$/.test(String(item.date || "")));
   if (!pool || !wanted.length) return new Set();
