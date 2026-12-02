@@ -24409,6 +24409,23 @@ function InkoopFollowupWorkspace({ bar, setBar = null, onOpenTrackTrace, onOpenC
   const autoFilter = useRef(true);
   const [autoFilterNote, setAutoFilterNote] = useState("");
   useEffect(() => { autoFilter.current = true; }, [department, tab, bar.grower, bar.from, bar.to]);
+  // Opened from a task: its department's to-do (an older task without the
+  // department: the department of its lines, once they are loaded).
+  const fuOpenDone = useRef(0);
+  useEffect(() => {
+    const open = bar.fuOpen;
+    if (!open || fuOpenDone.current === open.at) return;
+    let target = open.department;
+    if (!target) {
+      if (!data || loading || loadedKey.current !== queryKey) return;
+      const ids = new Set(open.item_ids || []);
+      target = (data.items || []).find((item) => ids.has(String(item.id)))?.department || "";
+    }
+    fuOpenDone.current = open.at;
+    if (tab !== "todo") setTab("todo");
+    if (target && target !== department) chooseDepartment(target);
+    autoFilter.current = true;
+  }, [bar.fuOpen, data, loading, queryKey]);
   useEffect(() => {
     if (!autoFilter.current || !setBar || !data || loading || loadedKey.current !== queryKey) return;
     autoFilter.current = false;
@@ -25108,6 +25125,18 @@ function InkoopControlePage({ currentUser }) {
         // differences): the bar on that grower and day.
         if (link.grower && /^\d{4}-\d{2}-\d{2}$/.test(String(link.day || ""))) {
           setBar((current) => ({ ...current, grower: link.grower, from: link.day, to: link.day, day: null, ...(link.kind ? { mdKind: link.kind } : {}) }));
+        } else if (link.tab === "fu" && (link.grower || link.item_ids?.length)) {
+          // A follow-up task: its grower, its days (when the task has them)
+          // and its department -- the Follow-up then switches on the BW /
+          // flow chips its lines need.
+          const iso = /^\d{4}-\d{2}-\d{2}$/;
+          setBar((current) => ({
+            ...current,
+            ...(link.grower ? { grower: link.grower } : {}),
+            ...(iso.test(String(link.from || "")) && iso.test(String(link.to || "")) ? { from: link.from, to: link.to } : {}),
+            day: null,
+            fuOpen: { department: link.department || "", item_ids: (link.item_ids || []).map(String), at: Date.now() },
+          }));
         }
         window.__appOpenLink = null;
       }

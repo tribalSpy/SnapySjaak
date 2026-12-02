@@ -494,7 +494,8 @@ export async function autoTasksForFollowupMove({ department, departmentLabel, en
         assignee_team: team,
         created_by: by || "system",
         priority: Math.abs(money) >= 500 ? "high" : "normal",
-        link: { page: "inkoop", tab: "fu", grower, item_ids: ids },
+        // Its department and days: opening the task shows its lines.
+        link: { page: "inkoop", tab: "fu", grower, item_ids: ids, department, ...(days.length ? { from: days[0], to: days[days.length - 1] } : {}) },
       });
     }
   } catch (error) {
