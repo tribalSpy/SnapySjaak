@@ -34203,6 +34203,14 @@ async function handleApi(req, res, url) {
       zip.file("inputs/afgemeld_messages.json", json(inputs.afgemeldMessages));
       zip.file("inputs/manual_pairs.json", json(inputs.manualPairs || []));
       zip.file("inputs/skip_codes.json", json(inputs.skipCodes));
+      // The lots the comparison leaves out (BW N / B, "no purchase") with the
+      // BW of their codes -- not a replay input, to see what was dropped.
+      const keptLots = new Set(inputs.erpRows.map((row) => `${row.lot}|${row.date || row.erp_date || ""}`));
+      const leftOutRows = inputs.allErpRows.filter((row) => !keptLots.has(`${row.lot}|${row.date || row.erp_date || ""}`));
+      const leftOutCodes = [...new Set(leftOutRows.flatMap((row) => [row.suppl, row.avc].map((value) => normalizeInkoopKey(value))).filter(Boolean))];
+      zip.file("left_out/erp_rows_left_out.json", json(leftOutRows));
+      zip.file("left_out/bw_of_their_codes.json", json(Object.fromEntries(leftOutCodes.filter((code) => state.supplier_bw_map?.[code]).map((code) => [code, state.supplier_bw_map[code]]))));
+      zip.file("left_out/no_purchase_codes.json", json(inkoopExcludedErpCodes(state)));
       zip.file("result_window.json", json(result));
       zip.file("result_day.json", json(inkoopResultOnDay(result, date)));
       zip.file("stored_day_summary.json", json(summaries));
