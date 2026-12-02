@@ -23275,7 +23275,7 @@ const INKOOP_FU_ACTION_LABEL = { status: "status", department: "moved", category
 // How a resolved line was verified (Geverifieerd); the server has the same list.
 // not_invoiced: a Connect lot without an invoice because the supplier took it
 // off the invoice.
-const INKOOP_FU_RESOLUTIONS = [["transport", "Transport/levering kosten"], ["invoice_diff", "Afwijking van invoice"], ["other_costs", "Overige kosten"], ["vervanger", "Vervanger"], ["not_invoiced", "Niet gefactureerd"]];
+const INKOOP_FU_RESOLUTIONS = [["transport", "Transport/levering kosten"], ["invoice_diff", "Afwijking van invoice"], ["other_costs", "Overige kosten"], ["vervanger", "Vervanger"], ["not_invoiced", "Niet gefactureerd"], ["not_in_connect", "Ontbreekt in Connect"]];
 const ikFuResolutionLabel = (key) => (INKOOP_FU_RESOLUTIONS.find(([value]) => value === key) || [])[1] || key || "";
 
 // A right-click menu placed where it was clicked, then moved up / left

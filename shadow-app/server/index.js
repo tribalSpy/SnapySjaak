@@ -15881,6 +15881,8 @@ const INKOOP_FOLLOWUP_RESOLUTIONS = [
   ["vervanger", "Vervanger"],
   // A Connect lot with no invoice: the supplier took it off the invoice.
   ["not_invoiced", "Niet gefactureerd"],
+  // An invoice line with no Connect lot: invoiced, but never booked in Connect.
+  ["not_in_connect", "Ontbreekt in Connect"],
 ];
 const INKOOP_FOLLOWUP_COLORS = ["red", "amber", "blue", "purple", "teal", "grey"];
 const INKOOP_FOLLOWUP_TYPES = new Set(["mismatch", "gap_invoice", "gap_erp"]);
