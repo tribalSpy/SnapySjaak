@@ -507,21 +507,28 @@ export async function autoTasksForFollowupMove({ department, departmentLabel, en
 // Control (Inkoop, Finance) that no open follow-up task holds -- sent before
 // the follow-up tasks existed, while the rule was off, or from Corrections --
 // get their task now: one per grower for that department's team, as when
-// they are sent. Lines in a claim have the claim's tasks.
+// they are sent. Also the lines in a claim ("Claim → Inkoop"): every line
+// open in the department is a task.
 export async function catchUpFollowupTasks(departmentLabels = {}) {
   try {
     if (!isDatabaseEnabled()) return { made: 0 };
     const config = await readTaskConfig();
-    if (!config.followup.enabled) return { made: 0 };
+    if (!config.followup.enabled) {
+      console.log("Follow-up catch-up: the Follow-up task rule is off (Teams & tasks > Automatic tasks) -- no tasks made");
+      return { made: 0 };
+    }
     const departments = Object.keys(config.followup.department_team || {}).filter((key) => key !== "control" && config.followup.department_team[key]);
     if (!departments.length) return { made: 0 };
     const lines = await dbQuery(
       `SELECT id, department, to_char(item_date, 'YYYY-MM-DD') AS day, snapshot
          FROM inkoop_issue_status
-        WHERE department = ANY($1::text[]) AND COALESCE(status, 'open') IN ('open', 'investigating') AND claim_id IS NULL`,
+        WHERE department = ANY($1::text[]) AND COALESCE(status, 'open') <> 'resolved'`,
       [departments],
     );
-    if (!lines.rows.length) return { made: 0 };
+    if (!lines.rows.length) {
+      console.log(`Follow-up catch-up: no open lines in ${departments.join(", ")}`);
+      return { made: 0 };
+    }
     const held = new Set();
     const open = await dbQuery("SELECT link FROM app_tasks WHERE source = 'followup' AND status IN ('open', 'in_progress')");
     for (const row of open.rows) for (const id of row.link?.item_ids || []) held.add(String(id));
@@ -545,6 +552,7 @@ export async function catchUpFollowupTasks(departmentLabels = {}) {
       });
       made += entries.length;
     }
+    console.log(`Follow-up catch-up: ${lines.rows.length} open line(s) in ${departments.join(", ")}, ${made} without a task -- given one`);
     return { made };
   } catch (error) {
     console.error("Follow-up catch-up tasks:", error?.message || error);

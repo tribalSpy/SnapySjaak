@@ -35189,7 +35189,7 @@ async function startServer() {
     setInterval(() => runIfOnline("Tasks: invoice differences", appInvoiceDiffJob).catch((error) => console.error("Tasks: invoice differences", error?.message || error)), 15 * 60 * 1000);
     // Follow-up lines in Inkoop / Finance without a task: their task.
     const followupCatchUpJob = () => catchUpFollowupTasks(Object.fromEntries(INKOOP_FOLLOWUP_DEPARTMENTS));
-    setTimeout(() => runIfOnline("Tasks: follow-up catch-up", followupCatchUpJob).catch((error) => console.error("Tasks: follow-up catch-up", error?.message || error)), 5 * 60 * 1000);
+    setTimeout(() => runIfOnline("Tasks: follow-up catch-up", followupCatchUpJob).catch((error) => console.error("Tasks: follow-up catch-up", error?.message || error)), 60 * 1000);
     setInterval(() => runIfOnline("Tasks: follow-up catch-up", followupCatchUpJob).catch((error) => console.error("Tasks: follow-up catch-up", error?.message || error)), 60 * 60 * 1000);
   }
   if (isDatabaseEnabled() && CAMPAIGNS_ENABLED) {
