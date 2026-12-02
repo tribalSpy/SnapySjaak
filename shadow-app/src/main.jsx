@@ -24395,8 +24395,22 @@ function InkoopFollowupWorkspace({ bar, setBar = null, onOpenTrackTrace, onOpenC
   // A claim's amount to be credited and what was agreed (as changed in its
   // drawer) are its money and its text on every tab -- the to-do, the
   // grower list and the Claims tab alike.
-  const items = (data?.items || [])
-    .filter((item) => (!bar.flows?.length || bar.flows.includes(item.flow) || !INKOOP_FLOWS.includes(item.flow)) && (!bar.bw?.length || bar.bw.includes(item.bw || "?")))
+  // "Only in Connect" lines (a lot without an invoice): mostly not matched
+  // or linked yet -- hidden by default (kept per browser); the Claims and
+  // Geverifieerd tabs always show everything.
+  const [hideConnectOnly, setHideConnectOnly] = useState(() => {
+    try { return window.localStorage.getItem("inkoop-fu-hide-connect-only") !== "0"; } catch { return true; }
+  });
+  const chooseHideConnectOnly = (value) => {
+    setHideConnectOnly(value);
+    try { window.localStorage.setItem("inkoop-fu-hide-connect-only", value ? "1" : "0"); } catch { /* this page only */ }
+  };
+  const hidingConnectOnly = hideConnectOnly && !claimsTab && !verified;
+  const barItems = (data?.items || [])
+    .filter((item) => (!bar.flows?.length || bar.flows.includes(item.flow) || !INKOOP_FLOWS.includes(item.flow)) && (!bar.bw?.length || bar.bw.includes(item.bw || "?")));
+  const connectOnlyCount = barItems.filter((item) => item.type === "gap_erp").length;
+  const items = barItems
+    .filter((item) => !(hidingConnectOnly && item.type === "gap_erp"))
     .map(ikFollowupWithClaim);
   // Opened (from the dashboard), a department or a grower chosen: the BW /
   // flow chips its lines need are switched on, so the count on the tile is
@@ -24536,6 +24550,12 @@ function InkoopFollowupWorkspace({ bar, setBar = null, onOpenTrackTrace, onOpenC
           <button key={cat.name} type="button" className={tab === `cat:${cat.name}` ? "active" : ""} onClick={() => setTab(`cat:${cat.name}`)}>⚑ {cat.name}</button>
         ))}
         <button type="button" className="link-button" onClick={() => setEditCategories((value) => !value)}>{editCategories ? "Close categories" : "Categories…"}</button>
+        {!claimsTab && !verified && (
+          <label className="checkbox-label" title="Lines only in Connect (a lot without an invoice): mostly not matched or linked yet -- fix them in Track & Trace">
+            <input type="checkbox" checked={hideConnectOnly} onChange={(event) => chooseHideConnectOnly(event.target.checked)} />
+            <span>Hide only in Connect{connectOnlyCount ? ` (${connectOnlyCount})` : ""}</span>
+          </label>
+        )}
       </div>
       {editCategories && settings && <IkFollowupCategoryEditor settings={settings} onSaved={() => { reloadSettings(); setEditCategories(false); reload(); }} />}
       {autoFilterNote && (
