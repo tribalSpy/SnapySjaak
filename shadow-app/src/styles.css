@@ -334,7 +334,9 @@ h1 {
 .workspace {
   min-width: 0;
   padding: 28px;
-  padding-left: 46px;
+  /* Clear of the fixed ☰ menu button (top left, 12 + 44 px): nothing
+     starts under it -- titles, filter bars, tiles. */
+  padding-left: 70px;
   /* Room below the last row: the Windows taskbar (or a full-screen
      browser) can cover the bottom of the page. */
   padding-bottom: 140px;
@@ -348,6 +350,7 @@ h1 {
 
 .page-header {
   margin: 0 0 22px;
+  text-align: center;
 }
 
 .page-header h1 {
