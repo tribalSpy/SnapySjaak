@@ -18715,6 +18715,46 @@ function IkMatchStack({ match, width = 120 }) {
   );
 }
 
+// The Financial overview's "Matched / open": one row per kind, stacked like
+// the flows -- a bar to scale and its invoice money. Resolved (Geverifieerd)
+// is not a row (only in the tooltip): the overview checks the invoices.
+const IK_MATCH_ROWS = [
+  ["matched", "✓", "Matched", "good", "Invoice lines with their Connect lot -- the invoice's money"],
+  ["differs", "⚠", "Figures differ", "mid", "Matched, but the pieces or the price differ -- the invoice's money"],
+  ["open", "✗", "Open", "bad", "Invoice lines without a Connect lot -- the invoice's money"],
+];
+
+function IkMatchRows({ match }) {
+  if (!match) return <span className="muted" title="Not compared yet">–</span>;
+  const rows = IK_MATCH_ROWS.filter(([key]) => Math.abs(Number(match[key]) || 0) >= 0.005);
+  if (!rows.length) return <span className="muted">–</span>;
+  const most = Math.max(...rows.map(([key]) => Math.abs(Number(match[key]) || 0)), 0);
+  const title = `${match.matched_pct === null ? "" : `${match.matched_pct}% matched${match.resolved ? " (with the resolved)" : ""}\n`}✓ matched ${formatInkoopEuro(match.matched)} (${match.matched_lines} lines)\n⚠ figures differ ${formatInkoopEuro(match.differs)} (${match.differs_lines} lines${match.difference ? `, ${formatInkoopEuro(match.difference)} difference` : ""})\n✗ open ${formatInkoopEuro(match.open)} (${match.open_lines} lines)${match.resolved ? `\n✓G resolved in the follow-up (Geverifieerd) ${formatInkoopEuro(match.resolved)} (${match.resolved_lines} lines)${ikResolvedByText(match.resolved_by)}` : ""}\nAll invoice money -- Connect adds nothing to it.`;
+  return (
+    <span className="ik-inv-flows ik-match-rows" title={title}>
+      {rows.map(([key, icon, label, tone]) => {
+        const value = Number(match[key]) || 0;
+        return (
+          <span key={key} className={`ik-inv-flow ik-match-row ${tone}`}>
+            <i style={{ width: `${most > 0 ? Math.max(4, (Math.abs(value) / most) * 100) : 4}%` }} />
+            <small>{icon} {formatInkoopEuro(value)}</small>
+          </span>
+        );
+      })}
+    </span>
+  );
+}
+
+function IkMatchLegend() {
+  return (
+    <div className="ik-match-legend muted">
+      <strong>Matched / open</strong> (all invoice money -- the invoice is the master; Connect lots never add to it):
+      {IK_MATCH_ROWS.map(([key, icon, label, tone, text]) => <span key={key} className={`ik-match-legend-item ${tone}`} title={text}><i /> {icon} {label}</span>)}
+      <span title="Lines resolved in the follow-up (Geverifieerd): counted as done in the %, shown in the tooltip only">✓G resolved: in the % and the tooltip</span>
+    </div>
+  );
+}
+
 // "Transport/levering kosten €12.00 · Niet gefactureerd €5.00", per reason.
 function ikResolvedByText(resolvedBy, separator = "\n  ") {
   const entries = Object.entries(resolvedBy || {}).filter(([, value]) => value);
@@ -19182,6 +19222,7 @@ function InkoopOverviewTab({ onOpenTrackTrace = null }) {
                 ))}
               </div>
             )}
+            {!!companies.length && <IkMatchLegend />}
             <table className="data-table balance-table ik-table ik-inv-companies">
               <thead>
                 <tr>
@@ -19226,13 +19267,7 @@ function InkoopOverviewTab({ onOpenTrackTrace = null }) {
                           </span>
                         </td>
                         <td>
-                          <IkMatchStack match={company.match} width={130} />
-                          <small className="ik-inv-chips">
-                            <span title="Matched">✓ {formatInkoopEuro(company.match?.matched || 0)}</span>
-                            {company.match?.differs ? <span title="Matched, figures differ"> ⚠ {formatInkoopEuro(company.match.differs)}</span> : null}
-                            {company.match?.resolved ? <span className="ik-extra-cost" title={`Resolved in the follow-up (Geverifieerd), ${company.match.resolved_lines} line(s)${ikResolvedByText(company.match.resolved_by)}`}> ✓G {formatInkoopEuro(company.match.resolved)}</span> : null}
-                            {company.match?.open ? <span className="money-loss" title="No Connect lot"> ✗ {formatInkoopEuro(company.match.open)}</span> : null}
-                          </small>
+                          <IkMatchRows match={company.match} />
                         </td>
                         <td>{formatInkoopEuro(company.products)}</td>
                         <td>{formatInkoopEuro(company.emballage)}</td>
@@ -21009,7 +21044,7 @@ function IkPopover({ label, title = "", className = "", panelClassName = "", chi
   );
 }
 
-function IkFilterBar({ bar, setBar, companies, company, setCompany, growers = [], parts = ["period", "company", "bw", "flow", "grower"], compact = false, lead = null, trail = null, growerBw = [] }) {
+function IkFilterBar({ bar, setBar, companies, company, setCompany, growers = [], parts = ["period", "company", "bw", "flow", "grower"], compact = false, lead = null, trail = null, growerBw = [], ownSearch = false }) {
   const today = localDateIso();
   const setPeriod = (from, to) => setBar((current) => ({ ...current, from, to, day: null }));
   const presets = [
@@ -21073,8 +21108,16 @@ function IkFilterBar({ bar, setBar, companies, company, setCompany, growers = []
             ))}
           </div>
         </IkPopover>
-        {/* The workspace's search and ⚙ choices land here. */}
-        <div className="ik-bar-search-slot" id="ik-bar-search" />
+        {/* The workspace's search lands here (Track & Trace); else the
+            grower field. */}
+        {ownSearch ? (
+          <div className="ik-bar-search-slot">
+            <div className="ik-search">
+              <input list="ik-grower-list" value={bar.grower} placeholder="Grower / supplier…" onChange={(event) => setBar((current) => ({ ...current, grower: event.target.value }))} />
+              <datalist id="ik-grower-list">{growers.map((name) => <option key={name} value={name} />)}</datalist>
+            </div>
+          </div>
+        ) : <div className="ik-bar-search-slot" id="ik-bar-search" />}
         {bar.grower && <button type="button" className="ik-chip on" title="Close this grower" onClick={() => setBar((current) => ({ ...current, grower: "" }))}>{bar.grower} ✕</button>}
         {bar.day && <button type="button" className="ik-chip on" title="Picked in the calendar" onClick={() => setBar((current) => ({ ...current, day: null }))}>{bar.day.from === bar.day.to ? fustOverviewDate(bar.day.from) : `${fustOverviewDate(bar.day.from)} – ${fustOverviewDate(bar.day.to)}`} ✕</button>}
         <div className="ik-filter-group ik-bar-extra" id="ik-bar-extra" />
@@ -21084,6 +21127,7 @@ function IkFilterBar({ bar, setBar, companies, company, setCompany, growers = []
   }
   return (
     <div className="ik-filterbar">
+      {lead}
       {parts.includes("period") && <div className="ik-filter-group">
         {presets.map(([label, run]) => <button key={label} type="button" className="ik-chip" onClick={run}>{label}</button>)}
         <input type="date" value={bar.from} max={bar.to} onChange={(event) => event.target.value && setPeriod(event.target.value, bar.to)} />
@@ -21120,6 +21164,7 @@ function IkFilterBar({ bar, setBar, companies, company, setCompany, growers = []
       </div>
       {/* A workspace's own choices (Track & Trace: Open €, ± 4 days) go here. */}
       <div className="ik-filter-group ik-bar-extra" id="ik-bar-extra" />
+      {trail}
     </div>
   );
 }
@@ -26195,7 +26240,10 @@ function InkoopControlePage({ currentUser }) {
 
   // Track & Trace: one slim line -- the title, the way back and the
   // background comparing go into the filter bar (more room to work).
-  const ttCompact = activeTab === "tracktrace";
+  // The chips that fold open: Track & Trace and the Dashboard; the title in
+  // the bar (no big page title): every tab with the bar.
+  const ttCompact = activeTab === "tracktrace" || activeTab === "trace";
+  const slimHead = withBar;
   const backButton = activeTab === "tracktrace" && ttReturn
     ? <button type="button" className="primary" onClick={backToFollowup}>← Back to {ttReturn.tab === "trace" ? "Dashboard" : ttReturn.tab === "overview" ? "Financieel overzicht" : ttReturn.tab === "md" ? "Matched differences" : ttReturn.tab === "destinations" ? "Corrections" : "Follow-up"}</button>
     : null;
@@ -26206,8 +26254,8 @@ function InkoopControlePage({ currentUser }) {
     return [...new Set((overview.rows || []).filter((row) => names.has(row.grower)).map((row) => row.bw || "?"))].sort();
   })() : [];
   return (
-    <section className={`overview-stack inkoop-page${ttCompact ? " ik-tt-page" : ""}`}>
-      {!activeTab || ttCompact ? null : (
+    <section className={`overview-stack inkoop-page${slimHead ? " ik-slim-page" : ""}${activeTab === "tracktrace" ? " ik-tt-page" : ""}`}>
+      {!activeTab || slimHead ? null : (
         <div className="section-header fust-section-nav">
           <h2>{INKOOP_SETUP_KEYS.has(activeTab) ? <span className="muted">Setup › </span> : null}{INKOOP_TAB_TITLES[activeTab] || activeTab}</h2>
           <div className="row-actions">
@@ -26222,15 +26270,15 @@ function InkoopControlePage({ currentUser }) {
       {withBar && (
         <IkFilterBar bar={bar} setBar={setBar} companies={companies} company={selectedCompany} setCompany={setSelectedCompany} growers={barGrowers}
           parts={activeTab === "search" ? ["period", "company", "grower"] : activeTab === "fu" ? ["period", "bw", "flow", "grower"] : activeTab === "md" ? ["period", "grower"] : undefined}
-          compact={ttCompact} growerBw={ttGrowerBw}
-          lead={ttCompact ? (
+          compact={ttCompact} growerBw={ttGrowerBw} ownSearch={activeTab !== "tracktrace"}
+          lead={slimHead ? (
             <span className="ik-bar-lead">
               <button type="button" className="ik-chip" onClick={() => setActiveTab("")} title="Inkoop menu">☰</button>
               <strong>{INKOOP_TAB_TITLES[activeTab] || activeTab}</strong>
               {backButton}
             </span>
           ) : null}
-          trail={ttCompact && busyCount > 0 ? <span className="ik-busy-pill" title={busyText}>⟳ {busyCount} day{busyCount === 1 ? "" : "s"}</span> : null} />
+          trail={slimHead && busyCount > 0 ? <span className="ik-busy-pill" title={busyText}>⟳ {busyCount} day{busyCount === 1 ? "" : "s"}</span> : null} />
       )}
       {withBar && barTooLong && <div className="notice danger">{bar.grower ? "One grower: a year at most." : "All growers: 3 months at most -- type one grower in the bar to search up to a year."}</div>}
       {/* Only on the tabs that filter by it (Overview, Corrections, King,
@@ -26251,7 +26299,7 @@ function InkoopControlePage({ currentUser }) {
         </div>
       )}
 
-      {busyCount > 0 && !(ttCompact && withBar) && <div className="notice info">{busyText}</div>}
+      {busyCount > 0 && !slimHead && <div className="notice info">{busyText}</div>}
       {!!matchStatus?.counts?.failed && (
         <div className="notice danger">{matchStatus.counts.failed} day(s) could not be compared -- see the Pipeline Monitor (Retry failed days).</div>
       )}

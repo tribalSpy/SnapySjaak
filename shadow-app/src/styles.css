@@ -5745,7 +5745,7 @@ table.data-table.balance-table.ik-table.ik-inv-invoices td:nth-child(n+7), table
 
 /* ---------- Track & Trace compact (one top line, folds, tabs) ---------- */
 /* The page title and caption: not on Track & Trace (its title sits in the bar). */
-.workspace:has(.ik-tt-page) > .page-header { display: none; }
+.workspace:has(.ik-slim-page) > .page-header { display: none; }
 .ik-tt-page { gap: 10px; padding-bottom: 72px; padding-right: 8px; }
 .ik-filterbar.compact { gap: 6px; padding: 6px 10px; flex-wrap: wrap; }
 .ik-bar-lead { display: inline-flex; align-items: center; gap: 8px; margin-right: 6px; }
@@ -5816,3 +5816,17 @@ table.data-table.balance-table.ik-table.ik-inv-invoices td:nth-child(n+7), table
 .ik-kbd { display: inline-block; min-width: 1.2em; padding: 0 4px; margin-left: 4px; border: 1px solid currentColor; border-radius: 4px; font-size: 0.75em; line-height: 1.3; opacity: 0.75; font-family: inherit; }
 .ik-kbd-hint { font-size: 0.75rem; }
 .ik-item-tick input[type="checkbox"]:focus-visible { outline: 2px solid var(--ik-accent); outline-offset: 2px; }
+/* Financial overview: Matched / open stacked per kind (like the flows). */
+.ik-match-row.good i { background: var(--ik-good); }
+.ik-match-row.mid i { background: var(--ik-warn); }
+.ik-match-row.bad i { background: var(--ik-bad); }
+.ik-match-row.good small { color: var(--ik-good); }
+.ik-match-row.mid small { color: var(--ik-warn); }
+.ik-match-row.bad small { color: var(--ik-bad); }
+.ik-match-rows .ik-match-row small { font-variant-numeric: tabular-nums; }
+.ik-match-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; padding: 0 4px 10px; font-size: 0.8rem; }
+.ik-match-legend-item { display: inline-flex; align-items: center; gap: 5px; }
+.ik-match-legend-item i { display: inline-block; width: 18px; height: 6px; border-radius: 3px; }
+.ik-match-legend-item.good i { background: var(--ik-good); }
+.ik-match-legend-item.mid i { background: var(--ik-warn); }
+.ik-match-legend-item.bad i { background: var(--ik-bad); }
