@@ -236,6 +236,14 @@ window.WD = (function () {
       if (leaderDone) {
         item.scannedCount = Math.max(Number(item.scannedCount) || 0, Number(item.trolleyCount) || 0, 1);
         item.status = 'scanned';
+        // Its photo / RFID were taken on the leader: done as far as the
+        // leader's are (the Photo / RFID rings counted these members as
+        // missing -- 49 / 54 with every reference scanned).
+        const full = Math.max(Number(item.trolleyCount) || 0, 1);
+        const leaderPhotoDone = leader.requiresPhoto === false || (Number(leader.photoCount) || 0) >= (Number(leader.trolleyCount) || 0);
+        const leaderRfidDone = leader.requiresRfid === false || (Number(leader.rfidCount) || 0) >= (Number(leader.trolleyCount) || 0);
+        if (leaderPhotoDone) item.photoCount = Math.max(Number(item.photoCount) || 0, full);
+        if (leaderRfidDone) item.rfidCount = Math.max(Number(item.rfidCount) || 0, full);
         if (item.photoStatus === 'pending' || item.photoStatus === 'partial') item.photoStatus = leader.photoStatus;
         if (item.rfidStatus === 'pending' || item.rfidStatus === 'partial') item.rfidStatus = leader.rfidStatus;
       } else {
