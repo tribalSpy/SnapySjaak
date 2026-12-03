@@ -32280,7 +32280,7 @@ async function handleApi(req, res, url) {
       const range = inkoopRangeFromRequest(url);
       // also: growers opened in Track & Trace's pools (FloraHolland codes,
       // another grower) -- their lines and lots are searched along.
-      const also = String(url.searchParams.get("also") || "").split("|").map((name) => name.trim()).filter(Boolean).slice(0, 12);
+      const also = String(url.searchParams.get("also") || "").split("|").map((name) => name.trim()).filter(Boolean).slice(0, 30);
       // No grower: every grower at once (Track & Trace's "Pairs for every
       // grower") -- a few days at most, and per grower only its suggestions
       // with the lines and lots they hold (not its whole open list).

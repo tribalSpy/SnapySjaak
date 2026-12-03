@@ -22844,11 +22844,29 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
     .sort((left, right) => right.like.score - left.like.score || sorter(sorts.right)(left.issue, right.issue));
   // The growers opened in the pools (picked in the list, or what the search
   // finds): Find pairs searches their lines and lots along.
+  // And the growers of every ★ top match: a lot (or line) of another grower
+  // with the same pieces and € / pc as one of this grower's open lines (or
+  // lots) within 4 days -- Find pairs looked only at the pools / the picked
+  // grower and missed them (starflor's Ella White for Gidulei Mazal).
+  const topMatchGrowers = (() => {
+    if (!chosen) return [];
+    const keyOf = (issue) => `${piecesOfIssue(issue)}|${Math.round(priceOf(issue) * 1000)}`;
+    const dayOf = (issue) => Date.parse(String(inkoopIssueInvoiceDay(issue) || "").slice(0, 10));
+    const index = (list) => list.reduce((map, issue) => (piecesOfIssue(issue) && priceOf(issue) ? map.set(keyOf(issue), [...(map.get(keyOf(issue)) || []), issue]) : map), new Map());
+    const lotsByKey = index(otherLots);
+    const linesByKey = index(otherLines);
+    const near = (left, right) => !Number.isFinite(dayOf(left)) || !Number.isFinite(dayOf(right)) || Math.abs(dayOf(left) - dayOf(right)) <= 4 * 86400000;
+    const names = [];
+    for (const line of leftAll) for (const lot of lotsByKey.get(keyOf(line)) || []) if (near(line, lot)) names.push(lot.grower);
+    for (const lot of rightOwn) for (const line of linesByKey.get(keyOf(lot)) || []) if (near(lot, line)) names.push(line.grower);
+    return [...new Set(names.filter((name) => name && name !== "-"))];
+  })();
   const poolGrowers = [...new Set([
-    ...(poolOn ? [...poolNames] : []),
+    ...topMatchGrowers,
+    ...(poolOn || conTab === "pools" ? [...poolNames] : []),
     ...(showOthers ? [otherGrower, ...(otherSearch.trim() ? otherShown.slice(0, 60).map(({ issue }) => issue.grower) : [])] : []),
     ...(showOtherLines ? [otherLineGrower, ...(otherLineSearch.trim() ? otherLines.filter((issue) => (!otherLineGrower || (issue.grower || "-") === otherLineGrower) && searchHit(issue, otherLineSearch)).slice(0, 60).map((issue) => issue.grower) : [])] : []),
-  ].filter((name) => name && name !== "-"))].slice(0, 12);
+  ].filter((name) => name && name !== "-"))].slice(0, 30);
   const otherLinesShown = !showOtherLines ? [] : otherLines.filter((issue) => (!otherLineGrower || (issue.grower || "-") === otherLineGrower) && searchHit(issue, otherLineSearch))
     .map((issue) => ({ issue, like: likenessTo(likeLot)(issue) }))
     .sort((left, right) => right.like.score - left.like.score || sorter(sorts.left)(left.issue, right.issue));
