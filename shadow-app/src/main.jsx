@@ -22641,7 +22641,9 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
   const otherGrowers = growersOf(otherLots);
   const otherLineGrowers = growersOf(otherLines);
   // The pool growers (⚙): by default every FloraHolland code and Euro Pa Shop.
-  const poolNames = new Set(poolPick ?? otherGrowers.map(([name]) => name).filter((name) => /floraholland|europashop/i.test(name)));
+  // Also the lots booked under CEL (a buying route of many growers).
+  const poolCodeGrowers = new Set(otherLots.filter((issue) => ["CEL"].includes(String(issue.erp_row?.suppl || "").trim().toUpperCase())).map((issue) => issue.grower || "-"));
+  const poolNames = new Set(poolPick ?? otherGrowers.map(([name]) => name).filter((name) => /floraholland|europashop/i.test(name) || poolCodeGrowers.has(name)));
   const poolLots = poolOn ? otherLots.filter((issue) => poolNames.has(issue.grower || "-")) : [];
   const poolSet = new Set(poolLots);
   const rightAll = [...rightOwn, ...poolLots];
