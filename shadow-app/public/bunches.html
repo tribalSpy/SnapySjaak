@@ -255,7 +255,69 @@
       .app { padding: 12px; }
       .hero, .panel { border-radius: 16px; }
     }
+    /* Night mode: follows the app's lamp (data-theme on the app's <html>,
+       kept in localStorage "snappysjaak-theme"). */
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --bg: #1b1f24;
+      --panel: #252a31;
+      --line: #3a434e;
+      --ink: #e4eaf1;
+      --muted: #9aa8b8;
+      --accent: #4fbf8f;
+      --accent-2: #1d3a2e;
+      --warn: #e0a25a;
+      --danger: #ef7b7b;
+    }
+    :root[data-theme="dark"] body { background: #1b1f24; }
+    :root[data-theme="dark"] .hero, :root[data-theme="dark"] .panel { background: #22272d; box-shadow: 0 16px 40px rgba(0, 0, 0, 0.35); }
+    :root[data-theme="dark"] .toolbar button, :root[data-theme="dark"] .button { background: #2b313a; }
+    :root[data-theme="dark"] .toolbar button.active, :root[data-theme="dark"] .button.primary { background: var(--accent); border-color: var(--accent); color: #10251c; }
+    :root[data-theme="dark"] .button.secondary { border-color: #2f6b52; }
+    :root[data-theme="dark"] .button.danger { border-color: #7a3b3b; }
+    :root[data-theme="dark"] .meta-card { background: #2a3038; }
+    :root[data-theme="dark"] .import-chip.new, :root[data-theme="dark"] tr.import-new td:first-child, :root[data-theme="dark"] .import-status.new { color: #7fd8ac; }
+    :root[data-theme="dark"] .import-chip.new { background: #1d3a2e; border-color: #2f6b52; }
+    :root[data-theme="dark"] .import-chip.update { background: #3a2f17; border-color: #6b5426; color: #f0c674; }
+    :root[data-theme="dark"] .import-status.update { color: #f0c674; }
+    :root[data-theme="dark"] .import-chip.unchanged { background: #2b313a; }
+    :root[data-theme="dark"] .import-chip.error { background: #3d2224; border-color: #7a3b3b; }
+    :root[data-theme="dark"] tr.import-error td { background: #33201f; }
+    :root[data-theme="dark"] input, :root[data-theme="dark"] textarea, :root[data-theme="dark"] select { background: #1f242a; color: var(--ink); border-color: var(--line); }
+    :root[data-theme="dark"] .run-card, :root[data-theme="dark"] .line-card { background: #2a3038; }
+    :root[data-theme="dark"] .run-card.active { box-shadow: inset 0 0 0 1px rgba(79, 191, 143, 0.45); }
+    :root[data-theme="dark"] .warning { border-color: #6b5426; background: #3a2f17; color: #f0c674; }
+    :root[data-theme="dark"] .tag { background: #2b313a; }
+    :root[data-theme="dark"] .prints a { background: #2b313a; }
+    :root[data-theme="dark"] table { background: #22272d; }
+    :root[data-theme="dark"] th, :root[data-theme="dark"] td { border-bottom-color: #343c46; }
+    :root[data-theme="dark"] th { background: #2a3038; }
+    :root[data-theme="dark"] .empty { background: rgba(37, 42, 49, 0.75); }
+    :root[data-theme="dark"] .flash.ok { background: #1d3a2e; color: #9be3bf; border-color: #2f6b52; }
+    :root[data-theme="dark"] .flash.error { background: #3d2224; color: #f3a5a5; border-color: #7a3b3b; }
   </style>
+  <script>
+    // The app's lamp: the same theme as the page around it, also when it is
+    // switched while Bunches is open.
+    (function () {
+      var root = document.documentElement;
+      function read() {
+        try {
+          var parentTheme = window.parent && window.parent !== window ? window.parent.document.documentElement.dataset.theme : "";
+          if (parentTheme) return parentTheme;
+        } catch (error) { /* another origin: the saved choice */ }
+        try { return window.localStorage.getItem("snappysjaak-theme") === "dark" ? "dark" : "light"; } catch (error) { return "light"; }
+      }
+      function apply() { root.dataset.theme = read(); }
+      apply();
+      window.addEventListener("storage", apply);
+      try {
+        if (window.parent && window.parent !== window) {
+          new window.parent.MutationObserver(apply).observe(window.parent.document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+        }
+      } catch (error) { /* another origin */ }
+    })();
+  </script>
 </head>
 <body>
   <div class="app">
