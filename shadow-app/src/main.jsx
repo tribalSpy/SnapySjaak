@@ -22935,6 +22935,16 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
     setHiddenKeys((current) => ({ ...current, ...Object.fromEntries(keys.map((key) => [key, true])) }));
     setPicked({});
     setPairNote("");
+    // On to the next: the first invoice line still open gets the focus
+    // (Space ticks it, Tab to its top match, + adds) -- once the lists
+    // have dropped the linked ones.
+    window.setTimeout(() => {
+      const box = document.querySelector('.ik-side.inv .ik-item:not(.picked) .ik-item-tick input[type="checkbox"]');
+      if (box) {
+        box.focus({ preventScroll: true });
+        box.closest(".ik-item")?.scrollIntoView({ block: "nearest" });
+      }
+    }, 60);
   }
   // Keys for speed (not while typing in a box): + (also the keypad's) adds
   // the link; with only one side ticked, Tab jumps to the other side's ★ top
