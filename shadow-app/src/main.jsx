@@ -22815,6 +22815,18 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
     setShowOthers(tab === "others");
     setShowKlokLeftOut(tab === "klok");
   };
+  // This grower / Pools: one or both on (both = poolOn, the pools mixed in).
+  const toggleConOwn = () => {
+    if (conTab === "own") { if (poolOn) { savePoolOn(false); chooseConTab("pools"); } return; }
+    if (conTab === "pools") { savePoolOn(true); chooseConTab("own"); return; }
+    chooseConTab("own");
+  };
+  const toggleConPools = () => {
+    if (conTab === "own") { savePoolOn(!poolOn); return; }
+    if (conTab === "pools") return;
+    savePoolOn(false);
+    chooseConTab("pools");
+  };
   const chooseInvTab = (tab) => {
     setInvTab(tab);
     setShowOtherLines(tab === "others");
@@ -22924,6 +22936,39 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
     setPicked({});
     setPairNote("");
   }
+  // Keys for speed (not while typing in a box): + (also the keypad's) adds
+  // the link; with only one side ticked, Tab jumps to the other side's ★ top
+  // match first, then the next free row; Space ticks it (a checkbox).
+  const linkKeys = useRef({});
+  linkKeys.current = { addLink, canAdd: !busy && pickedLines.length > 0 && linkLots.length > 0, lines: pickedLines.length, lots: pickedLots.length };
+  useEffect(() => {
+    if (!chosen) return undefined;
+    const onKey = (event) => {
+      const target = event.target;
+      const typing = target instanceof HTMLElement && (target.isContentEditable || ["TEXTAREA", "SELECT"].includes(target.tagName)
+        || (target.tagName === "INPUT" && !["checkbox", "radio", "button"].includes(target.type)));
+      if (typing || event.ctrlKey || event.metaKey || event.altKey) return;
+      const state = linkKeys.current;
+      if ((event.key === "+" || event.code === "NumpadAdd") && state.canAdd) {
+        event.preventDefault();
+        state.addLink();
+        return;
+      }
+      if (event.key === "Tab" && !event.shiftKey && (state.lines > 0) !== (state.lots > 0)) {
+        const side = state.lines > 0 ? ".ik-side.con" : ".ik-side.inv";
+        const boxes = [...document.querySelectorAll(`${side} .ik-item:not(.picked) .ik-item-tick input[type="checkbox"]`)];
+        if (!boxes.length) return;
+        const top = boxes.filter((box) => box.closest(".ik-item")?.classList.contains("ik-top-match"));
+        const order = [...top, ...boxes.filter((box) => !top.includes(box))];
+        const next = order[(order.indexOf(document.activeElement) + 1) % order.length];
+        event.preventDefault();
+        next.focus({ preventScroll: true });
+        next.closest(".ik-item")?.scrollIntoView({ block: "nearest" });
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [chosen]);
   function dropLink(link) {
     setPendingLinks((current) => current.filter((item) => item.key !== link.key));
     setHiddenKeys((current) => {
@@ -23101,15 +23146,17 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
       <option value="name">A–Z</option>
     </select>
   );
-  const issueRow = (issue, sideKey, like = null) => {
+  const issueRow = (issue, sideKey, like = null, ownLike = null) => {
     const key = pickKey(issue);
     const isPicked = Boolean(picked[key]);
     const retour = retourOf(issue);
     const lotPieces = Number(issue.erp_row?.pieces) || 0;
     const lotValue = parseFloat(issue.erp_row?.t_price) || 0;
     // Same pieces and same price per piece as the ticked line / lot: the top
-    // of the pool list gets a badge, not only its place.
-    const topMatch = Boolean(like?.why?.includes("same pieces") && like.why.includes("same € / pc"));
+    // of the pool list gets a badge, not only its place (the grower's own
+    // rows too: ownLike, the badge only).
+    const matchLike = like || ownLike;
+    const topMatch = Boolean(matchLike?.why?.includes("same pieces") && matchLike.why.includes("same € / pc"));
     return (
       <div key={issue.id} id={`ik-item-${issue.id}`} className={`ik-item ${sideKey}${isPicked ? " picked" : ""}${issue.status !== "open" ? " handled" : ""}${topMatch ? " ik-top-match" : ""}`}
         onContextMenu={issue.explained ? undefined : (event) => openVerifyMenu(event, issue)} title={issue.explained ? undefined : "Right-click: resolve as Geverifieerd"}>
@@ -23122,7 +23169,7 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
             {retour && <span className="ik-retour-icon" title={`Correction: ${retour.pieces} pcs booked to a retour customer in the dispatch`}>↩</span>}
             {issue.issue_type === "gap_erp" && <IkLotKind t={issue.erp_row?.t} />}
             <strong>{issue.description}</strong>
-            {topMatch && <span className="ik-top-match-badge" title={`Top match: ${like.why.join(" · ")}`}>★ Top match{like.why.includes("same day") ? " · same day" : ""}</span>}
+            {topMatch && <span className="ik-top-match-badge" title={`Top match: ${matchLike.why.join(" · ")} -- Tab jumps here, Space ticks it, + adds the link`}>★ Top match{matchLike.why.includes("same day") ? " · same day" : ""}</span>}
             <span className="ik-item-money">{priceOf(issue) ? `${formatInkoopEuro(priceOf(issue))}/pc · ` : ""}{formatInkoopEuro(issue.value)}</span>
           </span>
           {like && <span className="ik-item-sub"><span className="ik-other-grower">{issue.grower}</span>{like.why.length ? <span className="ik-like"> · {like.why.join(" · ")}</span> : null}</span>}
@@ -23223,8 +23270,9 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
           );
         })()}
         <input value={pairNote} onChange={(event) => setPairNote(event.target.value)} placeholder="Note (why they belong together)" size={30} />
-        <button type="button" className="primary" onClick={addLink} disabled={busy || !pickedLines.length || !linkLots.length}>Add link</button>
+        <button type="button" className="primary" onClick={addLink} disabled={busy || !pickedLines.length || !linkLots.length} title="Key: + (also the keypad's)">Add link <kbd className="ik-kbd">+</kbd></button>
         <button type="button" onClick={() => setPicked({})}>Clear</button>
+        <span className="muted ik-kbd-hint">Tab: the ★ top match · Space: tick · +: add link</span>
       </div>
     )}
     {!!pendingLinks.length && (
@@ -23503,7 +23551,7 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
                   <button type="button" role="tab" aria-selected={invTab === "others"} className={`ik-chip${invTab === "others" ? " on" : ""}`} onClick={() => chooseInvTab("others")}
                     title={`An invoice line filed under a FloraHolland code or another grower: tick it with this grower's Connect lot and Link.${likeLot ? " The ones most like the ticked lot come first." : " Tick a Connect lot first to see the most alike first."}`}>👥 Other growers / pools <small>{otherLines.length}</small></button>
                 </div>
-                {invTab === "own" && (!issues ? <div className="muted">Loading…</div> : leftIssues.length ? leftIssues.map((issue) => issueRow(issue, "inv")) : sideEmpty("left", leftAll, "✓ Nothing open on the invoice side."))}
+                {invTab === "own" && (!issues ? <div className="muted">Loading…</div> : leftIssues.length ? leftIssues.map((issue) => issueRow(issue, "inv", null, likeLot ? likenessTo(likeLot)(issue) : null)) : sideEmpty("left", leftAll, "✓ Nothing open on the invoice side."))}
                 {invTab === "others" && (
                   <>
                     <div className="ik-side-head">
@@ -23523,9 +23571,12 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
               <div className="data-table-card ik-card ik-side con">
                 <div className="ik-side-head"><strong>Connect lots without an invoice</strong><span className="muted">{conTab === "own" ? sideCount(rightIssues, rightAll) : ""}</span>{(conTab === "own" || conTab === "pools") && searchBox("right")}{conTab === "own" && <>{sortSelect("right")}{tickAll(rightIssues)}</>}</div>
                 <div className="ik-side-tabs" role="tablist" aria-label="Which Connect lots">
-                  <button type="button" role="tab" aria-selected={conTab === "own"} className={`ik-chip${conTab === "own" ? " on" : ""}`} onClick={() => chooseConTab("own")}>This grower <small>{rightOwn.length}{poolOn ? ` + ${poolLots.length}` : ""}</small></button>
-                  <button type="button" role="tab" aria-selected={conTab === "pools"} className={`ik-chip${conTab === "pools" ? " on" : ""}`} onClick={() => chooseConTab("pools")}
-                    title="The open lots of the pool growers -- the FloraHolland codes (WEST, Aalsmeer, Connect with the grower ...), Euro Pa Shop, CEL / WW, or the growers picked with ⚙ -- to tick with this grower's invoice line and Link">🏊 Pools <small>{poolLotsAll.length}</small></button>
+                  {/* This grower and Pools: one or both (both = the pools mixed
+                      into the grower's own list, most alike first). */}
+                  <button type="button" role="tab" aria-selected={conTab === "own"} className={`ik-chip${conTab === "own" ? " on" : ""}`} onClick={() => toggleConOwn()}
+                    title={conTab === "own" ? (poolOn ? "Click: only the pools" : "The grower's own lots -- click Pools as well to mix the pools in") : "The grower's own lots"}>This grower <small>{rightOwn.length}</small></button>
+                  <button type="button" role="tab" aria-selected={conTab === "pools" || (conTab === "own" && poolOn)} className={`ik-chip${conTab === "pools" || (conTab === "own" && poolOn) ? " on" : ""}`} onClick={() => toggleConPools()}
+                    title="The open lots of the pool growers -- the FloraHolland codes (WEST, Aalsmeer, Connect with the grower ...), Euro Pa Shop, CEL / WW, or the growers picked with ⚙ -- to tick with this grower's invoice line and Link. With This grower on too: mixed into its list">🏊 Pools <small>{poolLotsAll.length}</small></button>
                   <button type="button" role="tab" aria-selected={conTab === "others"} className={`ik-chip${conTab === "others" ? " on" : ""}`} onClick={() => chooseConTab("others")}
                     title={`A lot filed under a FloraHolland code or another grower: tick it with this grower's invoice line and Link.${likeLine ? " The ones most like the ticked line come first." : " Tick an invoice line first to see the most alike first."}`}>👥 Other growers <small>{otherLots.length}</small></button>
                   <button type="button" role="tab" aria-selected={conTab === "klok"} className={`ik-chip${conTab === "klok" ? " on" : ""}`} onClick={() => chooseConTab("klok")}
@@ -23534,10 +23585,7 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
                 </div>
                 {conTab === "own" && (
                   <>
-                    <label className="ik-pool-mix muted" title="Also the pools' lots in this grower's own list (the most like a ticked invoice line first, at most 150)">
-                      <input type="checkbox" checked={poolOn} onChange={(event) => savePoolOn(event.target.checked)} /> mix the pools in{poolOn ? ` (${poolLots.length} lots)` : ""}
-                    </label>
-                    {!issues ? <div className="muted">Loading…</div> : rightIssues.length ? rightIssues.map((issue) => (poolSet.has(issue) ? issueRow(issue, "con other", poolLike.get(issue) || { score: 0, why: [] }) : issueRow(issue, "con"))) : sideEmpty("right", rightAll, "✓ Nothing open on the Connect side.")}
+                    {!issues ? <div className="muted">Loading…</div> : rightIssues.length ? rightIssues.map((issue) => (poolSet.has(issue) ? issueRow(issue, "con other", poolLike.get(issue) || { score: 0, why: [] }) : issueRow(issue, "con", null, likeLine ? likenessTo(likeLine)(issue) : null))) : sideEmpty("right", rightAll, "✓ Nothing open on the Connect side.")}
                     {poolShown.length > 150 && <div className="muted">… {poolShown.length - 150} more pool lots -- narrow it with the search.</div>}
                   </>
                 )}
