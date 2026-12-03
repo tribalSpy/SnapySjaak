@@ -22545,7 +22545,9 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
     // Found by its shown name or a name it also goes by (invoice name, code).
     .filter((entry) => !growerFilter || [entry.name, ...entry.aka].some((name) => inkoopGrowerKey(name).includes(inkoopGrowerKey(growerFilter))))
     .sort((left, right) => right.open - left.open || Math.abs(right.sum.difference) - Math.abs(left.sum.difference));
-  const chosen = bar.grower ? [...inkoopGrowersMatching(growerRows, bar.grower)][0] || bar.grower : "";
+  // Several growers fit the name / an alias: the one with that very name first.
+  const chosenFits = bar.grower ? [...inkoopGrowersMatching(growerRows, bar.grower)] : [];
+  const chosen = bar.grower ? chosenFits.find((name) => inkoopGrowerKey(name) === inkoopGrowerKey(bar.grower)) || chosenFits[0] || bar.grower : "";
   const chosenRows = chosen ? growerRows.filter((row) => row.grower === chosen) : [];
   const chosenSum = inkoopOverviewSum(chosenRows);
   // How many invoices (and invoice lines) the chosen grower has in the period.
@@ -23109,7 +23111,10 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
     <div className="ik-tt">
       <aside className="ik-tt-rail">
         <div className="data-table-card ik-card">
-          <IkMiniCalendar rows={calendarRows} from={bar.from} to={bar.to} day={bar.day} onDay={(day) => setBar((current) => ({ ...current, day }))} onShift={(step) => setBar((current) => ({ ...current, ...inkoopShiftPeriodByMonths(current.from, current.to, step), day: null }))} />
+          {/* The days of the grower that is open (as its header and lists) --
+              not every grower the name / alias fits (another grower's line
+              showed in the day's tip but in no list). */}
+          <IkMiniCalendar rows={chosen ? calendarRows.filter((row) => row.grower === chosen) : calendarRows} from={bar.from} to={bar.to} day={bar.day} onDay={(day) => setBar((current) => ({ ...current, day }))} onShift={(step) => setBar((current) => ({ ...current, ...inkoopShiftPeriodByMonths(current.from, current.to, step), day: null }))} />
           {(() => {
             // In the filter bar at the top (here when the bar isn't there).
             const choices = (
