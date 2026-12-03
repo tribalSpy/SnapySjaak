@@ -20986,7 +20986,30 @@ function inkoopBarRows(rows, bar, { useDay = true, useGrower = true } = {}) {
 // One filter bar for the workspaces: period, company, betaalwijze, flow and
 // grower.
 // parts: what the page uses (Search: period, company and grower only).
-function IkFilterBar({ bar, setBar, companies, company, setCompany, growers = [], parts = ["period", "company", "bw", "flow", "grower"] }) {
+// A chip that folds a few controls open under it (Track & Trace's compact
+// bar). Closes on a click outside or Esc.
+function IkPopover({ label, title = "", className = "", panelClassName = "", children, active = false }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    const down = (event) => { if (ref.current && !ref.current.contains(event.target)) setOpen(false); };
+    const key = (event) => { if (event.key === "Escape") setOpen(false); };
+    document.addEventListener("pointerdown", down);
+    document.addEventListener("keydown", key);
+    return () => { document.removeEventListener("pointerdown", down); document.removeEventListener("keydown", key); };
+  }, [open]);
+  return (
+    <span className={`ik-pop ${className}`} ref={ref}>
+      <button type="button" className={`ik-chip ik-pop-btn${open || active ? " on" : ""}`} title={title} aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+        {label} <span className="ik-pop-caret">▾</span>
+      </button>
+      {open && <div className={`ik-pop-panel ${panelClassName}`} role="dialog">{typeof children === "function" ? children(() => setOpen(false)) : children}</div>}
+    </span>
+  );
+}
+
+function IkFilterBar({ bar, setBar, companies, company, setCompany, growers = [], parts = ["period", "company", "bw", "flow", "grower"], compact = false, lead = null, trail = null, growerBw = [] }) {
   const today = localDateIso();
   const setPeriod = (from, to) => setBar((current) => ({ ...current, from, to, day: null }));
   const presets = [
@@ -21004,6 +21027,61 @@ function IkFilterBar({ bar, setBar, companies, company, setCompany, growers = []
     return { ...current, [key]: next };
   });
   const tooLong = inkoopDaysBetween(bar.from, bar.to) > (bar.grower ? 370 : 92);
+  if (compact) {
+    // Track & Trace: one line -- each choice a chip that folds open; the
+    // search (portalled in by the workspace) always in sight.
+    const companyEntry = companies.find((entry) => String(entry.company_number) === String(company));
+    const bwLabel = bar.grower && growerBw.length ? `BW ${growerBw.join(" ")}` : `BW ${bar.bw?.length ? bar.bw.join(" ") : "all"}`;
+    return (
+      <div className="ik-filterbar compact">
+        {lead}
+        <IkPopover label={`📅 ${fustOverviewDate(bar.from)}${bar.from !== bar.to ? ` – ${fustOverviewDate(bar.to)}` : ""}`} title="Period" active={tooLong} panelClassName="ik-pop-period">
+          {(close) => (
+            <>
+              <div className="ik-pop-row">{presets.map(([label, run]) => <button key={label} type="button" className="ik-chip" onClick={() => { run(); close(); }}>{label}</button>)}</div>
+              <div className="ik-pop-row">
+                <input type="date" value={bar.from} max={bar.to} onChange={(event) => event.target.value && setPeriod(event.target.value, bar.to)} />
+                <span className="muted">–</span>
+                <input type="date" value={bar.to} min={bar.from} onChange={(event) => event.target.value && setPeriod(bar.from, event.target.value)} />
+              </div>
+              {tooLong && <div className="money-loss">{bar.grower ? "max. a year" : "max. 3 months -- or pick one grower for up to a year"}</div>}
+            </>
+          )}
+        </IkPopover>
+        <IkPopover label={`🏢 ${companyEntry ? companyEntry.company_number : "All companies"}`} title={companyEntry ? `${companyEntry.company_number}${companyEntry.company_name ? ` - ${companyEntry.company_name}` : ""}` : "Company"} active={Boolean(company)}>
+          {(close) => (
+            <select value={company} onChange={(event) => { setCompany(event.target.value); close(); }} title="Company (a Connect lot has no company: with one chosen, the invoice side only)">
+              <option value="">All companies</option>
+              {companies.map((entry) => <option key={entry.company_number} value={entry.company_number}>{entry.company_number}{entry.company_name ? ` - ${entry.company_name}` : ""}</option>)}
+            </select>
+          )}
+        </IkPopover>
+        <IkPopover label={`Flow ${bar.flows.length ? bar.flows.join(", ") : "all"}`} title="Flow" active={bar.flows.length > 0}>
+          <div className="ik-pop-row">
+            <button type="button" className={`ik-chip${!bar.flows.length ? " on" : ""}`} onClick={() => setBar((current) => ({ ...current, flows: [] }))}>All</button>
+            {INKOOP_FLOWS.map((flow) => (
+              <button key={flow} type="button" className={`ik-chip${bar.flows.includes(flow) ? " on" : ""}`} onClick={() => toggle("flows", flow)}>
+                <i className="ik-dot" style={{ background: INKOOP_FLOW_COLORS[flow] }} />{flow}
+              </button>
+            ))}
+          </div>
+        </IkPopover>
+        <IkPopover label={bwLabel} title={`${bar.grower && growerBw.length ? "The open grower's BW. " : ""}Filter on BW: ${bar.bw?.length ? bar.bw.join(", ") : "all"}`}>
+          <div className="ik-pop-row">
+            {INKOOP_BAR_BW.map((bw) => (
+              <button key={bw} type="button" className={`ik-chip${bar.bw.includes(bw) ? " on" : ""}`} title={bw === "?" ? "Connect codes without a BW" : INKOOP_BW_LABELS[bw] || bw} onClick={() => toggle("bw", bw)}>{bw}</button>
+            ))}
+          </div>
+        </IkPopover>
+        {/* The workspace's search and ⚙ choices land here. */}
+        <div className="ik-bar-search-slot" id="ik-bar-search" />
+        {bar.grower && <button type="button" className="ik-chip on" title="Close this grower" onClick={() => setBar((current) => ({ ...current, grower: "" }))}>{bar.grower} ✕</button>}
+        {bar.day && <button type="button" className="ik-chip on" title="Picked in the calendar" onClick={() => setBar((current) => ({ ...current, day: null }))}>{bar.day.from === bar.day.to ? fustOverviewDate(bar.day.from) : `${fustOverviewDate(bar.day.from)} – ${fustOverviewDate(bar.day.to)}`} ✕</button>}
+        <div className="ik-filter-group ik-bar-extra" id="ik-bar-extra" />
+        {trail}
+      </div>
+    );
+  }
   return (
     <div className="ik-filterbar">
       {parts.includes("period") && <div className="ik-filter-group">
@@ -21047,11 +21125,11 @@ function IkFilterBar({ bar, setBar, companies, company, setCompany, growers = []
 }
 
 // The filter bar's slot for a workspace's own choices (null until it's there).
-function useIkBarExtraSlot() {
+function useIkBarExtraSlot(id = "ik-bar-extra") {
   const [slot, setSlot] = useState(null);
   useEffect(() => {
-    setSlot(document.getElementById("ik-bar-extra"));
-  }, []);
+    setSlot(document.getElementById(id));
+  }, [id]);
   return slot;
 }
 
@@ -21236,8 +21314,13 @@ function IkKpiDetail({ rows, kind, onGrower, onClose, from, to, company, bar }) 
 // The period's numbers in one line: ring + invoiced, matched, not matched,
 // only in Connect, Connect total, difference, figures that differ. A tile
 // opens its growers in a table underneath.
-function IkKpiStrip({ rows, onGrower = null, from = "", to = "", company = "", bar = null }) {
+function IkKpiStrip({ rows, onGrower = null, from = "", to = "", company = "", bar = null, compact = false }) {
   const [open, setOpen] = useState("");
+  // Compact (Track & Trace): Only in Connect, Connect total and Difference
+  // fold behind "⋯ 3 more" -- kept per browser.
+  const [more, setMore] = useState(() => { try { return window.localStorage.getItem("ik-tt-kpi-more") === "1"; } catch { return false; } });
+  const toggleMore = () => setMore((value) => { try { window.localStorage.setItem("ik-tt-kpi-more", value ? "0" : "1"); } catch { /* per browser only */ } return !value; });
+  const showAll = !compact || more;
   const sum = inkoopOverviewSum(rows);
   const tile = (kind, label, value, sub = "", tone = "") => (
     <button type="button" className={`ik-kpi ${tone}${open === kind ? " on" : ""}`} onClick={() => setOpen((current) => (current === kind ? "" : kind))} title="Click: the growers behind it">
@@ -21246,15 +21329,21 @@ function IkKpiStrip({ rows, onGrower = null, from = "", to = "", company = "", b
   );
   return (
     <>
-      <div className="ik-kpis">
-        <IkRing pct={sum.matched_pct} />
+      <div className={`ik-kpis${compact ? " compact" : ""}`}>
+        <IkRing pct={sum.matched_pct} size={compact ? 58 : 76} />
         {tile("invoiced", "Invoiced", formatInkoopEuro(sum.invoice_value), `${sum.invoice_lines} lines`)}
         {tile("matched", "✓ Matched", formatInkoopEuro(sum.matched_value), `${sum.matched_lines} lines`)}
         {tile("not_matched", "✗ Invoice not matched", formatInkoopEuro(sum.not_matched_value), `${sum.not_matched_lines} lines`, sum.not_matched_value ? "bad" : "")}
-        {tile("connect_only", "✗ Only in Connect", formatInkoopEuro(sum.connect_only_value), `${sum.connect_only_lines} lots`, sum.connect_only_value ? "bad" : "")}
-        {tile("connect", "Connect total", formatInkoopEuro(sum.connect_value))}
-        {tile("difference", "Difference", formatInkoopEuro(sum.difference), "invoice − Connect", Math.abs(sum.difference) >= 0.01 ? "warn" : "")}
+        {showAll && tile("connect_only", "✗ Only in Connect", formatInkoopEuro(sum.connect_only_value), `${sum.connect_only_lines} lots`, sum.connect_only_value ? "bad" : "")}
+        {showAll && tile("connect", "Connect total", formatInkoopEuro(sum.connect_value))}
+        {showAll && tile("difference", "Difference", formatInkoopEuro(sum.difference), "invoice − Connect", Math.abs(sum.difference) >= 0.01 ? "warn" : "")}
         {tile("mismatch", "⚠ Figures differ", String(sum.mismatch_lines), "matched lines")}
+        {compact && (
+          <button type="button" className="ik-kpi ik-kpi-more" onClick={toggleMore} aria-expanded={more}
+            title={more ? "Fold Only in Connect, Connect total and Difference" : `Only in Connect ${formatInkoopEuro(sum.connect_only_value)} · Connect total ${formatInkoopEuro(sum.connect_value)} · Difference ${formatInkoopEuro(sum.difference)}`}>
+            <span className="ik-kpi-label">{more ? "‹ less" : "⋯ 3 more"}</span>
+          </button>
+        )}
       </div>
       {open && <IkKpiDetail key={open} rows={rows} kind={open} from={from} to={to} company={company} bar={bar} onClose={() => setOpen("")} onGrower={(grower) => { setOpen(""); onGrower?.(grower); }} />}
     </>
@@ -21911,7 +22000,7 @@ function InkoopTraceWorkspace({ bar, setBar, overview, company, onOpenTrackTrace
 // The detective's suggested pairs for one grower, inline in Track & Trace:
 // dashed rows, invoice side | why and difference | Connect side; Accept
 // them and Save. "Ask the AI" sends this grower's leftovers to the poller.
-function IkSuggestions({ from, to, company, grower, also = [], onLinked }) {
+function IkSuggestions({ from, to, company, grower, also = [], onLinked, hidden = false, autoRun = 0, onClose = null }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -21939,6 +22028,11 @@ function IkSuggestions({ from, to, company, grower, also = [], onLinked }) {
       .catch((loadError) => setError(loadError.message))
       .finally(() => setLoading(false));
   }
+  // Opened with "🔎 Find pairs" in the grower's head: search at once (not
+  // again while its result is there).
+  useEffect(() => {
+    if (autoRun && !data && !loading) search();
+  }, [autoRun]); // eslint-disable-line react-hooks/exhaustive-deps
   function poll(jobId, startedAt) {
     apiJson(`/api/inkoop/detective/ask/${encodeURIComponent(jobId)}`)
       .then((payload) => {
@@ -22050,10 +22144,9 @@ function IkSuggestions({ from, to, company, grower, also = [], onLinked }) {
   };
   const busyAi = ai && !["done", "failed"].includes(ai.status);
   return (
-    <div className="data-table-card ik-card">
+    <div className="data-table-card ik-card" style={hidden ? { display: "none" } : undefined}>
       <div className="ik-side-head">
-        <strong>🔎 Suggested pairs</strong>
-        <span className="muted">same pieces at another price, or the same total in other pieces -- within 4 days, with the name; one line and one lot with the same pieces, total and box also without the name</span>
+        <strong title="Same pieces at another price, or the same total in other pieces -- within 4 days, with the name; one line and one lot with the same pieces, total and box also without the name">🔎 Suggested pairs</strong>
         <span className="row-actions" style={{ marginLeft: "auto" }}>
           <button type="button" onClick={search} disabled={loading}>{loading ? "Searching…" : data ? "Search again" : "Find pairs"}</button>
           {group && openOf(group.suggestions).length > 1 && (
@@ -22061,6 +22154,7 @@ function IkSuggestions({ from, to, company, grower, also = [], onLinked }) {
           )}
           {group && <button type="button" onClick={ask} disabled={busyAi}>{busyAi ? `AI working${ai.waited ? ` (${ai.waited}s)` : ""}…` : ai?.status === "done" ? "Ask the AI again" : "Ask the AI"}</button>}
           <button type="button" className="primary" onClick={saveAccepted} disabled={saving || !Object.keys(accepted).length}>{saving ? "Saving…" : `Save ${Object.keys(accepted).length || ""} accepted`.replace("  ", " ")}</button>
+          {onClose && <button type="button" onClick={onClose} title={Object.keys(accepted).length ? "Fold (the accepted ones stay until Save)" : "Fold"}>✕</button>}
         </span>
       </div>
       {error && <div className="notice danger">{error}</div>}
@@ -22514,6 +22608,35 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
     }, 450);
     return () => { cancelled = true; window.clearTimeout(timer); };
   }, [productQuery, from, to, company]);
+  // One search for everything (in the bar): growers while typing, Find for
+  // a lot / partij / brief / invoice, Product. Ctrl+K jumps into it.
+  const searchSlot = useIkBarExtraSlot("ik-bar-search");
+  const searchRef = useRef(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchIndex, setSearchIndex] = useState(0);
+  useEffect(() => {
+    const onKey = (event) => {
+      if ((event.ctrlKey || event.metaKey) && String(event.key).toLowerCase() === "k" && searchRef.current) {
+        event.preventDefault();
+        searchRef.current.focus();
+        searchRef.current.select();
+        setSearchOpen(true);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+  // The side lists: the grower's own, or (a tab) the pools, other growers,
+  // the clock lots left out -- at the top, no scrolling. Per browser; a new
+  // grower starts on its own.
+  const [conTab, setConTab] = useState("own");
+  const [invTab, setInvTab] = useState("own");
+  const [poolOnly, setPoolOnly] = useState("");
+  useEffect(() => { setConTab("own"); setInvTab("own"); setPoolOnly(""); setShowOthers(false); setShowKlokLeftOut(false); setShowOtherLines(false); }, [bar.grower]);
+  // Find pairs: folded at the top under the grower's head until asked.
+  const [pairsShown, setPairsShown] = useState(false);
+  const [pairsAutoRun, setPairsAutoRun] = useState(0);
+  useEffect(() => { setPairsShown(false); }, [bar.grower]);
   useEffect(() => {
     let cancelled = false;
     setIssueError("");
@@ -22654,7 +22777,11 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
   // Also the lots booked under CEL (a buying route of many growers).
   const poolCodeGrowers = new Set(otherLots.filter((issue) => /^(CEL|WW\d+)$/.test(String(issue.erp_row?.suppl || "").trim().toUpperCase())).map((issue) => issue.grower || "-"));
   const poolNames = new Set(poolPick ?? otherGrowers.map(([name]) => name).filter((name) => /floraholland|europashop/i.test(name) || poolCodeGrowers.has(name)));
-  const poolLots = poolOn ? otherLots.filter((issue) => poolNames.has(issue.grower || "-")) : [];
+  const poolLotsAll = otherLots.filter((issue) => poolNames.has(issue.grower || "-"));
+  const poolLots = poolOn ? poolLotsAll : [];
+  // The pools tab: one pool (a chip) or all, with the kind and the search.
+  const poolCounts = [...poolLotsAll.filter(poolKindHit).reduce((map, issue) => map.set(issue.grower || "-", (map.get(issue.grower || "-") || 0) + 1), new Map()).entries()]
+    .sort((left, right) => right[1] - left[1]);
   const poolSet = new Set(poolLots);
   const rightAll = [...rightOwn, ...poolLots];
   const piecesOfIssue = (issue) => Number(issue.issue_type === "gap_erp" ? issue.erp_row?.pieces : issue.detail?.quantity) || 0;
@@ -22680,6 +22807,18 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
     .map((issue) => ({ issue, like: likenessTo(likeLine)(issue) }))
     .sort((left, right) => right.like.score - left.like.score || sorter(sorts.right)(left.issue, right.issue));
   const poolLike = new Map(poolShown.map(({ issue, like }) => [issue, like]));
+  const poolTabShown = conTab !== "pools" ? [] : poolLotsAll.filter((issue) => poolKindHit(issue) && (!poolOnly || (issue.grower || "-") === poolOnly) && searchHit(issue, searches.right))
+    .map((issue) => ({ issue, like: likenessTo(likeLine)(issue) }))
+    .sort((left, right) => right.like.score - left.like.score || sorter(sorts.right)(left.issue, right.issue));
+  const chooseConTab = (tab) => {
+    setConTab(tab);
+    setShowOthers(tab === "others");
+    setShowKlokLeftOut(tab === "klok");
+  };
+  const chooseInvTab = (tab) => {
+    setInvTab(tab);
+    setShowOtherLines(tab === "others");
+  };
   const poolKindFilter = (
     <span className={`ik-pool-kinds${poolKinds.length ? " some" : ""}`} role="group" aria-label="Only flowers / plants / accessories">
       {Object.entries(IK_LOT_KIND).map(([kind, [icon, label]]) => (
@@ -23132,13 +23271,56 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
                 </label>
               </>
             );
-            return barExtraSlot ? createPortal(choices, barExtraSlot) : choices;
+            const folded = (
+              <IkPopover label="⚙" title={`Open €: ${openWithConnect ? "invoices + Connect" : "invoices"} · lines and lots ± 4 days: ${wideDays ? (canWiden ? "on" : "on (period too long)") : "off"}`} active={wideDays && canWiden} panelClassName="ik-pop-right">
+                <div className="ik-pop-col">{choices}</div>
+              </IkPopover>
+            );
+            return barExtraSlot ? createPortal(folded, barExtraSlot) : choices;
           })()}
-          <form className="ik-find" onSubmit={(event) => { event.preventDefault(); const value = findText.trim(); if (value.length >= 4) setFindQuery(value); }}>
-            <input value={findText} onChange={(event) => setFindText(event.target.value)} placeholder="Find lot / partij / brief / invoice…"
-              title="Every day and grower: a Connect lot number, a partij or brief number (FALMJBB finds FALMJBa/b/c), or an invoice number" />
-            <button type="submit" disabled={findText.trim().length < 4}>Find</button>
-          </form>
+          {(() => {
+            // The one search: in the bar (here only when the bar isn't there).
+            const text = growerFilter.trim();
+            const codeLike = text.length >= 4 && /\d/.test(text) && !/\s/.test(text);
+            const findItem = text.length >= 4 ? [{ key: "find", label: <>🔎 Find lot / partij / brief / invoice “<strong>{text}</strong>”</>, run: () => { setFindText(text); setFindQuery(text); } }] : [];
+            const productItem = text.replace(/\s+/g, "").length >= 3 ? [{ key: "product", label: <>🌿 Product “<strong>{text}</strong>” -- which growers had it</>, run: () => setProductQuery(text) }] : [];
+            const growerItems = text ? growers.slice(0, 8).map((entry) => ({
+              key: `g:${entry.name}`,
+              label: <><IkRing pct={entry.sum.matched_pct} size={22} label="" /> <span className="ik-search-name">{entry.name}</span><span className={entry.open ? "money-loss" : "muted"}>{entry.open ? formatInkoopEuro(entry.open) : "✓"}</span></>,
+              run: () => { setBar((current) => ({ ...current, grower: entry.name })); setGrowerFilter(""); },
+            })) : [];
+            const items = codeLike ? [...findItem, ...growerItems, ...productItem] : [...growerItems, ...productItem, ...findItem];
+            const index = Math.min(searchIndex, Math.max(0, items.length - 1));
+            const pick = (item) => { item.run(); setSearchOpen(false); searchRef.current?.blur(); };
+            const box = (
+              <div className="ik-search" role="search">
+                <input ref={searchRef} value={growerFilter} placeholder="Search grower, lot, partij, brief, invoice, product…  (Ctrl+K)"
+                  title="Growers while you type (also the rail's list) · a lot / partij / brief / invoice number → Find · a product → which growers had it"
+                  onChange={(event) => { setGrowerFilter(event.target.value); setSearchOpen(true); setSearchIndex(0); }}
+                  onFocus={() => setSearchOpen(true)}
+                  onBlur={() => window.setTimeout(() => setSearchOpen(false), 150)}
+                  onKeyDown={(event) => {
+                    if (event.key === "ArrowDown") { event.preventDefault(); setSearchIndex(Math.min(items.length - 1, index + 1)); }
+                    else if (event.key === "ArrowUp") { event.preventDefault(); setSearchIndex(Math.max(0, index - 1)); }
+                    else if (event.key === "Enter" && items[index]) { event.preventDefault(); pick(items[index]); }
+                    else if (event.key === "Escape") { setGrowerFilter(""); setSearchOpen(false); }
+                  }} />
+                {growerFilter && <button type="button" className="ik-search-clear" title="Clear" onMouseDown={(event) => event.preventDefault()} onClick={() => setGrowerFilter("")}>✕</button>}
+                {searchOpen && items.length > 0 && (
+                  <div className="ik-search-menu" role="listbox">
+                    {items.map((item, itemIndex) => (
+                      <button key={item.key} type="button" role="option" aria-selected={itemIndex === index} className={`ik-search-item${itemIndex === index ? " on" : ""}${item.key.startsWith("g:") ? " grower" : ""}`}
+                        onMouseDown={(event) => event.preventDefault()} onMouseEnter={() => setSearchIndex(itemIndex)} onClick={() => pick(item)}>
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+            if (searchSlot) return createPortal(box, searchSlot);
+            return box;
+          })()}
         </div>
         {leftOut && !findQuery && createPortal(
           <div className="ik-drawer wide ik-find-drawer" role="dialog" aria-label={`Left out: ${leftOut.grower}`}>
@@ -23169,25 +23351,26 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
             : { id: `gap_invoice:${item.id}`, issue_type: "gap_invoice", description: item.description, date: item.date, grower: item.supplier,
               detail: { id: item.id, quantity: item.quantity, total: item.total, unit_price: item.price, invoice_date: item.date, invoice_number: item.invoice_number } })}
           onOpenTrackTrace={(target) => { setFindQuery(""); setBar((current) => ({ ...current, grower: target.grower, from: target.from, to: target.to, day: null })); }} />}
-        <div className="data-table-card ik-card ik-growers">
-          <input value={growerFilter} onChange={(event) => setGrowerFilter(event.target.value)} placeholder="Find a grower…" />
+        {!productQuery && <div className="data-table-card ik-card ik-growers">
+          <div className="ik-growers-head muted">{growers.length} grower(s){growerFilter ? ` with “${growerFilter}”` : ""} · most open first</div>
           <div className="ik-grower-list">
             {growers.map((entry) => (
-              <button key={entry.name} type="button" className={`ik-grower${entry.name === chosen ? " on" : ""}`} onClick={() => setBar((current) => ({ ...current, grower: entry.name === chosen ? "" : entry.name }))}>
-                <span className="ik-grower-name" title={entry.aka.length ? `Also: ${entry.aka.join(", ")}` : undefined}>
+              <button key={entry.name} type="button" className={`ik-grower one-line${entry.name === chosen ? " on" : ""}`} onClick={() => setBar((current) => ({ ...current, grower: entry.name === chosen ? "" : entry.name }))}
+                title={`${entry.name}${entry.aka.length ? ` -- also: ${entry.aka.join(", ")}` : ""}${entry.sum.matched_pct === null ? "" : ` -- ${entry.sum.matched_pct.toFixed(1)}% matched`}`}>
+                <IkRing pct={entry.sum.matched_pct} size={30} label="" />
+                <span className="ik-grower-name">
                   {entry.name}
                   {growerFilter && entry.aka.some((name) => inkoopGrowerKey(name).includes(inkoopGrowerKey(growerFilter))) && !inkoopGrowerKey(entry.name).includes(inkoopGrowerKey(growerFilter))
                     ? <small className="muted"> (aka {entry.aka.find((name) => inkoopGrowerKey(name).includes(inkoopGrowerKey(growerFilter)))})</small> : null}
                 </span>
                 <span className={entry.open ? "money-loss" : "muted"}>{entry.open ? formatInkoopEuro(entry.open) : "✓"}</span>
-                <IkBar pct={entry.sum.matched_pct} />
               </button>
             ))}
             {!growers.length && <div className="muted">No growers for this choice.</div>}
           </div>
-        </div>
-        <div className="data-table-card ik-card ik-growers">
-          <input value={productQuery} onChange={(event) => setProductQuery(event.target.value)} placeholder="Find a product… (e.g. phlebodium)" />
+        </div>}
+        {productQuery && <div className="data-table-card ik-card ik-growers">
+          <div className="ik-side-head"><strong>🌿 {productQuery}</strong><button type="button" className="ik-chip" style={{ marginLeft: "auto" }} onClick={() => setProductQuery("")} title="Back to the growers">✕</button></div>
           {productResult?.loading && <div className="muted">Searching…</div>}
           {productResult?.error && <div className="muted">{productResult.error}</div>}
           {productResult && !productResult.loading && !productResult.error && (
@@ -23214,15 +23397,15 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
               })}
             </div>
           )}
-        </div>
+        </div>}
         {linkDock === "side" && linkPanel}
       </aside>
       <section className="ik-tt-main">
         {!chosen ? (
           <>
           <div className="data-table-card ik-card">
-            <IkKpiStrip rows={inkoopBarRows(allRows, bar)} from={from} to={to} company={company} bar={bar} onGrower={(grower) => setBar((current) => ({ ...current, grower }))} />
-            <div className="notice">Pick a grower on the left, or type it in the bar above. Its invoice lines and Connect lots then stand side by side to check and link.</div>
+            <IkKpiStrip compact rows={inkoopBarRows(allRows, bar)} from={from} to={to} company={company} bar={bar} onGrower={(grower) => setBar((current) => ({ ...current, grower }))} />
+            <div className="muted ik-tt-hint">Pick a grower on the left, or search it above (Ctrl+K): its invoice lines and Connect lots then stand side by side to check and link.</div>
           </div>
           <IkAllSuggestions from={from} to={to} company={company}
             onOpenGrower={(grower) => setBar((current) => ({ ...current, grower }))}
@@ -23260,14 +23443,36 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
                     ✓G extra costs {formatInkoopEuro(chosenSum.extra_value)}{chosenSum.not_invoiced_value ? ` · not invoiced ${formatInkoopEuro(chosenSum.not_invoiced_value)}` : ""}
                   </span>
                 )}
-                <button type="button" className="ik-chip" onClick={() => setPairsOpen(true)}>🔗 Linked by hand</button>
+                <span className="ik-tt-actions">
+                  <button type="button" className={`ik-chip${showMatched ? " on" : ""}`} onClick={() => setShowMatched((current) => !current)} aria-expanded={showMatched}
+                    title={`${chosenSum.matched_lines} matched line(s) · ${formatInkoopEuro(chosenSum.matched_value)}${chosenSum.mismatch_lines ? ` · ${chosenSum.mismatch_lines} with figures that differ` : ""}`}>
+                    ✓ {chosenSum.matched_lines} matched{chosenSum.mismatch_lines ? ` · ⚠ ${chosenSum.mismatch_lines}` : ""}
+                  </button>
+                  <button type="button" className={`ik-chip${pairsShown ? " on" : ""}`} aria-expanded={pairsShown}
+                    onClick={() => { if (pairsShown) { setPairsShown(false); } else { setPairsShown(true); setPairsAutoRun((value) => value + 1); } }}
+                    title="Suggested pairs: the same pieces at another price, or the same total in other pieces -- within 4 days, with the name; one line and one lot with the same pieces, total and box also without the name">🔎 Find pairs</button>
+                  <button type="button" className="ik-chip" onClick={() => setPairsOpen(true)}>🔗 Linked by hand</button>
+                </span>
               </div>
             </div>
-            <div className="data-table-card ik-card">
-              <button type="button" className="link-button" onClick={() => setShowMatched((current) => !current)}>
-                {showMatched ? "▾" : "▸"} ✓ {chosenSum.matched_lines} matched line(s) · {formatInkoopEuro(chosenSum.matched_value)}{chosenSum.mismatch_lines ? ` · ⚠ ${chosenSum.mismatch_lines} with figures that differ` : ""}
-              </button>
-              {showMatched && <IkPairLines from={from} to={to} company={company} grower={chosen} bar={bar} statuses={["matched", "mismatch"]} reloadKey={`${pairsKey}.${issueRound}.${matchRound}`} unlinkedLots={unlinkedLots}
+            {/* The days the lists show (± 4 days when that is on): a pair of
+                lines and lots only in those extra days is suggested too.
+                Kept mounted while folded: accepted pairs aren't lost. */}
+            {(
+              <IkSuggestions hidden={!pairsShown} from={dayFrom} to={dayTo} company={company} grower={chosen} also={poolGrowers} autoRun={pairsAutoRun} onClose={() => setPairsShown(false)} onLinked={(linked) => {
+                if (linked) {
+                  setHiddenKeys((current) => ({
+                    ...current,
+                    ...Object.fromEntries([...(linked.lineIds || []).map((id) => [`line:${id}`, true]), ...(linked.lots || []).map((lot) => [`lot:${lot}`, true])]),
+                  }));
+                }
+                setPairsKey((value) => value + 1);
+                setIssueRound((value) => value + 1);
+                overview.reload();
+              }} />
+            )}
+            {showMatched && <div className="data-table-card ik-card">
+              <IkPairLines from={from} to={to} company={company} grower={chosen} bar={bar} statuses={["matched", "mismatch"]} reloadKey={`${pairsKey}.${issueRound}.${matchRound}`} unlinkedLots={unlinkedLots}
                 onLineMenu={(event, line) => {
                   event.preventDefault();
                   const hand = line.hand_pair;
@@ -23284,152 +23489,150 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
                       actions: [{ label: "➕ Add another Connect lot to this line…", onClick: () => addLotToMatched(line) }],
                     }),
                   });
-                }} />}
-            </div>
+                }} />
+            </div>}
             {focusNote && <div className="notice info">{focusNote} <button type="button" className="link-button" onClick={() => setFocusNote("")}>✕</button></div>}
             {issueError && <div className="notice danger">{issueError}</div>}
             {inkoopDaysBetween(from, to) > 30 && <div className="notice">Open lines to link: the last 31 days of the period ({fustOverviewDate(issueFrom)} – {fustOverviewDate(to)}).</div>}
             {linkDock !== "side" && linkPanel}
             <div className="ik-split-view">
               <div className="data-table-card ik-card ik-side inv">
-                <div className="ik-side-head"><strong>Invoice lines without their lot</strong><span className="muted">{sideCount(leftIssues, leftAll)}</span>{searchBox("left")}{sortSelect("left")}{tickAll(leftIssues)}</div>
-                {!issues ? <div className="muted">Loading…</div> : leftIssues.length ? leftIssues.map((issue) => issueRow(issue, "inv")) : sideEmpty("left", leftAll, "✓ Nothing open on the invoice side.")}
-                <div className="ik-others">
-                  <button type="button" className="link-button" onClick={() => setShowOtherLines((value) => !value)} aria-expanded={showOtherLines}>
-                    {showOtherLines ? "▾" : "▸"} Invoice lines of other growers / FloraHolland pools ({otherLines.length})
-                  </button>
-                  {showOtherLines && (
-                    <>
-                      <div className="muted">An invoice line filed under a FloraHolland code or another grower: tick it with this grower's Connect lot and Link.{likeLot ? " The ones most like the ticked lot come first." : " Tick a Connect lot first to see the most alike first."}</div>
-                      <div className="ik-side-head">
-                        <select value={otherLineGrower} onChange={(event) => setOtherLineGrower(event.target.value)} title="Grower / pool">
-                          <option value="">All other growers ({otherLines.length})</option>
-                          {otherLineGrowers.map(([name, count]) => <option key={name} value={name}>{name} ({count})</option>)}
-                        </select>
-                        <input className="ik-side-search" value={otherLineSearch} placeholder="Search…" onChange={(event) => setOtherLineSearch(event.target.value)} title="Grower, product, brief / ref., invoice, pieces, price, boxes (2x6) -- every word; | for one or the other (baltica x25 | 0.17 x80)" />
-                        {tickAll(otherLinesShown.slice(0, 150).map(({ issue }) => issue))}
-                      </div>
-                      {otherLinesShown.slice(0, 150).map(({ issue, like }) => issueRow(issue, "inv other", like))}
-                      {otherLinesShown.length > 150 && <div className="muted">… {otherLinesShown.length - 150} more -- narrow it with the grower or the search.</div>}
-                      {!otherLinesShown.length && <div className="muted">No open invoice lines of other growers in this period.</div>}
-                    </>
-                  )}
+                <div className="ik-side-head"><strong>Invoice lines without their lot</strong><span className="muted">{invTab === "own" ? sideCount(leftIssues, leftAll) : ""}</span>{invTab === "own" && <>{searchBox("left")}{sortSelect("left")}{tickAll(leftIssues)}</>}</div>
+                <div className="ik-side-tabs" role="tablist" aria-label="Which invoice lines">
+                  <button type="button" role="tab" aria-selected={invTab === "own"} className={`ik-chip${invTab === "own" ? " on" : ""}`} onClick={() => chooseInvTab("own")}>This grower <small>{leftIssues.length}</small></button>
+                  <button type="button" role="tab" aria-selected={invTab === "others"} className={`ik-chip${invTab === "others" ? " on" : ""}`} onClick={() => chooseInvTab("others")}
+                    title={`An invoice line filed under a FloraHolland code or another grower: tick it with this grower's Connect lot and Link.${likeLot ? " The ones most like the ticked lot come first." : " Tick a Connect lot first to see the most alike first."}`}>👥 Other growers / pools <small>{otherLines.length}</small></button>
                 </div>
+                {invTab === "own" && (!issues ? <div className="muted">Loading…</div> : leftIssues.length ? leftIssues.map((issue) => issueRow(issue, "inv")) : sideEmpty("left", leftAll, "✓ Nothing open on the invoice side."))}
+                {invTab === "others" && (
+                  <>
+                    <div className="ik-side-head">
+                      <select value={otherLineGrower} onChange={(event) => setOtherLineGrower(event.target.value)} title="Grower / pool">
+                        <option value="">All other growers ({otherLines.length})</option>
+                        {otherLineGrowers.map(([name, count]) => <option key={name} value={name}>{name} ({count})</option>)}
+                      </select>
+                      <input className="ik-side-search" value={otherLineSearch} placeholder="Search…" onChange={(event) => setOtherLineSearch(event.target.value)} title="Grower, product, brief / ref., invoice, pieces, price, boxes (2x6) -- every word; | for one or the other (baltica x25 | 0.17 x80)" />
+                      {tickAll(otherLinesShown.slice(0, 150).map(({ issue }) => issue))}
+                    </div>
+                    {otherLinesShown.slice(0, 150).map(({ issue, like }) => issueRow(issue, "inv other", like))}
+                    {otherLinesShown.length > 150 && <div className="muted">… {otherLinesShown.length - 150} more -- narrow it with the grower or the search.</div>}
+                    {!otherLinesShown.length && <div className="muted">No open invoice lines of other growers in this period.</div>}
+                  </>
+                )}
               </div>
               <div className="data-table-card ik-card ik-side con">
-                <div className="ik-side-head"><strong>Connect lots without an invoice</strong><span className="muted">{sideCount(rightIssues, rightAll)}</span>{searchBox("right")}{sortSelect("right")}{tickAll(rightIssues)}</div>
-                <div className="ik-side-head ik-pool-head">
-                  <label title="Also the open lots of the pool growers in this list -- the FloraHolland codes (WEST, Aalsmeer, Connect with the grower ...) and Euro Pa Shop, or the growers picked with ⚙ -- to tick with this grower's invoice line and Link">
-                    <input type="checkbox" checked={poolOn} onChange={(event) => savePoolOn(event.target.checked)} /> + pool growers{poolOn ? ` (${poolLots.length} lots)` : ""}
-                  </label>
-                  <button type="button" className="ik-chip" onClick={() => setPoolChooser((value) => !value)} aria-expanded={poolChooser} title="Which growers are the pool growers">⚙ {poolNames.size} grower(s)</button>
+                <div className="ik-side-head"><strong>Connect lots without an invoice</strong><span className="muted">{conTab === "own" ? sideCount(rightIssues, rightAll) : ""}</span>{(conTab === "own" || conTab === "pools") && searchBox("right")}{conTab === "own" && <>{sortSelect("right")}{tickAll(rightIssues)}</>}</div>
+                <div className="ik-side-tabs" role="tablist" aria-label="Which Connect lots">
+                  <button type="button" role="tab" aria-selected={conTab === "own"} className={`ik-chip${conTab === "own" ? " on" : ""}`} onClick={() => chooseConTab("own")}>This grower <small>{rightOwn.length}{poolOn ? ` + ${poolLots.length}` : ""}</small></button>
+                  <button type="button" role="tab" aria-selected={conTab === "pools"} className={`ik-chip${conTab === "pools" ? " on" : ""}`} onClick={() => chooseConTab("pools")}
+                    title="The open lots of the pool growers -- the FloraHolland codes (WEST, Aalsmeer, Connect with the grower ...), Euro Pa Shop, CEL / WW, or the growers picked with ⚙ -- to tick with this grower's invoice line and Link">🏊 Pools <small>{poolLotsAll.length}</small></button>
+                  <button type="button" role="tab" aria-selected={conTab === "others"} className={`ik-chip${conTab === "others" ? " on" : ""}`} onClick={() => chooseConTab("others")}
+                    title={`A lot filed under a FloraHolland code or another grower: tick it with this grower's invoice line and Link.${likeLine ? " The ones most like the ticked line come first." : " Tick an invoice line first to see the most alike first."}`}>👥 Other growers <small>{otherLots.length}</small></button>
+                  <button type="button" role="tab" aria-selected={conTab === "klok"} className={`ik-chip${conTab === "klok" ? " on" : ""}`} onClick={() => chooseConTab("klok")}
+                    title="Clock lots left out of the comparison (VIJVER / BW N, AVC W…): bought at the clock but booked under a code the comparison leaves out, so they are in no list. Tick one with this grower's invoice line and Link: linked by hand it counts.">⏰ Left out{klokLeftOut?.lots ? <small> {klokLeftOut.lots.length}</small> : null}</button>
                   {poolKindFilter}
                 </div>
-                {poolChooser && (
-                  <div className="ik-pool-chooser">
-                    <div className="ik-side-head">
-                      <span className="muted">The growers whose lots “+ pool growers” adds (open lots in this period):</span>
-                      <button type="button" className="ik-chip" onClick={() => savePoolPick(null)} title="Every FloraHolland code and Euro Pa Shop">FloraHolland &amp; Euro Pa Shop</button>
-                      <button type="button" className="ik-chip" onClick={() => savePoolPick([])}>None</button>
-                    </div>
-                    <div className="ik-pool-list">
-                      {otherGrowers.map(([name, count]) => (
-                        <label key={name}>
-                          <input type="checkbox" checked={poolNames.has(name)} onChange={(event) => {
-                            const next = new Set(poolNames);
-                            if (event.target.checked) next.add(name); else next.delete(name);
-                            savePoolPick([...next]);
-                          }} /> {name} <span className="muted">({count})</span>
-                        </label>
-                      ))}
-                      {!otherGrowers.length && <span className="muted">No open lots of other growers in this period.</span>}
-                    </div>
-                  </div>
+                {conTab === "own" && (
+                  <>
+                    <label className="ik-pool-mix muted" title="Also the pools' lots in this grower's own list (the most like a ticked invoice line first, at most 150)">
+                      <input type="checkbox" checked={poolOn} onChange={(event) => savePoolOn(event.target.checked)} /> mix the pools in{poolOn ? ` (${poolLots.length} lots)` : ""}
+                    </label>
+                    {!issues ? <div className="muted">Loading…</div> : rightIssues.length ? rightIssues.map((issue) => (poolSet.has(issue) ? issueRow(issue, "con other", poolLike.get(issue) || { score: 0, why: [] }) : issueRow(issue, "con"))) : sideEmpty("right", rightAll, "✓ Nothing open on the Connect side.")}
+                    {poolShown.length > 150 && <div className="muted">… {poolShown.length - 150} more pool lots -- narrow it with the search.</div>}
+                  </>
                 )}
-                {!issues ? <div className="muted">Loading…</div> : rightIssues.length ? rightIssues.map((issue) => (poolSet.has(issue) ? issueRow(issue, "con other", poolLike.get(issue) || { score: 0, why: [] }) : issueRow(issue, "con"))) : sideEmpty("right", rightAll, "✓ Nothing open on the Connect side.")}
-                {poolShown.length > 150 && <div className="muted">… {poolShown.length - 150} more pool lots -- narrow it with the search.</div>}
-                <div className="ik-others">
-                  <button type="button" className="link-button" onClick={() => setShowOthers((value) => !value)} aria-expanded={showOthers}>
-                    {showOthers ? "▾" : "▸"} Lots of other growers / FloraHolland pools ({otherLots.length})
-                  </button>
-                  {showOthers && (
-                    <>
-                      <div className="muted">A lot filed under a FloraHolland code or another grower: tick it with this grower's invoice line and Link.{likeLine ? " The ones most like the ticked line come first." : " Tick an invoice line first to see the most alike first."}</div>
-                      <div className="ik-side-head">
-                        {poolKindFilter}
-                        <select value={otherGrower} onChange={(event) => setOtherGrower(event.target.value)} title="Grower / pool">
-                          <option value="">All other growers ({otherLots.length})</option>
-                          {otherGrowers.map(([name, count]) => <option key={name} value={name}>{name} ({count})</option>)}
-                        </select>
-                        <input className="ik-side-search" value={otherSearch} placeholder="Search…" onChange={(event) => setOtherSearch(event.target.value)} title="Grower, product, lot, codes, pieces, price, boxes (2x6) -- every word; | for one or the other (baltica x25 | 0.17 x80)" />
-                        {tickAll(otherShown.slice(0, 150).map(({ issue }) => issue))}
-                      </div>
-                      {otherShown.slice(0, 150).map(({ issue, like }) => issueRow(issue, "con other", like))}
-                      {otherShown.length > 150 && <div className="muted">… {otherShown.length - 150} more -- narrow it with the grower or the search.</div>}
-                      {!otherShown.length && <div className="muted">No open lots of other growers in this period.</div>}
-                    </>
-                  )}
-                </div>
-                <div className="ik-others">
-                  <button type="button" className="link-button" onClick={() => setShowKlokLeftOut((value) => !value)} aria-expanded={showKlokLeftOut}>
-                    {showKlokLeftOut ? "▾" : "▸"} Clock lots left out of the comparison (VIJVER / BW N, AVC W…){klokLeftOut?.lots ? ` (${klokLeftOut.lots.length})` : ""}
-                  </button>
-                  {showKlokLeftOut && (() => {
-                    if (!klokLeftOut) return <div className="muted">Loading…</div>;
-                    if (klokLeftOut.error) return <div className="notice danger">{klokLeftOut.error}</div>;
-                    const words = klokSearch.trim().toUpperCase().split(/\s+/).filter(Boolean);
-                    const shown = klokLeftOut.lots
-                      .filter((lot) => !hiddenKeys[`lot:${lot.lot}`])
-                      .filter((lot) => { const text = `${lot.lot} ${lot.description} ${lot.pav} ${lot.suppl} ${lot.avc} ${lot.transp} ${lot.pieces} ${lot.price}`.toUpperCase(); return words.every((word) => text.includes(word)); });
-                    return (
-                      <>
-                        <div className="muted">Bought at the clock (AVC is a clock code) but booked under a code the comparison leaves out, so they are in no list. Tick one with this grower's invoice line and Link: linked by hand it counts.</div>
+                {conTab === "pools" && (
+                  <>
+                    <div className="ik-pool-chips">
+                      <button type="button" className={`ik-chip${!poolOnly ? " on" : ""}`} onClick={() => setPoolOnly("")}>All pools <small>{poolCounts.reduce((sum, [, count]) => sum + count, 0)}</small></button>
+                      {poolCounts.map(([name, count]) => (
+                        <button key={name} type="button" className={`ik-chip${poolOnly === name ? " on" : ""}`} onClick={() => setPoolOnly((current) => (current === name ? "" : name))} title={`Only ${name}`}>{name} <small>{count}</small></button>
+                      ))}
+                      <button type="button" className={`ik-chip${poolChooser ? " on" : ""}`} onClick={() => setPoolChooser((value) => !value)} aria-expanded={poolChooser} title="Which growers are the pool growers">⚙ {poolNames.size}</button>
+                      {tickAll(poolTabShown.slice(0, 150).map(({ issue }) => issue))}
+                    </div>
+                    {poolChooser && (
+                      <div className="ik-pool-chooser">
                         <div className="ik-side-head">
-                          <input className="ik-side-search" value={klokSearch} placeholder="Search…" onChange={(event) => setKlokSearch(event.target.value)} title="Product, lot, partij, codes, pieces, price -- every word" />
+                          <span className="muted">The pool growers (open lots in this period):</span>
+                          <button type="button" className="ik-chip" onClick={() => savePoolPick(null)} title="Every FloraHolland code, Euro Pa Shop and CEL / WW">FloraHolland &amp; Euro Pa Shop</button>
+                          <button type="button" className="ik-chip" onClick={() => savePoolPick([])}>None</button>
                         </div>
-                        {shown.slice(0, 150).map((lot) => {
-                          const issue = {
-                            id: `klok-left-out:${lot.lot}`, issue_type: "gap_erp", status: "open", description: lot.description, date: lot.date, grower: lot.suppl, value: lot.total,
-                            erp_row: { lot: lot.lot, pieces: lot.pieces, price: lot.price, t_price: lot.total, date: lot.date, pav: lot.pav, suppl: lot.suppl, avc: lot.avc, transp: lot.transp, description: lot.description },
-                          };
-                          const isPicked = Boolean(picked[pickKey(issue)]);
-                          return (
-                            <div key={lot.lot} className={`ik-item con other${isPicked ? " picked" : ""}`}>
-                              <span className="ik-item-tick"><input type="checkbox" checked={isPicked} onChange={() => togglePick(isPicked ? picked[pickKey(issue)] : issue)} /></span>
-                              <div className="ik-item-body">
-                                <span className="ik-item-top">
-                                  <span>✗ {fustOverviewDate(lot.date)}</span>
-                                  <strong>{lot.description}</strong>
-                                  <span className="ik-item-money">{lot.price ? `${formatInkoopEuro(lot.price)}/pc · ` : ""}{formatInkoopEuro(lot.total)}</span>
-                                </span>
-                                <span className="muted ik-item-sub">Lot {lot.lot} · partij {lot.pav || "–"} · {lot.pieces} pcs · lev. {lot.suppl || "–"} · AVC {lot.avc || "–"}{lot.transp ? ` · transp. ${lot.transp}` : ""}</span>
-                                <span className="ik-item-sub ik-item-reason">⚠ {lot.reason}: left out of the comparison</span>
-                              </div>
+                        <div className="ik-pool-list">
+                          {otherGrowers.map(([name, count]) => (
+                            <label key={name}>
+                              <input type="checkbox" checked={poolNames.has(name)} onChange={(event) => {
+                                const next = new Set(poolNames);
+                                if (event.target.checked) next.add(name); else next.delete(name);
+                                savePoolPick([...next]);
+                              }} /> {name} <span className="muted">({count})</span>
+                            </label>
+                          ))}
+                          {!otherGrowers.length && <span className="muted">No open lots of other growers in this period.</span>}
+                        </div>
+                      </div>
+                    )}
+                    {poolTabShown.slice(0, 150).map(({ issue, like }) => issueRow(issue, "con other", like))}
+                    {poolTabShown.length > 150 && <div className="muted">… {poolTabShown.length - 150} more -- narrow it with a pool, the kind or the search.</div>}
+                    {!poolTabShown.length && <div className="muted">No open pool lots for this choice.</div>}
+                  </>
+                )}
+                {conTab === "others" && (
+                  <>
+                    <div className="ik-side-head">
+                      <select value={otherGrower} onChange={(event) => setOtherGrower(event.target.value)} title="Grower / pool">
+                        <option value="">All other growers ({otherLots.length})</option>
+                        {otherGrowers.map(([name, count]) => <option key={name} value={name}>{name} ({count})</option>)}
+                      </select>
+                      <input className="ik-side-search" value={otherSearch} placeholder="Search…" onChange={(event) => setOtherSearch(event.target.value)} title="Grower, product, lot, codes, pieces, price, boxes (2x6) -- every word; | for one or the other (baltica x25 | 0.17 x80)" />
+                      {tickAll(otherShown.slice(0, 150).map(({ issue }) => issue))}
+                    </div>
+                    {otherShown.slice(0, 150).map(({ issue, like }) => issueRow(issue, "con other", like))}
+                    {otherShown.length > 150 && <div className="muted">… {otherShown.length - 150} more -- narrow it with the grower or the search.</div>}
+                    {!otherShown.length && <div className="muted">No open lots of other growers in this period.</div>}
+                  </>
+                )}
+                {conTab === "klok" && (() => {
+                  if (!klokLeftOut) return <div className="muted">Loading…</div>;
+                  if (klokLeftOut.error) return <div className="notice danger">{klokLeftOut.error}</div>;
+                  const words = klokSearch.trim().toUpperCase().split(/\s+/).filter(Boolean);
+                  const shown = klokLeftOut.lots
+                    .filter((lot) => !hiddenKeys[`lot:${lot.lot}`])
+                    .filter((lot) => { const text = `${lot.lot} ${lot.description} ${lot.pav} ${lot.suppl} ${lot.avc} ${lot.transp} ${lot.pieces} ${lot.price}`.toUpperCase(); return words.every((word) => text.includes(word)); });
+                  return (
+                    <>
+                      <div className="ik-side-head">
+                        <input className="ik-side-search" value={klokSearch} placeholder="Search…" onChange={(event) => setKlokSearch(event.target.value)} title="Product, lot, partij, codes, pieces, price -- every word" />
+                      </div>
+                      {shown.slice(0, 150).map((lot) => {
+                        const issue = {
+                          id: `klok-left-out:${lot.lot}`, issue_type: "gap_erp", status: "open", description: lot.description, date: lot.date, grower: lot.suppl, value: lot.total,
+                          erp_row: { lot: lot.lot, pieces: lot.pieces, price: lot.price, t_price: lot.total, date: lot.date, pav: lot.pav, suppl: lot.suppl, avc: lot.avc, transp: lot.transp, description: lot.description },
+                        };
+                        const isPicked = Boolean(picked[pickKey(issue)]);
+                        return (
+                          <div key={lot.lot} className={`ik-item con other${isPicked ? " picked" : ""}`}>
+                            <span className="ik-item-tick"><input type="checkbox" checked={isPicked} onChange={() => togglePick(isPicked ? picked[pickKey(issue)] : issue)} /></span>
+                            <div className="ik-item-body">
+                              <span className="ik-item-top">
+                                <span>✗ {fustOverviewDate(lot.date)}</span>
+                                <strong>{lot.description}</strong>
+                                <span className="ik-item-money">{lot.price ? `${formatInkoopEuro(lot.price)}/pc · ` : ""}{formatInkoopEuro(lot.total)}</span>
+                              </span>
+                              <span className="muted ik-item-sub">Lot {lot.lot} · partij {lot.pav || "–"} · {lot.pieces} pcs · lev. {lot.suppl || "–"} · AVC {lot.avc || "–"}{lot.transp ? ` · transp. ${lot.transp}` : ""}</span>
+                              <span className="ik-item-sub ik-item-reason">⚠ {lot.reason}: left out of the comparison</span>
                             </div>
-                          );
-                        })}
-                        {shown.length > 150 && <div className="muted">… {shown.length - 150} more -- narrow it with the search.</div>}
-                        {!shown.length && <div className="muted">No left-out clock lots in this period.</div>}
-                        {klokLeftOut.truncated && <div className="muted">More than 2000 clock lots in this period: choose a shorter period.</div>}
-                      </>
-                    );
-                  })()}
-                </div>
+                          </div>
+                        );
+                      })}
+                      {shown.length > 150 && <div className="muted">… {shown.length - 150} more -- narrow it with the search.</div>}
+                      {!shown.length && <div className="muted">No left-out clock lots in this period.</div>}
+                      {klokLeftOut.truncated && <div className="muted">More than 2000 clock lots in this period: choose a shorter period.</div>}
+                    </>
+                  );
+                })()}
               </div>
             </div>
-            {/* The days the lists show (± 4 days when that is on): a pair of
-                lines and lots only in those extra days is suggested too. */}
-            <IkSuggestions from={dayFrom} to={dayTo} company={company} grower={chosen} also={poolGrowers} onLinked={(linked) => {
-              if (linked) {
-                setHiddenKeys((current) => ({
-                  ...current,
-                  ...Object.fromEntries([...(linked.lineIds || []).map((id) => [`line:${id}`, true]), ...(linked.lots || []).map((lot) => [`lot:${lot}`, true])]),
-                }));
-              }
-              setPairsKey((value) => value + 1);
-              setIssueRound((value) => value + 1);
-              overview.reload();
-            }} />
           </>
         )}
       </section>
@@ -25914,13 +26117,25 @@ function InkoopControlePage({ currentUser }) {
   const menuOverview = useInkoopOverviewRows(activeTab === "" ? `${localDateIso().slice(0, 7)}-01` : "", activeTab === "" ? localDateIso() : "", "");
   const barGrowers = [...new Set((overview.rows || []).map((row) => row.grower))].sort();
 
+  // Track & Trace: one slim line -- the title, the way back and the
+  // background comparing go into the filter bar (more room to work).
+  const ttCompact = activeTab === "tracktrace";
+  const backButton = activeTab === "tracktrace" && ttReturn
+    ? <button type="button" className="primary" onClick={backToFollowup}>← Back to {ttReturn.tab === "trace" ? "Dashboard" : ttReturn.tab === "overview" ? "Financieel overzicht" : ttReturn.tab === "md" ? "Matched differences" : ttReturn.tab === "destinations" ? "Corrections" : "Follow-up"}</button>
+    : null;
+  const busyCount = inkoopMatchBusyCount(matchStatus);
+  const busyText = busyCount > 0 ? `Comparing in the background: ${busyCount} day${busyCount === 1 ? "" : "s"} waiting${matchStatus.running?.length ? ` (now: ${matchStatus.running.map(fustOverviewDate).join(", ")})` : ""}. The tabs show the last comparison meanwhile and update by themselves when it's done.` : "";
+  const ttGrowerBw = ttCompact && bar.grower ? (() => {
+    const names = inkoopGrowersMatching(overview.rows || [], bar.grower);
+    return [...new Set((overview.rows || []).filter((row) => names.has(row.grower)).map((row) => row.bw || "?"))].sort();
+  })() : [];
   return (
-    <section className="overview-stack inkoop-page">
-      {!activeTab ? null : (
+    <section className={`overview-stack inkoop-page${ttCompact ? " ik-tt-page" : ""}`}>
+      {!activeTab || ttCompact ? null : (
         <div className="section-header fust-section-nav">
           <h2>{INKOOP_SETUP_KEYS.has(activeTab) ? <span className="muted">Setup › </span> : null}{INKOOP_TAB_TITLES[activeTab] || activeTab}</h2>
           <div className="row-actions">
-            {activeTab === "tracktrace" && ttReturn && <button type="button" className="primary" onClick={backToFollowup}>← Back to {ttReturn.tab === "trace" ? "Dashboard" : ttReturn.tab === "overview" ? "Financieel overzicht" : ttReturn.tab === "md" ? "Matched differences" : ttReturn.tab === "destinations" ? "Corrections" : "Follow-up"}</button>}
+            {backButton}
             {INKOOP_SETUP_KEYS.has(activeTab) && <button type="button" onClick={() => setActiveTab("setup")}>Setup</button>}
             <button type="button" onClick={() => setActiveTab("")}>Inkoop menu</button>
           </div>
@@ -25930,7 +26145,16 @@ function InkoopControlePage({ currentUser }) {
       {activeTab === "setup" && <InkoopSetupMenu onOpen={setActiveTab} />}
       {withBar && (
         <IkFilterBar bar={bar} setBar={setBar} companies={companies} company={selectedCompany} setCompany={setSelectedCompany} growers={barGrowers}
-          parts={activeTab === "search" ? ["period", "company", "grower"] : activeTab === "fu" ? ["period", "bw", "flow", "grower"] : activeTab === "md" ? ["period", "grower"] : undefined} />
+          parts={activeTab === "search" ? ["period", "company", "grower"] : activeTab === "fu" ? ["period", "bw", "flow", "grower"] : activeTab === "md" ? ["period", "grower"] : undefined}
+          compact={ttCompact} growerBw={ttGrowerBw}
+          lead={ttCompact ? (
+            <span className="ik-bar-lead">
+              <button type="button" className="ik-chip" onClick={() => setActiveTab("")} title="Inkoop menu">☰</button>
+              <strong>{INKOOP_TAB_TITLES[activeTab] || activeTab}</strong>
+              {backButton}
+            </span>
+          ) : null}
+          trail={ttCompact && busyCount > 0 ? <span className="ik-busy-pill" title={busyText}>⟳ {busyCount} day{busyCount === 1 ? "" : "s"}</span> : null} />
       )}
       {withBar && barTooLong && <div className="notice danger">{bar.grower ? "One grower: a year at most." : "All growers: 3 months at most -- type one grower in the bar to search up to a year."}</div>}
       {/* Only on the tabs that filter by it (Overview, Corrections, King,
@@ -25951,11 +26175,7 @@ function InkoopControlePage({ currentUser }) {
         </div>
       )}
 
-      {inkoopMatchBusyCount(matchStatus) > 0 && (
-        <div className="notice info">
-          Comparing in the background: {inkoopMatchBusyCount(matchStatus)} day{inkoopMatchBusyCount(matchStatus) === 1 ? "" : "s"} waiting{matchStatus.running?.length ? ` (now: ${matchStatus.running.map(fustOverviewDate).join(", ")})` : ""}. The tabs show the last comparison meanwhile and update by themselves when it's done.
-        </div>
-      )}
+      {busyCount > 0 && !(ttCompact && withBar) && <div className="notice info">{busyText}</div>}
       {!!matchStatus?.counts?.failed && (
         <div className="notice danger">{matchStatus.counts.failed} day(s) could not be compared -- see the Pipeline Monitor (Retry failed days).</div>
       )}

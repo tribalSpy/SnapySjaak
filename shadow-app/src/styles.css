@@ -5742,3 +5742,74 @@ table.data-table.balance-table.ik-table.ik-inv-invoices td:nth-child(n+7), table
 .ik-pool-kinds { display: inline-flex; gap: 4px; flex: none; }
 .ik-pool-kinds .ik-chip { padding: 1px 7px; font-size: 15px; line-height: 1.3; }
 .ik-pool-kinds.some .ik-chip:not(.on) { opacity: 0.45; }
+
+/* ---------- Track & Trace compact (one top line, folds, tabs) ---------- */
+/* The page title and caption: not on Track & Trace (its title sits in the bar). */
+.workspace:has(.ik-tt-page) > .page-header { display: none; }
+.ik-tt-page { gap: 10px; padding-bottom: 72px; padding-right: 8px; }
+.ik-filterbar.compact { gap: 6px; padding: 6px 10px; flex-wrap: wrap; }
+.ik-bar-lead { display: inline-flex; align-items: center; gap: 8px; margin-right: 6px; }
+.ik-bar-lead strong { font-size: 1rem; white-space: nowrap; }
+.ik-bar-lead button.primary { padding: 3px 10px; font-size: 0.8rem; }
+.ik-pop { position: relative; display: inline-flex; }
+.ik-pop-btn { white-space: nowrap; }
+.ik-pop-caret { font-size: 0.65rem; opacity: 0.6; }
+.ik-pop-panel {
+  position: absolute; top: calc(100% + 6px); left: 0; z-index: 30;
+  display: grid; gap: 8px; min-width: 220px; max-width: min(560px, 92vw);
+  padding: 10px; background: var(--ik-surface); border: 1px solid var(--ik-border);
+  border-radius: 10px; box-shadow: 0 10px 28px rgba(23, 32, 42, 0.18);
+}
+.ik-pop-panel.ik-pop-right { left: auto; right: 0; }
+.ik-pop-row { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.ik-pop-col { display: grid; gap: 8px; }
+.ik-pop-col .ik-open-basis { display: flex; gap: 4px; align-items: center; }
+.ik-bar-search-slot { flex: 1 1 260px; min-width: 200px; display: flex; }
+.ik-busy-pill {
+  padding: 2px 9px; border-radius: 999px; font-size: 0.75rem; white-space: nowrap;
+  background: #e6f0fb; color: #1d5fa8; border: 1px solid #b9d3f0; cursor: help;
+}
+.ik-filterbar.compact .ik-bar-extra { gap: 4px; }
+
+/* One search for everything. */
+.ik-search { position: relative; flex: 1 1 auto; display: flex; }
+.ik-search input { width: 100%; padding: 5px 28px 5px 10px; border-radius: 999px; font-size: 0.85rem; }
+.ik-search-clear {
+  position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
+  border: none; background: transparent; padding: 2px 6px; font-size: 0.8rem; color: var(--ik-muted);
+}
+.ik-search-menu {
+  position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 30;
+  display: grid; max-height: 60vh; overflow-y: auto; padding: 4px;
+  background: var(--ik-surface); border: 1px solid var(--ik-border); border-radius: 10px;
+  box-shadow: 0 10px 28px rgba(23, 32, 42, 0.18);
+}
+.ik-search-item {
+  display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
+  padding: 5px 8px; border: none; border-radius: 6px; background: transparent; font-size: 0.85rem; color: var(--ik-text);
+}
+.ik-search-item.on { background: var(--ik-surface-2); outline: 1px solid var(--ik-accent); }
+.ik-search-item .ik-search-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.ik-search-item .ik-ring-label { display: none; }
+
+/* KPI tiles, compact. */
+.ik-kpis.compact { margin-bottom: 2px; gap: 6px; }
+.ik-kpis.compact .ik-kpi { min-width: 104px; padding: 4px 9px; }
+.ik-kpi.ik-kpi-more { min-width: 0; justify-content: center; cursor: pointer; }
+.ik-tt-hint { font-size: 0.8rem; }
+
+/* Grower rail: one line per grower with a small ring. */
+.ik-growers-head { font-size: 0.75rem; margin-bottom: 4px; }
+.ik-grower.one-line { grid-template-columns: 30px minmax(0, 1fr) auto; align-items: center; padding: 3px 6px; gap: 0 8px; }
+.ik-grower.one-line .ik-ring-label small { display: none; }
+.ik-tt-page .ik-grower-list { max-height: 62vh; }
+
+/* Grower head: the actions as chips. */
+.ik-tt-actions { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+
+/* The sides: tabs at the top (own / pools / other growers / left out). */
+.ik-side-tabs { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin: 2px 0 6px; }
+.ik-side-tabs .ik-chip small, .ik-pool-chips .ik-chip small { opacity: 0.7; font-weight: 400; margin-left: 2px; }
+.ik-side-tabs .ik-pool-kinds { margin-left: auto; }
+.ik-pool-chips { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-bottom: 6px; }
+.ik-pool-mix { display: inline-flex; gap: 4px; align-items: center; font-size: 0.78rem; margin-bottom: 4px; }
