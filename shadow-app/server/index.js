@@ -9330,7 +9330,10 @@ function findInkoopPiecesCombination(rows, target) {
 // grower's purchase.
 // CEL: a buying route of many growers (CEL / Avc CEL / Transp WEST: Trend-Master's
 // X-Mas Ball, Oriental's Deco Santa ...) -- no partij, its own product name.
-const INKOOP_POOL_CODES = new Set(["F2", "X99", "WEST", "VBA", "FLORA", "CEL"]);
+// WW1 ... WW99: buying routes like CEL (WW1 Avc WW1 / Transp F2, invoiced by
+// Handel among others; WW11 Transp WEST, a clock purchase) -- pool codes too.
+const INKOOP_WW_CODES = Array.from({ length: 99 }, (_, index) => `WW${index + 1}`);
+const INKOOP_POOL_CODES = new Set(["F2", "X99", "WEST", "VBA", "FLORA", "CEL", ...INKOOP_WW_CODES]);
 
 // A lot booked under a pool code: its supplier or the code it resolves to
 // ("X99!," / "X99!@": the X99 AVC with Connect's punctuation).
@@ -11226,10 +11229,11 @@ function inkoopErpRowIsInternalBunches(row, supplierBwMap) {
 // - or it is a CEL lot with an AVC and a Transp: a real clock purchase of
 //   some grower (09-11 Test info: all 11 CEL lots of 05-13 Nov, Avc CEL /
 //   A09, Transp WEST / VBA); CEL's "Mix Outlet" lots (999 x 80 @ 9.99, no
-//   AVC, no Transp) stay out. Only CEL: XPAK1, RETOUR, WW1 ... have an AVC
-//   and a Transp too and must stay out.
+//   AVC, no Transp) stay out. The same for the WW codes (WW1, WW11 ...: user
+//   03-12, "all WW codes must be free like CEL"). Only CEL / WW: XPAK1,
+//   RETOUR ... have an AVC and a Transp too and must stay out.
 // Never a minus lot, so a RETOUR/XPAK copy can't take a line.
-const INKOOP_BW_N_LOTS_WITH_TRANSPORT = new Set(["CEL"]);
+const INKOOP_BW_N_LOTS_WITH_TRANSPORT = new Set(["CEL", ...INKOOP_WW_CODES]);
 
 function inkoopBwNLotsWithInvoicedPav(dropped, kept, invoiceLines, supplierBwMap, excluded = new Set()) {
   if (!dropped.length) return [];
@@ -11296,7 +11300,7 @@ function excludeInkoopInternalBunchRows(erpRows, supplierBwMap, excludedCodes = 
       const byPav = back.filter((row) => row.bw_n_reason === "partij");
       const codes = {};
       for (const row of byAvc) codes[row.booked_under] = (codes[row.booked_under] || 0) + 1;
-      console.log(`Inkoop: BW N lots counted -- ${byAvc.length} by their AVC (${Object.entries(codes).map(([code, count]) => `${code} x${count}`).join(", ") || "-"}), ${byTransport.length} clock purchase(s) of ${[...INKOOP_BW_N_LOTS_WITH_TRANSPORT].join("/")}, ${byPav.length} by a partij on an invoice${byPav.length ? `: ${byPav.slice(0, 20).map((row) => `${row.lot} ${normalizeInkoopKey(row.suppl)} ${row.pav}`).join("; ")}${byPav.length > 20 ? " ..." : ""}` : ""}`);
+      console.log(`Inkoop: BW N lots counted -- ${byAvc.length} by their AVC (${Object.entries(codes).map(([code, count]) => `${code} x${count}`).join(", ") || "-"}), ${byTransport.length} clock purchase(s) of CEL/WW (${[...new Set(byTransport.map((row) => normalizeInkoopKey(row.suppl)))].join(", ") || "-"}),${byPav.length} by a partij on an invoice${byPav.length ? `: ${byPav.slice(0, 20).map((row) => `${row.lot} ${normalizeInkoopKey(row.suppl)} ${row.pav}`).join("; ")}${byPav.length > 20 ? " ..." : ""}` : ""}`);
     }
   }
   return back.length ? [...kept, ...back] : kept;
@@ -13099,7 +13103,7 @@ const INKOOP_EMPTY_DAY_BUCKET = {
 // pieces, price, total, box -- instead of none (Sjaak van Schie 02-11).
 // 2026-12-03a: CEL (BW N) lots with an AVC and a Transp count (a clock
 // purchase of some grower); CEL is a pool code.
-const INKOOP_MATCH_RULES_VERSION = "2026-12-03a";
+const INKOOP_MATCH_RULES_VERSION = "2026-12-03b";
 
 function inkoopStateFingerprint(state) {
   return crypto.createHash("sha1").update(JSON.stringify([
