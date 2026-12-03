@@ -22469,6 +22469,14 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
   const savePoolPick = (list) => { setPoolPick(list); try { if (list === null) window.localStorage.removeItem("ik-tt-pool-growers"); else window.localStorage.setItem("ik-tt-pool-growers", JSON.stringify(list)); } catch { /* per browser only */ } };
   const [otherGrower, setOtherGrower] = useState("");
   const [otherSearch, setOtherSearch] = useState("");
+  // Pools: only flowers / plants / accessories (Connect's T column); none = all.
+  const [poolKinds, setPoolKinds] = useState(() => { try { return String(window.localStorage.getItem("ik-tt-pool-kinds") || "").split("").filter((kind) => "BPA".includes(kind)); } catch { return []; } });
+  const togglePoolKind = (kind) => setPoolKinds((current) => {
+    const next = current.includes(kind) ? current.filter((value) => value !== kind) : [...current, kind];
+    try { window.localStorage.setItem("ik-tt-pool-kinds", next.join("")); } catch { /* per browser only */ }
+    return next;
+  });
+  const poolKindHit = (issue) => !poolKinds.length || poolKinds.includes(String(issue.erp_row?.t || "").trim().toUpperCase());
   const [showOtherLines, setShowOtherLines] = useState(false);
   // Links made but not saved yet (each its own link), and the lines / lots
   // they took: those leave the lists at once, also while the comparison is
@@ -22666,12 +22674,19 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
   // Worked out only while a pool is open (thousands of lots and lines).
   // Its own lots first, then the pool growers' (the most like a ticked line
   // first); at most 150 of the pools.
-  const poolShown = poolLots.filter((issue) => searchHit(issue, searches.right))
+  const poolShown = poolLots.filter((issue) => poolKindHit(issue) && searchHit(issue, searches.right))
     .map((issue) => ({ issue, like: likenessTo(likeLine)(issue) }))
     .sort((left, right) => right.like.score - left.like.score || sorter(sorts.right)(left.issue, right.issue));
   const poolLike = new Map(poolShown.map(({ issue, like }) => [issue, like]));
+  const poolKindFilter = (
+    <span className={`ik-pool-kinds${poolKinds.length ? " some" : ""}`} role="group" aria-label="Only flowers / plants / accessories">
+      {Object.entries(IK_LOT_KIND).map(([kind, [icon, label]]) => (
+        <button key={kind} type="button" className={`ik-chip${poolKinds.includes(kind) ? " on" : ""}`} aria-pressed={poolKinds.includes(kind)} onClick={() => togglePoolKind(kind)} title={`Pools: only ${label.toLowerCase()}${poolKinds.length ? " -- none ticked = all" : ""}`}>{icon}</button>
+      ))}
+    </span>
+  );
   const rightIssues = [...rightOwn.filter((issue) => searchHit(issue, searches.right)).sort(sorter(sorts.right)), ...poolShown.slice(0, 150).map(({ issue }) => issue)];
-  const otherShown = !showOthers ? [] : otherLots.filter((issue) => (!otherGrower || (issue.grower || "-") === otherGrower) && searchHit(issue, otherSearch))
+  const otherShown = !showOthers ? [] : otherLots.filter((issue) => (!otherGrower || (issue.grower || "-") === otherGrower) && poolKindHit(issue) && searchHit(issue, otherSearch))
     .map((issue) => ({ issue, like: likenessTo(likeLine)(issue) }))
     .sort((left, right) => right.like.score - left.like.score || sorter(sorts.right)(left.issue, right.issue));
   // The growers opened in the pools (picked in the list, or what the search
@@ -23303,6 +23318,7 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
                     <input type="checkbox" checked={poolOn} onChange={(event) => savePoolOn(event.target.checked)} /> + pool growers{poolOn ? ` (${poolLots.length} lots)` : ""}
                   </label>
                   <button type="button" className="ik-chip" onClick={() => setPoolChooser((value) => !value)} aria-expanded={poolChooser} title="Which growers are the pool growers">⚙ {poolNames.size} grower(s)</button>
+                  {poolKindFilter}
                 </div>
                 {poolChooser && (
                   <div className="ik-pool-chooser">
@@ -23335,6 +23351,7 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
                     <>
                       <div className="muted">A lot filed under a FloraHolland code or another grower: tick it with this grower's invoice line and Link.{likeLine ? " The ones most like the ticked line come first." : " Tick an invoice line first to see the most alike first."}</div>
                       <div className="ik-side-head">
+                        {poolKindFilter}
                         <select value={otherGrower} onChange={(event) => setOtherGrower(event.target.value)} title="Grower / pool">
                           <option value="">All other growers ({otherLots.length})</option>
                           {otherGrowers.map(([name, count]) => <option key={name} value={name}>{name} ({count})</option>)}
