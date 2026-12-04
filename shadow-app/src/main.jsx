@@ -18755,7 +18755,20 @@ function IkProcessingCard({ from, to, onlyNames = null, reloadKey = "", fits = n
               <span title={`Dispatched to ${item.dispatch_codes.join(", ") || "-"}, at our purchase value`}>↗ sent {pcs(item.sent.pieces)} · {formatInkoopEuro(item.sent.value)}</span>
               <span title="The processor's invoice lines linked by hand to the lots back">+ work {formatInkoopEuro(item.fee.value)}</span>
               <span title={`Lots under ${item.return_codes.join(", ")}`}>↙ back {pcs(item.back.pieces)} · {formatInkoopEuro(item.back.value)}</span>
-              <span className={ok ? "money-ok" : "money-loss"} title="Sent + work − back: 0 when everything came back at our flowers' value plus the work">= {formatInkoopEuro(item.difference)}{Math.abs(item.pieces_not_back) >= 1 ? ` · ${pcs(item.pieces_not_back)} ${item.pieces_not_back > 0 ? "not back" : "more back"}` : ""}</span>
+              {(() => {
+                // Connect (back) against the real cost (our flowers + the
+                // work): + = Connect booked higher than the cost.
+                const overCost = Math.round(-item.difference * 100) / 100;
+                const notLinked = item.back.lots.filter((lot) => !lot.linked);
+                return (
+                  <span className={ok ? "money-ok" : "money-loss"}
+                    title={`Real cost: sent ${formatInkoopEuro(item.sent.value)} + work ${formatInkoopEuro(item.fee.value)} = ${formatInkoopEuro(item.sent.value + item.fee.value)}\nBooked in Connect (back): ${formatInkoopEuro(item.back.value)}\n${overCost >= 0 ? "Connect higher" : "Connect lower"} than the cost: ${formatInkoopEuro(Math.abs(overCost))}${notLinked.length ? `\n\nNot final: ${notLinked.length} lot(s) back (${formatInkoopEuro(notLinked.reduce((sum, lot) => sum + lot.value, 0))}) have no work linked yet -- their invoice still to come or to link.` : ""}`}>
+                    = cost {formatInkoopEuro(item.sent.value + item.fee.value)} · Connect {overCost >= 0 ? "+" : "−"}{formatInkoopEuro(Math.abs(overCost))} {overCost >= 0 ? "higher" : "lower"}
+                    {Math.abs(item.pieces_not_back) >= 1 ? ` · ${pcs(Math.abs(item.pieces_not_back))} ${item.pieces_not_back > 0 ? "not back" : "more back"}` : ""}
+                    {notLinked.length ? <span className="muted"> · not final: {notLinked.length} lot(s) back without work linked</span> : null}
+                  </span>
+                );
+              })()}
               {item.open_fee.lines.length ? <span className="money-loss" title="Its invoice lines still open in the comparison (no lot at all) -- the ones matched already (full-price flowers) are not counted">✗ open lines {formatInkoopEuro(item.open_fee.value)} ({item.open_fee.lines.length})</span> : null}
             </button>
             {isOpen && (
