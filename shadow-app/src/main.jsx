@@ -22116,7 +22116,12 @@ function InkoopTraceWorkspace({ bar, setBar, overview, company, onOpenTrackTrace
           <IkMiniCalendar rows={calendarRows} from={bar.from} to={bar.to} day={bar.day} onDay={(day) => setBar((current) => ({ ...current, day }))} onShift={(step) => setBar((current) => ({ ...current, ...inkoopShiftPeriodByMonths(current.from, current.to, step), day: null }))} />
         </div>
       </div>
-      <IkProcessingCard from={from} to={to} />
+      {/* Only with a processor's grower open (Koning): its balance. */}
+      {bar.grower && (
+        <IkProcessingCard from={from} to={to} fits={(item) => rows.some((row) => [row.grower, ...(row.aka || [])].some((name) => item.return_codes.includes(String(name || "").trim().toUpperCase())))
+          || [...item.fee.lines, ...item.open_fee.lines].some((line) => inkoopSameGrower(line.supplier_name, bar.grower))
+          || item.back.lots.length > 0 && inkoopSameGrower(item.name, bar.grower)} />
+      )}
       <IkTraceTable rows={rows} from={from} to={to} company={company} bar={bar} setBar={setBar} onOpenTrackTrace={onOpenTrackTrace} onResolved={() => overview.reload?.()} />
       <IkExtraCostsByGrower rows={rows} limit={25} />
     </>
