@@ -5841,3 +5841,5 @@ table.data-table.balance-table.ik-table.ik-inv-invoices td:nth-child(n+7), table
 .ik-processing-detail h4 { margin: 0 0 4px; font-size: 0.85rem; }
 .ik-processing-note { color: hsl(262 60% 45%); }
 .money-ok { color: var(--ik-good); }
+.ik-processing-batches { grid-column: 1 / -1; }
+.ik-processing-batches table { width: auto; font-size: 0.8rem; }

@@ -30829,6 +30829,58 @@ async function handleApi(req, res, url) {
         const sentValue = sum(sent, "value");
         const backValue = sum(back, "value");
         const feeValue = sum(feeLines, "total");
+        // Per invoice (a batch): our flowers matched to the lots back in date
+        // order -- first sent, first back -- so each Koning invoice gets its
+        // own flowers, work and Connect value. Result = Connect - (flowers +
+        // work): what we book above (+) or below (-) what it cost us.
+        const queue = [...sent].sort((left, right) => left.date.localeCompare(right.date) || left.lot.localeCompare(right.lot))
+          .map((lot) => ({ ...lot, left: lot.pieces, per_piece: lot.pieces ? lot.value / lot.pieces : 0 }));
+        const flowersOf = new Map();
+        for (const lot of [...back].sort((left, right) => left.date.localeCompare(right.date) || left.lot.localeCompare(right.lot))) {
+          let need = lot.pieces;
+          let cost = 0;
+          const sources = [];
+          while (need > 0.001 && queue.length) {
+            const head = queue[0];
+            const take = Math.min(need, head.left);
+            cost += take * head.per_piece;
+            sources.push({ lot: head.lot, pieces: take, per_piece: Math.round(head.per_piece * 10000) / 10000 });
+            head.left -= take;
+            need -= take;
+            if (head.left <= 0.001) queue.shift();
+          }
+          flowersOf.set(lot.lot, { cost, missing: need > 0.001 ? need : 0, from: sources });
+        }
+        const lineById = new Map(feeLines.map((line) => [String(line.id), line]));
+        const batches = new Map();
+        for (const lot of back) {
+          const pair = linkedPairs.find((entry) => (entry.lots || []).some((value) => String(value).trim() === lot.lot));
+          const lines = pair ? (pair.invoice_line_ids || []).map((id) => lineById.get(String(id))).filter(Boolean) : [];
+          const invoices = [...new Set(lines.map((line) => line.invoice_number))].sort();
+          const key = invoices.length ? invoices.join(" + ") : "";
+          const batch = batches.get(key) || { invoice: key, invoice_date: lines.map((line) => line.invoice_date).sort()[0] || "", lots: [], line_ids: new Set(), pieces: 0, connect: 0, flowers: 0, flowers_missing: 0, work: 0 };
+          const flowers = flowersOf.get(lot.lot) || { cost: 0, missing: lot.pieces, from: [] };
+          batch.lots.push({ lot: lot.lot, date: lot.date, description: lot.description, pieces: lot.pieces, value: lot.value, flowers: round(flowers.cost), from: flowers.from });
+          batch.pieces += lot.pieces;
+          batch.connect += lot.value;
+          batch.flowers += flowers.cost;
+          batch.flowers_missing += flowers.missing;
+          for (const line of lines) batch.line_ids.add(String(line.id));
+          batches.set(key, batch);
+        }
+        const batchList = [...batches.values()].map((batch) => {
+          const work = round([...batch.line_ids].reduce((total, id) => total + (Number(lineById.get(id)?.total) || 0), 0));
+          const cost = round(batch.flowers + work);
+          return {
+            invoice: batch.invoice, invoice_date: batch.invoice_date, lots: batch.lots, pieces: round(batch.pieces),
+            connect: round(batch.connect), flowers: round(batch.flowers), work, cost,
+            result: round(batch.connect - cost),
+            // No work linked (its invoice still to come), or not all its
+            // flowers found among the lots sent: the result is not final.
+            final: Boolean(batch.invoice) && batch.flowers_missing < 0.001,
+            flowers_missing: round(batch.flowers_missing),
+          };
+        }).sort((left, right) => (left.invoice ? 0 : 1) - (right.invoice ? 0 : 1) || String(left.invoice_date).localeCompare(String(right.invoice_date)));
         result.push({
           name: processor.name, return_codes: processor.return_codes, dispatch_codes: processor.dispatch_codes,
           sent: { pieces: sum(sent, "pieces"), value: sentValue, lots: sent },
@@ -30839,6 +30891,10 @@ async function handleApi(req, res, url) {
           // our flowers plus the work.
           difference: round(sentValue + feeValue - backValue),
           pieces_not_back: round(sum(sent, "pieces") - sum(back, "pieces")),
+          batches: batchList,
+          // The invoices whose result is final: what we really book above /
+          // below the cost so far.
+          final_result: round(batchList.filter((batch) => batch.final).reduce((total, batch) => total + batch.result, 0)),
         });
       }
       sendJson(res, 200, { from, to, back_to: backTo, processors: result });

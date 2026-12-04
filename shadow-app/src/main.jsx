@@ -18756,16 +18756,21 @@ function IkProcessingCard({ from, to, onlyNames = null, reloadKey = "", fits = n
               <span title="The processor's invoice lines linked by hand to the lots back">+ work {formatInkoopEuro(item.fee.value)}</span>
               <span title={`Lots under ${item.return_codes.join(", ")}`}>↙ back {pcs(item.back.pieces)} · {formatInkoopEuro(item.back.value)}</span>
               {(() => {
-                // Connect (back) against the real cost (our flowers + the
-                // work): + = Connect booked higher than the cost.
-                const overCost = Math.round(-item.difference * 100) / 100;
-                const notLinked = item.back.lots.filter((lot) => !lot.linked);
+                // Per invoice: Connect - (our flowers + the work). + = booked
+                // above what it cost us (good), - = below (we lose).
+                const finals = (item.batches || []).filter((batch) => batch.final);
+                const pending = (item.batches || []).filter((batch) => !batch.final);
+                const result = item.final_result || 0;
                 return (
-                  <span className={ok ? "money-ok" : "money-loss"}
-                    title={`Real cost: sent ${formatInkoopEuro(item.sent.value)} + work ${formatInkoopEuro(item.fee.value)} = ${formatInkoopEuro(item.sent.value + item.fee.value)}\nBooked in Connect (back): ${formatInkoopEuro(item.back.value)}\n${overCost >= 0 ? "Connect higher" : "Connect lower"} than the cost: ${formatInkoopEuro(Math.abs(overCost))}${notLinked.length ? `\n\nNot final: ${notLinked.length} lot(s) back (${formatInkoopEuro(notLinked.reduce((sum, lot) => sum + lot.value, 0))}) have no work linked yet -- their invoice still to come or to link.` : ""}`}>
-                    = cost {formatInkoopEuro(item.sent.value + item.fee.value)} · Connect {overCost >= 0 ? "+" : "−"}{formatInkoopEuro(Math.abs(overCost))} {overCost >= 0 ? "higher" : "lower"}
-                    {Math.abs(item.pieces_not_back) >= 1 ? ` · ${pcs(Math.abs(item.pieces_not_back))} ${item.pieces_not_back > 0 ? "not back" : "more back"}` : ""}
-                    {notLinked.length ? <span className="muted"> · not final: {notLinked.length} lot(s) back without work linked</span> : null}
+                  <span className={result >= 0 ? "money-ok" : "money-loss"}
+                    title={`Per Koning invoice: Connect (the lots back) − (our flowers + the work)
++ = booked above what it cost us, − = below (we lose)
+
+${finals.map((batch) => `${fustOverviewDate(batch.invoice_date)} ${batch.invoice}: ${formatInkoopEuro(batch.connect)} − (${formatInkoopEuro(batch.flowers)} + ${formatInkoopEuro(batch.work)}) = ${batch.result >= 0 ? "+" : "−"}${formatInkoopEuro(Math.abs(batch.result))}`).join("\n")}${pending.length ? `
+
+Not counted yet: ${pending.length} batch(es) without the work linked (or flowers not found)` : ""}`}>
+                    = {finals.length} invoice(s): {result >= 0 ? "+" : "−"}{formatInkoopEuro(Math.abs(result))} {result >= 0 ? "above cost" : "below cost (loss)"}
+                    {pending.length ? <span className="muted"> · not counted yet: {pending.reduce((sum, batch) => sum + batch.lots.length, 0)} lot(s) without work linked</span> : null}
                   </span>
                 );
               })()}
@@ -18773,6 +18778,28 @@ function IkProcessingCard({ from, to, onlyNames = null, reloadKey = "", fits = n
             </button>
             {isOpen && (
               <div className="ik-processing-detail">
+                {!!(item.batches || []).length && (
+                  <div className="ik-processing-batches">
+                    <h4 title="Our flowers matched to the lots back in date order (first sent, first back)">Per invoice</h4>
+                    <table className="data-table ik-table">
+                      <thead><tr><th>Invoice</th><th>Lots back</th><th>Pieces</th><th>Flowers</th><th>Work</th><th>Cost</th><th>Connect</th><th>Result</th></tr></thead>
+                      <tbody>
+                        {item.batches.map((batch) => (
+                          <tr key={batch.invoice || "none"} title={batch.lots.map((lot) => `${fustOverviewDate(lot.date)} Lot ${lot.lot} ${lot.description}: ${lot.pieces} pcs, Connect ${formatInkoopEuro(lot.value)}, flowers ${formatInkoopEuro(lot.flowers)}${lot.from.length ? ` (from ${lot.from.map((part) => `${part.lot} ${part.pieces} @ ${part.per_piece}`).join(", ")})` : ""}`).join("\n")}>
+                            <td>{batch.invoice ? <>{fustOverviewDate(batch.invoice_date)} · {batch.invoice}</> : <span className="muted">no work linked yet</span>}</td>
+                            <td>{batch.lots.length} ({[...new Set(batch.lots.map((lot) => fustOverviewDate(lot.date)))].join(", ")})</td>
+                            <td>{pcs(batch.pieces)}</td>
+                            <td>{formatInkoopEuro(batch.flowers)}{batch.flowers_missing ? <span className="money-loss" title="Not all its flowers found among the lots sent in the period"> ?</span> : null}</td>
+                            <td>{batch.invoice ? formatInkoopEuro(batch.work) : "?"}</td>
+                            <td>{formatInkoopEuro(batch.cost)}</td>
+                            <td>{formatInkoopEuro(batch.connect)}</td>
+                            <td className={!batch.final ? "muted" : batch.result >= 0 ? "money-ok" : "money-loss"}>{batch.final ? `${batch.result >= 0 ? "+" : "−"}${formatInkoopEuro(Math.abs(batch.result))}` : "not final"}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
                 <div>
                   <h4>↗ Sent ({item.sent.lots.length})</h4>
                   {item.sent.lots.slice(0, showAll[`s${item.name}`] ? undefined : 12).map((lot) => <div key={`s${lot.lot}`} className="muted">{fustOverviewDate(lot.date)} · Lot {lot.lot} · <strong>{lot.description}</strong> · {pcs(lot.pieces)} · {formatInkoopEuro(lot.value)} · {lot.suppl}</div>)}
