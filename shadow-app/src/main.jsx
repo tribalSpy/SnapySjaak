@@ -18715,6 +18715,74 @@ function IkMatchStack({ match, width = 120 }) {
   );
 }
 
+// Processors (Koning paints our flowers): per processor, the period's
+// balance -- flowers sent (dispatch, our purchase value) + the work invoiced
+// (its lines linked by hand to the lots back) against the lots back.
+function IkProcessingCard({ from, to, onlyNames = null, reloadKey = "", fits = null }) {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState("");
+  const [open, setOpen] = useState("");
+  useEffect(() => {
+    if (!from || !to) return undefined;
+    let cancelled = false;
+    setError("");
+    apiJson(`/api/inkoop/processing?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`)
+      .then((payload) => { if (!cancelled) setData(payload); })
+      .catch((loadError) => { if (!cancelled) setError(loadError.message); });
+    return () => { cancelled = true; };
+  }, [from, to, reloadKey]);
+  if (error) return <div className="notice danger">🎨 Processing: {error}</div>;
+  if (!data) return null;
+  const list = (data.processors || []).filter((item) => (!onlyNames || onlyNames.includes(item.name)) && (!fits || fits(item)))
+    .filter((item) => item.sent.lots.length || item.back.lots.length || item.fee.lines.length || item.open_fee.lines.length);
+  if (!list.length) return null;
+  const pcs = (value) => `${Math.round(value).toLocaleString("nl-NL")} pcs`;
+  return (
+    <div className="data-table-card ik-card ik-processing">
+      <div className="ik-side-head">
+        <strong title="Our flowers sent to a processor (dispatch) + the work it invoices = the lots it sends back. The invoice stays the master: this is a check, it adds nothing to the invoice money.">🎨 Processing</strong>
+        <span className="muted">{fustOverviewDate(data.from)} – {fustOverviewDate(data.to)} · lots back up to {fustOverviewDate(data.back_to)}</span>
+      </div>
+      {list.map((item) => {
+        const isOpen = open === item.name;
+        const ok = Math.abs(item.difference) < 1 && Math.abs(item.pieces_not_back) < 1;
+        return (
+          <div key={item.name} className="ik-processing-row">
+            <button type="button" className="ik-processing-sum" onClick={() => setOpen(isOpen ? "" : item.name)} aria-expanded={isOpen}>
+              <strong>{isOpen ? "▾" : "▸"} {item.name}</strong>
+              <span title={`Dispatched to ${item.dispatch_codes.join(", ") || "-"}, at our purchase value`}>↗ sent {pcs(item.sent.pieces)} · {formatInkoopEuro(item.sent.value)}</span>
+              <span title="The processor's invoice lines linked by hand to the lots back">+ work {formatInkoopEuro(item.fee.value)}</span>
+              <span title={`Lots under ${item.return_codes.join(", ")}`}>↙ back {pcs(item.back.pieces)} · {formatInkoopEuro(item.back.value)}</span>
+              <span className={ok ? "money-ok" : "money-loss"} title="Sent + work − back: 0 when everything came back at our flowers' value plus the work">= {formatInkoopEuro(item.difference)}{Math.abs(item.pieces_not_back) >= 1 ? ` · ${pcs(item.pieces_not_back)} ${item.pieces_not_back > 0 ? "not back" : "more back"}` : ""}</span>
+              {item.open_fee.lines.length ? <span className="money-loss" title="Its invoice lines not linked to lots yet">✗ work to link {formatInkoopEuro(item.open_fee.value)} ({item.open_fee.lines.length})</span> : null}
+            </button>
+            {isOpen && (
+              <div className="ik-processing-detail">
+                <div>
+                  <h4>↗ Sent ({item.sent.lots.length})</h4>
+                  {item.sent.lots.map((lot) => <div key={`s${lot.lot}`} className="muted">{fustOverviewDate(lot.date)} · Lot {lot.lot} · <strong>{lot.description}</strong> · {pcs(lot.pieces)} · {formatInkoopEuro(lot.value)} · {lot.suppl}</div>)}
+                  {!item.sent.lots.length && <div className="muted">No flowers dispatched to {item.dispatch_codes.join(", ") || "-"} in this period.</div>}
+                </div>
+                <div>
+                  <h4>↙ Back ({item.back.lots.length})</h4>
+                  {item.back.lots.map((lot) => <div key={`b${lot.lot}`} className="muted">{lot.linked ? "🔗 " : "✗ "}{fustOverviewDate(lot.date)} · Lot {lot.lot} <IkLotKind t={lot.t} /> <strong>{lot.description}</strong> · {pcs(lot.pieces)} @ {formatInkoopEuro(lot.price)} = {formatInkoopEuro(lot.value)}</div>)}
+                  {!item.back.lots.length && <div className="muted">No lots back under {item.return_codes.join(", ")}.</div>}
+                </div>
+                <div>
+                  <h4>+ Work invoiced ({item.fee.lines.length}){item.open_fee.lines.length ? ` · to link (${item.open_fee.lines.length})` : ""}</h4>
+                  {item.fee.lines.map((line) => <div key={`f${line.id}`} className="muted">🔗 {fustOverviewDate(line.invoice_date)} · {line.invoice_number} · <strong>{line.description}</strong> · {pcs(line.quantity)} @ {formatInkoopEuro(line.unit_price)} = {formatInkoopEuro(line.total)}</div>)}
+                  {item.open_fee.lines.map((line) => <div key={`o${line.id}`} className="money-loss">✗ {fustOverviewDate(line.invoice_date)} · {line.invoice_number} · <strong>{line.description}</strong> · {pcs(line.quantity)} @ {formatInkoopEuro(line.unit_price)} = {formatInkoopEuro(line.total)}</div>)}
+                  {!item.fee.lines.length && !item.open_fee.lines.length && <div className="muted">No invoice lines linked to its lots yet -- link them in Track &amp; Trace.</div>}
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 // The Financial overview's "Matched / open": one row per kind, stacked like
 // the flows -- a bar to scale and its invoice money. Resolved (Geverifieerd)
 // is not a row (only in the tooltip): the overview checks the invoices.
@@ -21601,6 +21669,7 @@ function IkPairLines({ from, to, company, grower, bar, flow = "", date = "", sta
                 <td className="muted">
                   {justUnlinked ? <div>🔗 unlinked -- being compared again</div>
                     : line.hand_pair && <div title={line.hand_pair.note || ""}>✋ linked by hand{line.hand_pair.by ? ` (${line.hand_pair.by})` : ""}</div>}
+                  {line.processing && <div className="ik-processing-note" title="A processor's link: the lot holds our own flowers (paid on their purchase invoice) plus the work on this invoice">🎨 processing: own flowers {formatInkoopEuro(line.processing.input_value)}</div>}
                   {line.note}
                   {line.dispatch && <IkDispatchNote dispatch={line.dispatch} invoicePieces={line.invoice_quantity} connectPieces={line.erp_quantity} />}
                 </td>
@@ -22036,6 +22105,7 @@ function InkoopTraceWorkspace({ bar, setBar, overview, company, onOpenTrackTrace
           <IkMiniCalendar rows={calendarRows} from={bar.from} to={bar.to} day={bar.day} onDay={(day) => setBar((current) => ({ ...current, day }))} onShift={(step) => setBar((current) => ({ ...current, ...inkoopShiftPeriodByMonths(current.from, current.to, step), day: null }))} />
         </div>
       </div>
+      <IkProcessingCard from={from} to={to} />
       <IkTraceTable rows={rows} from={from} to={to} company={company} bar={bar} setBar={setBar} onOpenTrackTrace={onOpenTrackTrace} onResolved={() => overview.reload?.()} />
       <IkExtraCostsByGrower rows={rows} limit={25} />
     </>
@@ -23576,6 +23646,13 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
                 </span>
               </div>
             </div>
+            {/* A processor's grower (Koning): its balance -- sent, work, back. */}
+            <IkProcessingCard from={from} to={to} reloadKey={`${pairsKey}.${matchRound}`} fits={(item) => {
+              const lots = new Set(growerIssues.map((issue) => String(issue.erp_row?.lot || "")).filter(Boolean));
+              const lineIds = new Set(growerIssues.map((issue) => String(issue.detail?.id || "")).filter(Boolean));
+              return item.back.lots.some((lot) => lots.has(String(lot.lot)))
+                || [...item.fee.lines, ...item.open_fee.lines].some((line) => lineIds.has(String(line.id)) || inkoopGrowerKey(line.supplier_name) === inkoopGrowerKey(chosen));
+            }} />
             {/* The days the lists show (± 4 days when that is on): a pair of
                 lines and lots only in those extra days is suggested too.
                 Kept mounted while folded: accepted pairs aren't lost. */}
@@ -29445,6 +29522,14 @@ function InkoopLinkGrowersTab() {
   const [pendingCosts, setPendingCosts] = useState(null);
   const [costDraft, setCostDraft] = useState({ code: "", pct: "" });
   const transactionCosts = pendingCosts || data?.transaction_costs || {};
+  // Processors (Koning paints our flowers): return codes + dispatch codes. null = unchanged.
+  const [pendingProcessors, setPendingProcessors] = useState(null);
+  const [processorDraft, setProcessorDraft] = useState({ name: "", return_codes: "", dispatch_codes: "" });
+  const processors = pendingProcessors || data?.processors || [];
+  function setProcessors(next, note) {
+    setPendingProcessors(next);
+    setMessage(`${note} Not saved yet -- press Save when done.`);
+  }
   function setCost(code, pct) {
     const value = String(code || "").trim().toUpperCase();
     if (!value) return;
@@ -29454,7 +29539,7 @@ function InkoopLinkGrowersTab() {
     setPendingCosts(next);
     setMessage(`${value}: ${Number(pct) > 0 ? `transaction cost +${Number(pct)}% on the invoice price` : "no transaction cost"}. Not saved yet -- press Save when done.`);
   }
-  const pendingCount = Object.keys(pendingLinks).length + Object.keys(pendingGroups).length + (pendingExcluded ? 1 : 0) + (pendingCosts ? 1 : 0);
+  const pendingCount = Object.keys(pendingLinks).length + Object.keys(pendingGroups).length + (pendingExcluded ? 1 : 0) + (pendingCosts ? 1 : 0) + (pendingProcessors ? 1 : 0);
   function setExcluded(code, on) {
     const value = String(code || "").trim().toUpperCase();
     if (!value) return;
@@ -29502,12 +29587,13 @@ function InkoopLinkGrowersTab() {
     try {
       const payload = await apiJson("/api/inkoop/growers/links-batch", {
         method: "POST",
-        body: JSON.stringify({ links: Object.values(pendingLinks), groups: Object.values(pendingGroups), ...(pendingExcluded ? { excluded_codes: pendingExcluded } : {}), ...(pendingCosts ? { transaction_costs: pendingCosts } : {}) }),
+        body: JSON.stringify({ links: Object.values(pendingLinks), groups: Object.values(pendingGroups), ...(pendingExcluded ? { excluded_codes: pendingExcluded } : {}), ...(pendingCosts ? { transaction_costs: pendingCosts } : {}), ...(pendingProcessors ? { processors: pendingProcessors } : {}) }),
       });
       setPendingLinks({});
       setPendingGroups({});
       setPendingExcluded(null);
       setPendingCosts(null);
+      setPendingProcessors(null);
       setMessage(`Saved: ${payload.links} grower link(s)${payload.groups ? `, ${payload.groups} group(s)` : ""}. The days of these growers (and codes) are compared again in the background -- the other days keep their result.`);
       await load();
     } catch (saveError) {
@@ -29522,6 +29608,8 @@ function InkoopLinkGrowersTab() {
     setPendingLinks({});
     setPendingGroups({});
     setPendingExcluded(null);
+    setPendingCosts(null);
+    setPendingProcessors(null);
     setMessage("");
   }
 
@@ -29716,6 +29804,32 @@ function InkoopLinkGrowersTab() {
                 <input size={8} value={costDraft.code} onChange={(event) => setCostDraft((current) => ({ ...current, code: event.target.value }))} placeholder="e.g. VDEIJK" />
                 <input size={5} type="number" step="0.01" min="0" value={costDraft.pct} onChange={(event) => setCostDraft((current) => ({ ...current, pct: event.target.value }))} placeholder="%" />
                 <button type="button" onClick={() => { setCost(costDraft.code, costDraft.pct); setCostDraft({ code: "", pct: "" }); }} disabled={!costDraft.code.trim() || !(Number(costDraft.pct) > 0)}>Set</button>
+              </div>
+            </div>
+            <div className="notice" style={{ marginTop: 8 }}>
+              <strong>🎨 Processors (bewerkers)</strong> -- they work on our flowers (Koning paints them): our flowers go out under a dispatch code (XKOPAK)
+              and come back as new lots under a return code (KONPAK), priced our flowers + the work; their invoice is only the work.
+              Link their invoice line(s) by hand with those lots in Track &amp; Trace: with the same pieces it counts as matched ("processing"),
+              the € apart being our own flowers. Tip: link the processor's invoice grower to its return code above, so both show as one grower.
+              <div style={{ display: "grid", gap: 4, marginTop: 6 }}>
+                {processors.map((item, index) => (
+                  <span key={`${item.name}-${index}`} className="ukdocs-status-badge muted" style={{ justifySelf: "start" }}>
+                    {item.name}: back {item.return_codes.join(", ")}{item.dispatch_codes.length ? ` · out ${item.dispatch_codes.join(", ")}` : ""}
+                    {" "}<button type="button" className="link-button" onClick={() => setProcessors(processors.filter((_, other) => other !== index), `${item.name} is no processor any more.`)} title="Not a processor">x</button>
+                  </span>
+                ))}
+                {!processors.length && <span className="muted">none</span>}
+              </div>
+              <div className="row-actions" style={{ marginTop: 6 }}>
+                <input size={12} value={processorDraft.name} onChange={(event) => setProcessorDraft((current) => ({ ...current, name: event.target.value }))} placeholder="Name (Koning)" />
+                <input size={10} value={processorDraft.return_codes} onChange={(event) => setProcessorDraft((current) => ({ ...current, return_codes: event.target.value }))} placeholder="Back: KONPAK" title="The Connect code(s) the worked flowers come back under (comma between)" />
+                <input size={10} value={processorDraft.dispatch_codes} onChange={(event) => setProcessorDraft((current) => ({ ...current, dispatch_codes: event.target.value }))} placeholder="Out: XKOPAK" title="The dispatch customer code(s) our flowers go out with (comma between)" />
+                <button type="button" disabled={!processorDraft.name.trim() || !processorDraft.return_codes.trim()} onClick={() => {
+                  const codes = (text) => [...new Set(String(text || "").split(/[\s,;]+/).map((code) => code.trim().toUpperCase()).filter(Boolean))];
+                  const entry = { name: processorDraft.name.trim(), return_codes: codes(processorDraft.return_codes), dispatch_codes: codes(processorDraft.dispatch_codes) };
+                  setProcessors([...processors.filter((item) => item.name.toLowerCase() !== entry.name.toLowerCase()), entry], `${entry.name}: back ${entry.return_codes.join(", ")}${entry.dispatch_codes.length ? `, out ${entry.dispatch_codes.join(", ")}` : ""}.`);
+                  setProcessorDraft({ name: "", return_codes: "", dispatch_codes: "" });
+                }}>Set</button>
               </div>
             </div>
             <label className="checkbox-label">

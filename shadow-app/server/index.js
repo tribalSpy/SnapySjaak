@@ -137,6 +137,9 @@ import {
   updateKingExportBatchStatus,
   getInkoopDispatchLots,
   getInkoopDispatchLotsByLots,
+  getInkoopErpLotsBySuppliers,
+  getInkoopInvoiceLinesDetailByIds,
+  getInkoopInvoiceLinesBySupplierNames,
   getInkoopErpLines,
   getInkoopInvoiceLines,
   getInkoopIssueStatuses,
@@ -9395,7 +9398,7 @@ function inkoopPriceWithTransactionCost(connectPrice, pct) {
   return Math.round(price * (1 + pct / 100) * 100) / 100;
 }
 
-function matchInkoopVeilingLines(erpRows, invoices, supplierMap = {}, supplierNameMap = {}, manualLinks = [], supplierFhMap = {}, transactionCosts = {}, afgemeldMessages = [], manualPairs = []) {
+function matchInkoopVeilingLines(erpRows, invoices, supplierMap = {}, supplierNameMap = {}, manualLinks = [], supplierFhMap = {}, transactionCosts = {}, afgemeldMessages = [], manualPairs = [], processors = []) {
   // Every code the uploaded master data actually knows about, regardless of
   // which lookup (GLN/name/FH) it happened to be reachable through --
   // needed here since an ERP row's Suppl./Avc./Transp. value has to be
@@ -9835,6 +9838,13 @@ function matchInkoopVeilingLines(erpRows, invoices, supplierMap = {}, supplierNa
       const linePieces = lines.reduce((sum, item) => sum + (Number(item.line.quantity) || 0), 0);
       const lineValue = lines.reduce((sum, item) => sum + (Number(item.line.total) || 0), 0);
       const byPieces = Math.abs(lotPieces - linePieces) < 0.01 || !(lineValue > 0);
+      // A processor's work (Koning paints our flowers: its KONPAK lots carry
+      // our flowers + the work, its invoice only the work): every lot of the
+      // link a processor's return code, the same pieces and the lots dearer
+      // than the invoice -- matched, the € apart being our own flowers (paid
+      // on their purchase invoice), not a difference to follow up.
+      const processor = (Array.isArray(processors) ? processors : []).find((item) => lots.every((row) => (item.return_codes || []).includes(normalizeInkoopKey(row?.suppl))));
+      const processing = Boolean(processor) && Math.abs(lotPieces - linePieces) < 0.01 && lotValue >= round2(lineValue) - 0.01;
       let leftValue = lotValue;
       let leftPieces = lotPieces;
       const single = lines.length === 1 && lots.length === 1;
@@ -9849,9 +9859,10 @@ function matchInkoopVeilingLines(erpRows, invoices, supplierMap = {}, supplierNa
         const matched = {
           invoice_number: invoice?.invoice_number || "", invoice_type: invoice?.type || "", ...line,
           supplier_code: line.supplier_code || resolveErpRowSupplierCode(lots[0], validSupplierCodes),
-          supplier_match_type: `linked by hand${pair.by ? ` (${pair.by})` : ""}${pair.note ? `: ${pair.note}` : ""}`,
+          supplier_match_type: `linked by hand${processing ? ` (processing: ${processor.name})` : ""}${pair.by ? ` (${pair.by})` : ""}${pair.note ? `: ${pair.note}` : ""}`,
           erp_row: erpRow,
           manual_pair_id: pair.id,
+          ...(processing ? { processing: { processor: processor.name, input_value: round2(share - (Number(line.total) || 0)) } } : {}),
           ...(single ? {} : { matched_as_group: true, split_lots: lots.map((row) => row.lot) }),
         };
         const diffs = [];
@@ -9860,7 +9871,7 @@ function matchInkoopVeilingLines(erpRows, invoices, supplierMap = {}, supplierNa
           diffs.push({ field: "unit_price", erp: parseFloat(erpRow.price), invoice: line.unit_price });
           diffs.push({ field: "total", erp: share, invoice: line.total });
         }
-        if (diffs.length) matchedMismatch.push({ ...matched, diffs });
+        if (diffs.length && !(processing && !diffs.some((diff) => diff.field === "quantity"))) matchedMismatch.push({ ...matched, diffs });
         else matchedOk.push(matched);
       });
     }
@@ -11022,7 +11033,7 @@ function matchInkoopVeilingLines(erpRows, invoices, supplierMap = {}, supplierNa
   };
 }
 
-const defaultInkoopState = { imports: [], supplier_map: {}, supplier_name_map: {}, supplier_fh_map: {}, supplier_bw_map: {}, customer_map: {}, manual_supplier_links: [], facturation_groups: [], king_ledger_map: null, king_settings: {}, mail_import: {}, followup: {}, grower_skip_codes: [], excluded_erp_codes: [], supplier_bedrijf_map: {}, transaction_costs: null, manual_bw_map: {}, manual_line_pairs: [], correction_lot_links: {} };
+const defaultInkoopState = { imports: [], supplier_map: {}, supplier_name_map: {}, supplier_fh_map: {}, supplier_bw_map: {}, customer_map: {}, manual_supplier_links: [], facturation_groups: [], king_ledger_map: null, king_settings: {}, mail_import: {}, followup: {}, grower_skip_codes: [], excluded_erp_codes: [], supplier_bedrijf_map: {}, transaction_costs: null, manual_bw_map: {}, manual_line_pairs: [], correction_lot_links: {}, processors: undefined };
 
 // Connect codes whose invoices carry a % transaction cost on the price.
 const INKOOP_DEFAULT_TRANSACTION_COSTS = { VDEIJK: 1 };
@@ -11270,6 +11281,15 @@ let inkoopBwNLotsLoggedKey = "";
 
 // The lots linked by hand: they always reach the comparison -- also under
 // a "no purchase" / BW N code (a wrong code still used in Connect).
+const INKOOP_DEFAULT_PROCESSORS = [{ name: "Koning (verven)", return_codes: ["KONPAK"], dispatch_codes: ["XKOPAK"] }];
+
+function normalizeInkoopProcessors(list) {
+  if (!Array.isArray(list)) return INKOOP_DEFAULT_PROCESSORS.map((item) => ({ ...item }));
+  const codes = (value) => [...new Set((Array.isArray(value) ? value : String(value || "").split(/[\s,;]+/)).map((code) => normalizeInkoopKey(code)).filter(Boolean))].sort();
+  return list.map((item) => ({ name: normalizeUkdocsText(item?.name).slice(0, 80), return_codes: codes(item?.return_codes), dispatch_codes: codes(item?.dispatch_codes) }))
+    .filter((item) => item.name && item.return_codes.length).slice(0, 30);
+}
+
 function inkoopHandLinkedLots(state) {
   return new Set((state?.manual_line_pairs || []).flatMap((pair) => pair?.lots || []).map((lot) => String(lot).trim()).filter(Boolean));
 }
@@ -11342,6 +11362,11 @@ function normalizeInkoopState(state) {
     transaction_costs: normalizeInkoopTransactionCosts(state?.transaction_costs),
     // Invoice line(s) <-> Connect lot(s) linked by hand (Follow-up).
     manual_line_pairs: normalizeInkoopManualLinePairs(state?.manual_line_pairs),
+    // Processors (Koning paints our flowers): the codes their work comes
+    // back under (KONPAK) and the dispatch code our flowers go out with
+    // (XKOPAK). A hand link of their invoice with those lots is matched
+    // ("processing"); Setup > Link growers. Koning until set.
+    processors: normalizeInkoopProcessors(state?.processors),
     // Corrections check: the Connect lot(s) of a correction set by hand
     // ("pav:<brief number>" / "line:<credit line id>" -> lots), winning over
     // the automatic pairing.
@@ -13103,14 +13128,17 @@ const INKOOP_EMPTY_DAY_BUCKET = {
 // pieces, price, total, box -- instead of none (Sjaak van Schie 02-11).
 // 2026-12-03a: CEL (BW N) lots with an AVC and a Transp count (a clock
 // purchase of some grower); CEL is a pool code.
-const INKOOP_MATCH_RULES_VERSION = "2026-12-03b";
+// 2026-12-03b: the WW codes too.
+// 2026-12-04a: a hand link of a processor's invoice (Koning) with its return
+// lots (KONPAK), same pieces, the lots dearer: matched ("processing").
+const INKOOP_MATCH_RULES_VERSION = "2026-12-04a";
 
 function inkoopStateFingerprint(state) {
   return crypto.createHash("sha1").update(JSON.stringify([
     INKOOP_MATCH_RULES_VERSION,
     state.supplier_map, state.supplier_name_map, state.supplier_fh_map, state.supplier_bw_map,
     state.manual_supplier_links, state.facturation_groups, state.customer_map, state.grower_skip_codes || [], inkoopExcludedErpCodes(state).sort(),
-    state.transaction_costs || {},
+    state.transaction_costs || {}, state.processors || [],
   ])).digest("hex");
 }
 
@@ -14344,6 +14372,7 @@ async function gatherInkoopMatchInputs(state, { from, to }) {
     afgemeldMessages,
     skipCodes: directory.skipCodes || [],
     manualPairs: state.manual_line_pairs || [],
+    processors: state.processors || [],
   };
 }
 
@@ -14351,7 +14380,7 @@ async function computeInkoopLiveMatchFresh(state, { from, to }) {
   const inputs = await gatherInkoopMatchInputs(state, { from, to });
   const { allErpRows, erpRows } = inputs;
   inkoopNonGrowerCodes = new Set(inputs.skipCodes);
-  const result = matchInkoopVeilingLines(erpRows, inputs.invoices, inputs.supplierMap, inputs.supplierNameMap, inputs.manualLinks, inputs.supplierFhMap, inputs.transactionCosts, inputs.afgemeldMessages, inputs.manualPairs);
+  const result = matchInkoopVeilingLines(erpRows, inputs.invoices, inputs.supplierMap, inputs.supplierNameMap, inputs.manualLinks, inputs.supplierFhMap, inputs.transactionCosts, inputs.afgemeldMessages, inputs.manualPairs, inputs.processors);
   const withReturns = await reclassifyInkoopConfirmedReturns(result, state.customer_map);
   // Tagged in place (fresh rows from this request's own query) so every
   // view showing an only-in-ERP gap can say what kind of party it is --
@@ -30751,6 +30780,74 @@ async function handleApi(req, res, url) {
   // Some Connect lots' retour: the pieces their dispatch booked to a retour
   // customer and their share of the lot's value (Track & Trace's link window:
   // a lot that matches the invoice before its correction).
+  // Processors (Koning paints our flowers), the balance of a period:
+  // flowers sent (dispatched to XKOPAK, at our purchase value) + the work
+  // invoiced (the processor's invoice lines linked by hand to its return
+  // lots) against what came back (KONPAK lots). Back: up to 7 days after
+  // the period (the work takes a few days).
+  if (url.pathname === "/api/inkoop/processing" && req.method === "GET") {
+    if (!requirePermission(res, requestUser, PERMISSIONS.INKOOP_VIEW)) {
+      return;
+    }
+    try {
+      const from = inkoopIsoDate(url.searchParams.get("from"));
+      const to = inkoopIsoDate(url.searchParams.get("to"));
+      if (!from || !to || from > to) throw new Error("Pick a period.");
+      if ((Date.parse(to) - Date.parse(from)) / 86400000 > 370) throw new Error("A year at most.");
+      const state = await readInkoopState();
+      const processors = state.processors || [];
+      const round = (value) => Math.round((Number(value) || 0) * 100) / 100;
+      const backTo = addDaysToIsoDate(to, 7);
+      const [dispatchLots, backLots] = await Promise.all([
+        processors.some((item) => (item.dispatch_codes || []).length) ? getInkoopDispatchLots({ from, to }) : [],
+        getInkoopErpLotsBySuppliers({ from, to: backTo, codes: processors.flatMap((item) => item.return_codes || []) }),
+      ]);
+      const pairs = state.manual_line_pairs || [];
+      const handLineIds = new Set(pairs.flatMap((pair) => (pair.invoice_line_ids || []).map(String)));
+      const result = [];
+      for (const processor of processors) {
+        const out = new Set(processor.dispatch_codes || []);
+        const sent = [];
+        for (const lot of dispatchLots) {
+          const day = String(lot.erp_day || "");
+          if (!day || day < from || day > to) continue;
+          const pieces = (Array.isArray(lot.dispatches) ? lot.dispatches : []).filter((item) => out.has(normalizeInkoopKey(item?.code))).reduce((sum, item) => sum + (Number(item?.pieces) || 0), 0);
+          if (!pieces) continue;
+          sent.push({ lot: String(lot.lot), date: day, description: normalizeUkdocsText(lot.description), suppl: normalizeInkoopKey(lot.suppl), pieces, value: round(inkoopDispatchValueShare(lot, pieces)) });
+        }
+        const back = backLots.filter((lot) => (processor.return_codes || []).includes(lot.suppl))
+          .map((lot) => ({ lot: lot.lot, date: lot.date, description: normalizeUkdocsText(lot.description), suppl: lot.suppl, t: lot.t || "", pieces: Number(lot.pieces) || 0, price: Number(lot.price) || 0, value: round(lot.t_price) }));
+        const backSet = new Set(back.map((lot) => lot.lot));
+        const linkedPairs = pairs.filter((pair) => (pair.lots || []).some((lot) => backSet.has(String(lot).trim())));
+        const feeLines = await getInkoopInvoiceLinesDetailByIds(linkedPairs.flatMap((pair) => pair.invoice_line_ids || []));
+        const linkedLots = new Set(linkedPairs.flatMap((pair) => (pair.lots || []).map((lot) => String(lot).trim())));
+        // Still to link: the same supplier's lines of the period not linked
+        // by hand yet (its name from the lines already linked).
+        const names = [...new Set(feeLines.map((line) => line.supplier_name).filter(Boolean))];
+        const openLines = (await getInkoopInvoiceLinesBySupplierNames({ from, to: backTo, names })).filter((line) => !handLineIds.has(String(line.id)));
+        const sum = (list, key) => round(list.reduce((total, item) => total + (Number(item[key]) || 0), 0));
+        const sentValue = sum(sent, "value");
+        const backValue = sum(back, "value");
+        const feeValue = sum(feeLines, "total");
+        result.push({
+          name: processor.name, return_codes: processor.return_codes, dispatch_codes: processor.dispatch_codes,
+          sent: { pieces: sum(sent, "pieces"), value: sentValue, lots: sent },
+          back: { pieces: sum(back, "pieces"), value: backValue, lots: back.map((lot) => ({ ...lot, linked: linkedLots.has(lot.lot) })) },
+          fee: { value: feeValue, lines: feeLines },
+          open_fee: { value: sum(openLines, "total"), lines: openLines },
+          // Sent + work - back: 0 when everything came back at the value of
+          // our flowers plus the work.
+          difference: round(sentValue + feeValue - backValue),
+          pieces_not_back: round(sum(sent, "pieces") - sum(back, "pieces")),
+        });
+      }
+      sendJson(res, 200, { from, to, back_to: backTo, processors: result });
+    } catch (error) {
+      sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
+    }
+    return;
+  }
+
   if (url.pathname === "/api/inkoop/lot-retour" && req.method === "GET") {
     if (!requirePermission(res, requestUser, PERMISSIONS.INKOOP_VIEW)) {
       return;
@@ -32033,6 +32130,11 @@ async function handleApi(req, res, url) {
           ...(handRowIds.has(row.row_id) ? { linked_pending: true } : {}),
           ...(row.list === "matched_mismatch" ? { dispatch: dispatchOf(row) } : {}),
           ...(handPairOf(row) ? { hand_pair: handPairOf(row) } : {}),
+          // Matched by hand with the lot dearer than the invoice: only a
+          // processor's link does that (Koning: its KONPAK lots hold our own
+          // flowers too) -- the € apart is our flowers, not a difference.
+          ...(row.list === "matched_ok" && handPairOf(row) && (Number(row.erp_total) || 0) - (Number(row.invoice_total) || 0) > 0.011
+            ? { processing: { input_value: Math.round(((Number(row.erp_total) || 0) - (Number(row.invoice_total) || 0)) * 100) / 100 } } : {}),
         })),
         capped: lines.length >= limit,
       });
@@ -33046,7 +33148,7 @@ async function handleApi(req, res, url) {
     }
     const suppliers = (view.suppliers || []).map((supplier) => ({ ...supplier, products: products.get(`${supplier.gln || ""}|${supplier.fh_number || ""}`) || [] }));
     const bedrijfExcluded = Object.entries(state.supplier_bedrijf_map || {}).filter(([, bedrijf]) => INKOOP_INTERNAL_BEDRIJF.has(bedrijf)).map(([code, bedrijf]) => ({ code, bedrijf }));
-    sendJson(res, 200, { ...view, suppliers, manual_supplier_links: state.manual_supplier_links || [], facturation_groups: state.facturation_groups || [], excluded_erp_codes: state.excluded_erp_codes || [], transaction_costs: state.transaction_costs || {}, bedrijf_excluded: bedrijfExcluded });
+    sendJson(res, 200, { ...view, suppliers, manual_supplier_links: state.manual_supplier_links || [], facturation_groups: state.facturation_groups || [], excluded_erp_codes: state.excluded_erp_codes || [], transaction_costs: state.transaction_costs || {}, processors: state.processors || [], bedrijf_excluded: bedrijfExcluded });
     return;
   }
 
@@ -33114,12 +33216,25 @@ async function handleApi(req, res, url) {
       }
       costsChanged = true;
     }
+    // The processors (Koning: return KONPAK, dispatch XKOPAK), when sent:
+    // the days of the return codes put on or taken off are compared again.
+    let processorsChanged = false;
+    if (Array.isArray(body?.processors)) {
+      const before = JSON.stringify(state.processors || []);
+      const beforeCodes = new Set((state.processors || []).flatMap((item) => item.return_codes || []));
+      state.processors = normalizeInkoopProcessors(body.processors);
+      const afterCodes = new Set(state.processors.flatMap((item) => item.return_codes || []));
+      if (JSON.stringify(state.processors) !== before) {
+        touched.codes.push(...new Set([...beforeCodes, ...afterCodes]));
+        processorsChanged = true;
+      }
+    }
     // Links, groups, "not a purchase" codes and transaction costs all go by
     // code / grower: only the days those are on are compared again.
-    if (links || groups || excludedChanged || costsChanged) {
+    if (links || groups || excludedChanged || costsChanged || processorsChanged) {
       await writeInkoopState(state, { targeted: { oldFingerprint, ...touched } });
     }
-    sendJson(res, 200, { links, groups, excluded_erp_codes: state.excluded_erp_codes || [], transaction_costs: state.transaction_costs || {}, manual_supplier_links: state.manual_supplier_links, facturation_groups: state.facturation_groups });
+    sendJson(res, 200, { links, groups, excluded_erp_codes: state.excluded_erp_codes || [], transaction_costs: state.transaction_costs || {}, processors: state.processors || [], manual_supplier_links: state.manual_supplier_links, facturation_groups: state.facturation_groups });
     return;
   }
 
@@ -34465,7 +34580,7 @@ async function handleApi(req, res, url) {
       const window = inkoopDayWindow(date);
       const inputs = await gatherInkoopMatchInputs(state, window);
       inkoopNonGrowerCodes = new Set(inputs.skipCodes);
-      const result = matchInkoopVeilingLines(inputs.erpRows, inputs.invoices, inputs.supplierMap, inputs.supplierNameMap, inputs.manualLinks, inputs.supplierFhMap, inputs.transactionCosts, inputs.afgemeldMessages, inputs.manualPairs);
+      const result = matchInkoopVeilingLines(inputs.erpRows, inputs.invoices, inputs.supplierMap, inputs.supplierNameMap, inputs.manualLinks, inputs.supplierFhMap, inputs.transactionCosts, inputs.afgemeldMessages, inputs.manualPairs, inputs.processors);
       const summaries = await getInkoopDaySummaries({ from: date, to: date }).catch((error) => ({ error: String(error?.message || error) }));
       const { default: JSZip } = await import("jszip");
       const zip = new JSZip();
@@ -34473,7 +34588,7 @@ async function handleApi(req, res, url) {
       zip.file("meta.json", json({
         date, window, app_version: appVersion, rules_version: INKOOP_MATCH_RULES_VERSION, made_at: new Date().toISOString(),
         counts: { erp_rows: inputs.erpRows.length, erp_rows_before_exclude: inputs.allErpRows.length, invoices: inputs.invoices.length, afgemeld_messages: inputs.afgemeldMessages.length },
-        replay: "matchInkoopVeilingLines(erp_rows, invoices, supplier_map, supplier_name_map, manual_links, supplier_fh_map, transaction_costs, afgemeld_messages, manual_pairs) with inkoopNonGrowerCodes = skip_codes",
+        replay: "matchInkoopVeilingLines(erp_rows, invoices, supplier_map, supplier_name_map, manual_links, supplier_fh_map, transaction_costs, afgemeld_messages, manual_pairs, processors) with inkoopNonGrowerCodes = skip_codes",
       }));
       zip.file("inputs/erp_rows.json", json(inputs.erpRows));
       zip.file("inputs/invoices.json", json(inputs.invoices));
@@ -34483,6 +34598,7 @@ async function handleApi(req, res, url) {
       zip.file("inputs/supplier_fh_map.json", json(inputs.supplierFhMap));
       zip.file("inputs/transaction_costs.json", json(inputs.transactionCosts || {}));
       zip.file("inputs/afgemeld_messages.json", json(inputs.afgemeldMessages));
+      zip.file("inputs/processors.json", json(inputs.processors || []));
       zip.file("inputs/manual_pairs.json", json(inputs.manualPairs || []));
       zip.file("inputs/skip_codes.json", json(inputs.skipCodes));
       // The lots the comparison leaves out (BW N / B, "no purchase") with the

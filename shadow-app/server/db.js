@@ -3819,6 +3819,52 @@ export async function getInkoopInvoiceLinesByIds(ids) {
   return result.rows;
 }
 
+// Processors (Koning): the Connect lots booked under their return codes
+// (KONPAK) in a period.
+export async function getInkoopErpLotsBySuppliers({ from, to, codes } = {}) {
+  const list = [...new Set((codes || []).map((code) => String(code || "").trim().toUpperCase()).filter(Boolean))];
+  if (!pool || !from || !to || !list.length) return [];
+  const result = await pool.query(
+    `SELECT lot::text AS lot, to_char(erp_date, 'YYYY-MM-DD') AS date, upper(trim(suppl)) AS suppl, description,
+       pieces::float8 AS pieces, price::float8 AS price, t_price::float8 AS t_price, raw->>'t' AS t
+     FROM inkoop_erp_lines
+     WHERE erp_date >= $1::date AND erp_date <= $2::date AND upper(trim(suppl)) = ANY($3::text[])
+     ORDER BY erp_date, lot`,
+    [from, to, list],
+  );
+  return result.rows;
+}
+
+// Invoice lines with their supplier name and product (the processing card).
+export async function getInkoopInvoiceLinesDetailByIds(ids) {
+  const list = [...new Set((ids || []).map((id) => String(id || "").trim()).filter(Boolean))];
+  if (!pool || !list.length) return [];
+  const result = await pool.query(
+    `SELECT l.id, l.invoice_number, to_char(l.invoice_date, 'YYYY-MM-DD') AS invoice_date, l.description,
+       l.quantity::float8 AS quantity, l.unit_price::float8 AS unit_price, l.total::float8 AS total, l.supplier_name
+     FROM inkoop_invoice_lines l WHERE l.id = ANY($1::text[])
+     ORDER BY l.invoice_date, l.invoice_number`,
+    [list],
+  );
+  return result.rows;
+}
+
+// A processor's invoice lines in a period, by the supplier name on them.
+export async function getInkoopInvoiceLinesBySupplierNames({ from, to, names } = {}) {
+  const list = [...new Set((names || []).map((name) => String(name || "").trim()).filter(Boolean))];
+  if (!pool || !from || !to || !list.length) return [];
+  const result = await pool.query(
+    `SELECT l.id, l.invoice_number, to_char(l.invoice_date, 'YYYY-MM-DD') AS invoice_date, l.description,
+       l.quantity::float8 AS quantity, l.unit_price::float8 AS unit_price, l.total::float8 AS total, l.supplier_name
+     FROM inkoop_invoice_lines l
+     WHERE l.invoice_date >= $1::date AND l.invoice_date <= $2::date AND l.supplier_name = ANY($3::text[])
+     ORDER BY l.invoice_date, l.invoice_number
+     LIMIT 2000`,
+    [from, to, list],
+  );
+  return result.rows;
+}
+
 export async function getInkoopCreditLinesByPav(pavs, from) {
   if (!pool) return [];
   const bases = [...new Set((pavs || []).map((pav) => String(pav || "").trim().replace(/[a-z]$/, "")).filter(Boolean))];

@@ -5833,3 +5833,11 @@ table.data-table.balance-table.ik-table.ik-inv-invoices td:nth-child(n+7), table
 .ik-match-legend-item.good i { background: var(--ik-good); }
 .ik-match-legend-item.mid i { background: var(--ik-warn); }
 .ik-match-legend-item.bad i { background: var(--ik-bad); }
+/* 🎨 Processing (Koning): sent + work = back. */
+.ik-processing { display: grid; gap: 6px; }
+.ik-processing-row { border-top: 1px solid var(--ik-border); padding-top: 6px; }
+.ik-processing-sum { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: baseline; width: 100%; text-align: left; border: none; background: transparent; padding: 2px 0; font-size: 0.85rem; color: var(--ik-text); cursor: pointer; }
+.ik-processing-detail { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px; margin-top: 6px; font-size: 0.8rem; }
+.ik-processing-detail h4 { margin: 0 0 4px; font-size: 0.85rem; }
+.ik-processing-note { color: hsl(262 60% 45%); }
+.money-ok { color: var(--ik-good); }
