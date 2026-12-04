@@ -18722,6 +18722,8 @@ function IkProcessingCard({ from, to, onlyNames = null, reloadKey = "", fits = n
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   const [open, setOpen] = useState("");
+  // The lists: the first 12, the rest on a click; the work still to link folded.
+  const [showAll, setShowAll] = useState({});
   useEffect(() => {
     if (!from || !to) return undefined;
     let cancelled = false;
@@ -18754,24 +18756,33 @@ function IkProcessingCard({ from, to, onlyNames = null, reloadKey = "", fits = n
               <span title="The processor's invoice lines linked by hand to the lots back">+ work {formatInkoopEuro(item.fee.value)}</span>
               <span title={`Lots under ${item.return_codes.join(", ")}`}>↙ back {pcs(item.back.pieces)} · {formatInkoopEuro(item.back.value)}</span>
               <span className={ok ? "money-ok" : "money-loss"} title="Sent + work − back: 0 when everything came back at our flowers' value plus the work">= {formatInkoopEuro(item.difference)}{Math.abs(item.pieces_not_back) >= 1 ? ` · ${pcs(item.pieces_not_back)} ${item.pieces_not_back > 0 ? "not back" : "more back"}` : ""}</span>
-              {item.open_fee.lines.length ? <span className="money-loss" title="Its invoice lines not linked to lots yet">✗ work to link {formatInkoopEuro(item.open_fee.value)} ({item.open_fee.lines.length})</span> : null}
+              {item.open_fee.lines.length ? <span className="money-loss" title="Its invoice lines still open in the comparison (no lot at all) -- the ones matched already (full-price flowers) are not counted">✗ open lines {formatInkoopEuro(item.open_fee.value)} ({item.open_fee.lines.length})</span> : null}
             </button>
             {isOpen && (
               <div className="ik-processing-detail">
                 <div>
                   <h4>↗ Sent ({item.sent.lots.length})</h4>
-                  {item.sent.lots.map((lot) => <div key={`s${lot.lot}`} className="muted">{fustOverviewDate(lot.date)} · Lot {lot.lot} · <strong>{lot.description}</strong> · {pcs(lot.pieces)} · {formatInkoopEuro(lot.value)} · {lot.suppl}</div>)}
+                  {item.sent.lots.slice(0, showAll[`s${item.name}`] ? undefined : 12).map((lot) => <div key={`s${lot.lot}`} className="muted">{fustOverviewDate(lot.date)} · Lot {lot.lot} · <strong>{lot.description}</strong> · {pcs(lot.pieces)} · {formatInkoopEuro(lot.value)} · {lot.suppl}</div>)}
+                  {item.sent.lots.length > 12 && !showAll[`s${item.name}`] && <button type="button" className="link-button" onClick={() => setShowAll((current) => ({ ...current, [`s${item.name}`]: true }))}>… {item.sent.lots.length - 12} more</button>}
                   {!item.sent.lots.length && <div className="muted">No flowers dispatched to {item.dispatch_codes.join(", ") || "-"} in this period.</div>}
                 </div>
                 <div>
                   <h4>↙ Back ({item.back.lots.length})</h4>
-                  {item.back.lots.map((lot) => <div key={`b${lot.lot}`} className="muted">{lot.linked ? "🔗 " : "✗ "}{fustOverviewDate(lot.date)} · Lot {lot.lot} <IkLotKind t={lot.t} /> <strong>{lot.description}</strong> · {pcs(lot.pieces)} @ {formatInkoopEuro(lot.price)} = {formatInkoopEuro(lot.value)}</div>)}
+                  {item.back.lots.slice(0, showAll[`b${item.name}`] ? undefined : 12).map((lot) => <div key={`b${lot.lot}`} className="muted">{lot.linked ? "🔗 " : "✗ "}{fustOverviewDate(lot.date)} · Lot {lot.lot} <IkLotKind t={lot.t} /> <strong>{lot.description}</strong> · {pcs(lot.pieces)} @ {formatInkoopEuro(lot.price)} = {formatInkoopEuro(lot.value)}</div>)}
+                  {item.back.lots.length > 12 && !showAll[`b${item.name}`] && <button type="button" className="link-button" onClick={() => setShowAll((current) => ({ ...current, [`b${item.name}`]: true }))}>… {item.back.lots.length - 12} more</button>}
                   {!item.back.lots.length && <div className="muted">No lots back under {item.return_codes.join(", ")}.</div>}
                 </div>
                 <div>
-                  <h4>+ Work invoiced ({item.fee.lines.length}){item.open_fee.lines.length ? ` · to link (${item.open_fee.lines.length})` : ""}</h4>
-                  {item.fee.lines.map((line) => <div key={`f${line.id}`} className="muted">🔗 {fustOverviewDate(line.invoice_date)} · {line.invoice_number} · <strong>{line.description}</strong> · {pcs(line.quantity)} @ {formatInkoopEuro(line.unit_price)} = {formatInkoopEuro(line.total)}</div>)}
-                  {item.open_fee.lines.map((line) => <div key={`o${line.id}`} className="money-loss">✗ {fustOverviewDate(line.invoice_date)} · {line.invoice_number} · <strong>{line.description}</strong> · {pcs(line.quantity)} @ {formatInkoopEuro(line.unit_price)} = {formatInkoopEuro(line.total)}</div>)}
+                  <h4>+ Work invoiced ({item.fee.lines.length})</h4>
+                  {item.fee.lines.slice(0, showAll[`f${item.name}`] ? undefined : 12).map((line) => <div key={`f${line.id}`} className="muted">🔗 {fustOverviewDate(line.invoice_date)} · {line.invoice_number} · <strong>{line.description}</strong> · {pcs(line.quantity)} @ {formatInkoopEuro(line.unit_price)} = {formatInkoopEuro(line.total)}</div>)}
+                  {item.fee.lines.length > 12 && !showAll[`f${item.name}`] && <button type="button" className="link-button" onClick={() => setShowAll((current) => ({ ...current, [`f${item.name}`]: true }))}>… {item.fee.lines.length - 12} more</button>}
+                  {!!item.open_fee.lines.length && (
+                    <button type="button" className="link-button money-loss" onClick={() => setShowAll((current) => ({ ...current, [`o${item.name}`]: !current[`o${item.name}`] }))} aria-expanded={Boolean(showAll[`o${item.name}`])}
+                      title="Its invoice lines still open in the comparison (no lot at all): the work to link here, or something else of theirs">
+                      {showAll[`o${item.name}`] ? "▾" : "▸"} ✗ {item.open_fee.lines.length} line(s) still open · {formatInkoopEuro(item.open_fee.value)}
+                    </button>
+                  )}
+                  {showAll[`o${item.name}`] && item.open_fee.lines.map((line) => <div key={`o${line.id}`} className="money-loss">✗ {fustOverviewDate(line.invoice_date)} · {line.invoice_number} · <strong>{line.description}</strong> · {pcs(line.quantity)} @ {formatInkoopEuro(line.unit_price)} = {formatInkoopEuro(line.total)}</div>)}
                   {!item.fee.lines.length && !item.open_fee.lines.length && <div className="muted">No invoice lines linked to its lots yet -- link them in Track &amp; Trace.</div>}
                 </div>
               </div>

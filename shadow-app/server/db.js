@@ -3858,8 +3858,15 @@ export async function getInkoopInvoiceLinesBySupplierNames({ from, to, names } =
        l.quantity::float8 AS quantity, l.unit_price::float8 AS unit_price, l.total::float8 AS total, l.supplier_name
      FROM inkoop_invoice_lines l
      WHERE l.invoice_date >= $1::date AND l.invoice_date <= $2::date AND l.supplier_name = ANY($3::text[])
+       -- Only lines still open in the comparison (no lot): the ones it
+       -- matched already (KONKOP flowers at full price) are no work to link.
+       AND EXISTS (SELECT 1 FROM inkoop_match_rows m
+                    WHERE m.list IN ('only_in_invoice', 'supplier_not_linked', 'ambiguous_matches')
+                      AND l.invoice_number = ANY(string_to_array(m.invoice_number, ' + '))
+                      AND regexp_replace(btrim(COALESCE(l.description, '')), '\\s+', ' ', 'g') = m.description
+                      AND l.quantity = m.invoice_quantity AND l.total = m.invoice_total)
      ORDER BY l.invoice_date, l.invoice_number
-     LIMIT 2000`,
+     LIMIT 500`,
     [from, to, list],
   );
   return result.rows;
