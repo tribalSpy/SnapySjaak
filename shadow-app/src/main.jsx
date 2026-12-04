@@ -22023,7 +22023,7 @@ function InkoopTraceWorkspace({ bar, setBar, overview, company, onOpenTrackTrace
     <>
       <div className="ik-top">
         <div className="data-table-card ik-card ik-top-kpis">
-          <IkKpiStrip rows={rows} from={from} to={to} company={company} bar={bar} onGrower={(grower) => setBar((current) => ({ ...current, grower }))} />
+          <IkKpiStrip compact rows={rows} from={from} to={to} company={company} bar={bar} onGrower={(grower) => setBar((current) => ({ ...current, grower }))} />
           <button type="button" className="link-button" onClick={() => setShowChart((current) => !current)}>{showChart ? "▾" : "▸"} Invoiced vs Connect per day</button>
           {showChart && (
             <InkoopBarChart rows={chartRows} height={180} series={[
