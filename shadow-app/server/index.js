@@ -30995,7 +30995,8 @@ async function handleApi(req, res, url) {
         .filter((row) => !handLots.has(String(row.lot).trim()) && !(Number(row.pieces) < 0))
         .sort((left, right) => String(right.erp_date).localeCompare(String(left.erp_date)) || String(left.lot).localeCompare(String(right.lot)));
       const counted = new Set(excludeInkoopInternalBunchRows(rows, state.supplier_bw_map, excludedCodes, null, handLots));
-      const leftOut = rows.filter((row) => !counted.has(row));
+      // RETOUR lots (goods sent back) are never a purchase to link: not listed.
+      const leftOut = rows.filter((row) => !counted.has(row) && !/^RETOUR/.test(normalizeInkoopKey(row.suppl)));
       const stored = await getInkoopStoredLotDays(leftOut.map((row) => ({ lot: String(row.lot), date: row.erp_date })), Object.keys(INKOOP_OVERVIEW_STATUS)).catch(() => new Set());
       const lots = leftOut
         .filter((row) => !stored.has(`${row.lot}|${row.erp_date}`))
@@ -31008,6 +31009,8 @@ async function handleApi(req, res, url) {
             suppl, avc: normalizeInkoopKey(row.avc), transp: normalizeInkoopKey(row.transp),
             pieces: Number(row.pieces) || 0, price: Number(row.price) || 0, total: Math.round((Number(row.t_price) || 0) * 100) / 100,
             reason: excludedSet.has(suppl) ? `${suppl} is "not a purchase"` : bw ? `${bwCode} is BW "${bw}"` : "left out of the comparison",
+            // XPAK (XPAK, XPAK1 ...): our own packing -- marked in the list.
+            xpak: /^XPAK/.test(suppl),
           };
         });
       sendJson(res, 200, { from, to, truncated: Boolean(found.truncated || foundBwN.truncated), lots });

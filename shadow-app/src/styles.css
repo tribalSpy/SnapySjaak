@@ -5858,3 +5858,7 @@ table.data-table.balance-table.ik-table.ik-inv-invoices td:nth-child(n+7), table
 .ik-proc-lot { margin: 6px 0 10px; padding-left: 8px; border-left: 3px solid rgba(79, 191, 143, 0.5); }
 .ik-proc-from { margin-left: 18px; }
 .ik-proc-from td > div + div { margin-top: 2px; }
+
+/* ⏰ Left out: an XPAK lot stands out, so you know you pick from XPAK */
+.ik-item.ik-xpak { background: rgba(224, 162, 90, 0.14); border-left-color: #e0a25a !important; box-shadow: inset 3px 0 0 #e0a25a; }
+.ik-xpak-badge { display: inline-block; padding: 0 6px; border-radius: 999px; background: #e0a25a; color: #2a1c08; font-size: 0.75rem; font-weight: 700; }

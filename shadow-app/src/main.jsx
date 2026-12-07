@@ -23962,11 +23962,12 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
                         };
                         const isPicked = Boolean(picked[pickKey(issue)]);
                         return (
-                          <div key={lot.lot} className={`ik-item con other${isPicked ? " picked" : ""}`}>
+                          <div key={lot.lot} className={`ik-item con other${lot.xpak ? " ik-xpak" : ""}${isPicked ? " picked" : ""}`} title={lot.xpak ? `Booked under ${lot.suppl} (XPAK): check it is really this grower's purchase before you link it` : undefined}>
                             <span className="ik-item-tick"><input type="checkbox" checked={isPicked} onChange={() => togglePick(isPicked ? picked[pickKey(issue)] : issue)} /></span>
                             <div className="ik-item-body">
                               <span className="ik-item-top">
                                 <span>✗ {fustOverviewDate(lot.date)}</span>
+                                {lot.xpak ? <span className="ik-xpak-badge">📦 {lot.suppl}</span> : null}
                                 <strong>{lot.description}</strong>
                                 <span className="ik-item-money">{lot.price ? `${formatInkoopEuro(lot.price)}/pc · ` : ""}{formatInkoopEuro(lot.total)}</span>
                               </span>
