@@ -5862,3 +5862,10 @@ table.data-table.balance-table.ik-table.ik-inv-invoices td:nth-child(n+7), table
 /* ⏰ Left out: an XPAK lot stands out, so you know you pick from XPAK */
 .ik-item.ik-xpak { background: rgba(224, 162, 90, 0.14); border-left-color: #e0a25a !important; box-shadow: inset 3px 0 0 #e0a25a; }
 .ik-xpak-badge { display: inline-block; padding: 0 6px; border-radius: 999px; background: #e0a25a; color: #2a1c08; font-size: 0.75rem; font-weight: 700; }
+
+/* Corrections check: the suggested retour lots of a correction */
+.ik-corr-candidates { display: grid; gap: 4px; max-height: 220px; overflow: auto; font-size: 0.8rem; }
+.ik-corr-cand { display: grid; gap: 1px; text-align: left; padding: 4px 8px; border: 1px solid var(--ik-border, #3a434e); border-radius: 8px; background: transparent; color: inherit; cursor: pointer; }
+.ik-corr-cand span:last-child { opacity: 0.75; font-size: 0.75rem; }
+.ik-corr-cand.best { border-color: #4fbf8f; }
+.ik-corr-cand.chosen { background: rgba(79, 191, 143, 0.18); border-color: #4fbf8f; }

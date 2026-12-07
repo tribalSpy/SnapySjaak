@@ -31704,11 +31704,29 @@ function IkCorrectionLineMenu({ menu, onClose, onOpenTrackTrace, onChanged }) {
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  useEffect(() => { setLots(""); setNote(""); setError(""); }, [menu]);
+  // Suggested: the grower's lots sent to a retour customer around its day.
+  const [candidates, setCandidates] = useState(null);
+  useEffect(() => { setLots(""); setNote(""); setError(""); setCandidates(null); }, [menu]);
+  const menuItem = menu?.item;
+  const menuGrower = menuItem ? ikCorrectionFollowupItem(menuItem).grower : "";
+  useEffect(() => {
+    if (!menuItem?.link_key || !menuGrower) return undefined;
+    let cancelled = false;
+    const params = new URLSearchParams({ date: String(menuItem.invoice_date || "").slice(0, 10), grower: menuGrower, description: menuItem.description || "", pieces: String(menuItem.returned || menuItem.credited || "") });
+    apiJson(`/api/inkoop/corrections/lot-candidates?${params}`)
+      .then((payload) => { if (!cancelled) setCandidates(payload); })
+      .catch((loadError) => { if (!cancelled) setCandidates({ error: loadError.message, lots: [] }); });
+    return () => { cancelled = true; };
+  }, [menuItem, menuGrower]);
   if (!menu) return null;
   const { item } = menu;
-  const grower = ikCorrectionFollowupItem(item).grower;
+  const grower = menuGrower;
   const day = String(item.invoice_date || "").slice(0, 10);
+  const lotList = lots.split(/[\s,;+]+/).filter(Boolean);
+  const useLot = (lot) => setLots((current) => {
+    const list = current.split(/[\s,;+]+/).filter(Boolean);
+    return (list.includes(lot) ? list.filter((value) => value !== lot) : [...list, lot]).join(" + ");
+  });
   async function save(remove = false) {
     setBusy(true);
     setError("");
@@ -31727,7 +31745,7 @@ function IkCorrectionLineMenu({ menu, onClose, onOpenTrackTrace, onChanged }) {
     }
   }
   const left = Math.min(menu.x, window.innerWidth - 380);
-  const top = Math.min(menu.y, window.innerHeight - 320);
+  const top = Math.max(8, Math.min(menu.y, window.innerHeight - 580));
   return (
     <>
       <div className="ik-menu-backdrop" onClick={onClose} role="presentation" style={{ position: "fixed", inset: 0, zIndex: 60 }} />
@@ -31751,6 +31769,22 @@ function IkCorrectionLineMenu({ menu, onClose, onOpenTrackTrace, onChanged }) {
               <span>Link to other Connect lot(s) -- the lot numbers, separated by a space or +</span>
               <input value={lots} onChange={(event) => setLots(event.target.value)} placeholder="e.g. 44990155" />
             </label>
+            <div className="ik-corr-candidates">
+              <span className="muted">Suggested -- {grower}'s lots sent to retour around {fustOverviewDate(day)} (click to use):</span>
+              {!candidates && <span className="muted">Loading…</span>}
+              {candidates?.error && <span className="money-loss">{candidates.error}</span>}
+              {candidates && !candidates.error && !candidates.lots.length && <span className="muted">None found (±10 days) -- type the lot number.</span>}
+              {(candidates?.lots || []).map((lot) => {
+                const chosen = lotList.includes(String(lot.lot));
+                return (
+                  <button key={lot.lot} type="button" className={`ik-corr-cand${chosen ? " chosen" : ""}${lot.same_pieces && lot.word_hits ? " best" : ""}`} onClick={() => useLot(String(lot.lot))}
+                    title={`Lot ${lot.lot} · ${lot.pieces} pcs @ ${formatInkoopEuro(lot.price)} · lev. ${lot.suppl || "–"} · partij ${lot.pav || "–"}\n${lot.destinations}${lot.credit ? `\nAlready has a credit: ${lot.credit}` : ""}`}>
+                    <span>{chosen ? "✓" : "+"} {fustOverviewDate(lot.date)} · <strong>{lot.description}</strong></span>
+                    <span>Lot {lot.lot} · {lot.retour_pieces} pcs to retour · {formatInkoopEuro(lot.value)}{lot.same_pieces ? " · = credited pcs" : ""}{lot.credit ? " · has a credit" : ""}</span>
+                  </button>
+                );
+              })}
+            </div>
             <input value={note} onChange={(event) => setNote(event.target.value)} placeholder="Why (note)" />
             <div className="row-actions">
               <button type="button" onClick={() => save(false)} disabled={busy || !lots.trim()}>Link</button>

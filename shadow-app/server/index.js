@@ -32401,6 +32401,50 @@ async function handleApi(req, res, url) {
   }
   // Corrections check: link a correction to its Connect lot(s) by hand (or
   // take the hand link away -> the automatic pairing again).
+  // A correction without its Connect lot (no brief number on the lot, so the
+  // automatic pairing found none): the grower's lots sent to a retour customer
+  // around its day, the likeliest first -- the same pieces as credited, the
+  // product words, the nearest day.
+  if (url.pathname === "/api/inkoop/corrections/lot-candidates" && req.method === "GET") {
+    if (!requirePermission(res, requestUser, PERMISSIONS.INKOOP_VIEW)) {
+      return;
+    }
+    try {
+      const date = inkoopIsoDate(url.searchParams.get("date"));
+      if (!date) throw new Error("No date");
+      const plain = (value) => String(value || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+      const grower = plain(url.searchParams.get("grower"));
+      const pieces = Number(url.searchParams.get("pieces")) || 0;
+      const words = String(url.searchParams.get("description") || "").toUpperCase().split(/[^A-Z0-9]+/).filter((word) => word.length >= 3);
+      const state = await readInkoopState();
+      const rows = await inkoopRetourDispatchRows(state, { from: addDaysToIsoDate(date, -10), to: addDaysToIsoDate(date, 10) });
+      const own = rows.filter((row) => grower && plain(row.grower) === grower);
+      const scored = (own.length ? own : rows.filter((row) => grower && (plain(row.grower).includes(grower) || grower.includes(plain(row.grower)))))
+        .map((row) => {
+          const text = String(row.description || "").toUpperCase();
+          const textWords = text.split(/[^A-Z0-9]+/).filter(Boolean);
+          // A word of the invoice (LIM SAF DARK BLUE) found in the lot's
+          // (Safora Dark Blue) -- also as the start of one (SAF -> SAFORA).
+          const hits = words.filter((word) => textWords.some((other) => other === word || other.startsWith(word) || word.startsWith(other) && other.length >= 3)).length;
+          const samePieces = pieces > 0 && Math.abs((Number(row.retour_pieces) || 0) - pieces) < 0.001;
+          const days = Math.abs((Date.parse(row.day) - Date.parse(date)) / 86400000) || 0;
+          return {
+            lot: row.lot?.lot || "", date: row.day, description: row.description, retour_pieces: row.retour_pieces, value: row.value,
+            pieces: row.lot?.pieces || 0, price: row.lot?.price || 0, pav: row.lot?.pav || "", suppl: row.lot?.suppl || "",
+            destinations: (row.destinations || []).filter((dest) => dest.is_retour).map((dest) => `${dest.pieces} → ${dest.code}`).join(", "),
+            credit: row.credit ? `${(row.credit.invoice_numbers || []).join(", ")} · ${row.credit.pieces} pcs` : "",
+            same_pieces: samePieces, word_hits: hits, score: (samePieces ? 100 : 0) + hits * 20 - days * 2 - (row.credit ? 50 : 0),
+          };
+        })
+        .filter((row) => row.lot)
+        .sort((left, right) => right.score - left.score || left.date.localeCompare(right.date));
+      sendJson(res, 200, { lots: scored.slice(0, 12), total: scored.length });
+    } catch (error) {
+      sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
+    }
+    return;
+  }
+
   if (url.pathname === "/api/inkoop/corrections/lot-link" && (req.method === "POST" || req.method === "DELETE")) {
     if (!requirePermission(res, requestUser, PERMISSIONS.INKOOP_VIEW)) {
       return;
