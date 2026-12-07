@@ -13372,7 +13372,7 @@ function App() {
         />
       )}
       <aside className={`sidebar ${sidebarOpen ? "open" : ""}`}>
-        <div>
+        <div className="sidebar-brand">
           <h1>Sjaak vd Vijver</h1>
           <p className="eyebrow">Dashboard</p>
         </div>
