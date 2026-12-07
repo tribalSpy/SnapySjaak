@@ -30401,7 +30401,7 @@ function IkDestinations({ destinations }) {
   if (!destinations.length) return "-";
   const line = (dest, index) => (
     <div key={`${dest.code}-${index}`}>
-      {dest.pieces} &rarr; {dest.code}{dest.name ? ` (${dest.name}${dest.land ? `, ${dest.land}` : ""})` : ""}{dest.is_retour ? " [retour 119]" : ""}{!dest.is_retour && dest.bw ? ` [intern: ${INKOOP_BW_LABELS[dest.bw] || `BW ${dest.bw}`}]` : ""}
+      {dest.pieces} &rarr; {dest.code}{dest.name ? ` (${dest.name}${dest.land ? `, ${dest.land}` : ""})` : ""}{dest.is_retour ? " [retour 119]" : ""}{dest.is_deletion ? <strong className="money-loss" title="A deletion code in Connect (written off) -- not a retour, not a customer"> [🗑 deletion]</strong> : null}{!dest.is_retour && !dest.is_deletion && dest.bw ? ` [intern: ${INKOOP_BW_LABELS[dest.bw] || `BW ${dest.bw}`}]` : ""}
     </div>
   );
   const retour = destinations.filter((dest) => dest.is_retour);

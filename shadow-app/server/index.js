@@ -9904,9 +9904,16 @@ function matchInkoopVeilingLines(erpRows, invoices, supplierMap = {}, supplierNa
     const who = (line) => normalizeInkoopSupplierName(line?.supplier_name) || normalizeInkoopKey(line?.supplier_fh_number);
     const purchases = [];
     const credits = [];
+    // The purchases linked by hand: a credit of one of them can't be netted
+    // with it (the link holds it), but it is still that purchase's credit --
+    // a correction kept apart, not an open line (Hogewoning HYDR OV -10 of
+    // 02-11: its 50 on HA.0216 linked by hand to lot 44989376; the
+    // Corrections check showed it credited, the overview open).
+    const handPurchases = [];
     for (const invoice of Array.isArray(invoices) ? invoices : []) {
       if (invoice?.type !== "handel" && invoice?.type !== "ai2") continue;
       for (const line of Array.isArray(invoice?.lines) ? invoice.lines : []) {
+        if (line?.id && manualLineIds.has(line.id) && Number(line.quantity) > 0 && Number(line.unit_price) > 0) handPurchases.push({ invoice, line });
         if (!line?.id || manualLineIds.has(line.id) || line?.quantity === null || line?.quantity === undefined) continue;
         // Fust/packaging (Fc566+opzetrek credited by Starline) is no
         // purchase: left to the packaging lines below, never a correction.
@@ -9920,13 +9927,14 @@ function matchInkoopVeilingLines(erpRows, invoices, supplierMap = {}, supplierNa
     for (const credit of credits) {
       const day = normalizeUkdocsText(credit.line.invoice_date).slice(0, 10);
       const creditOf = normalizeUkdocsText(credit.line.credit_of || (String(credit.line.description || "").match(/factnr\s*:\s*(\d+)/i) || [])[1]);
-      const fits = purchases.filter(({ invoice, line }) => !used.has(line.id)
+      const fitsIn = (list) => list.filter(({ invoice, line }) => !used.has(line.id)
         && invoice.type === credit.invoice.type && who(line) && who(line) === who(credit.line)
         && product(line) === product(credit.line)
         && !inkoopValuesDiffer(Number(line.unit_price), credit.price)
         && Number(line.quantity) + 0.001 >= -credit.quantity
         && normalizeUkdocsText(line.invoice_date).slice(0, 10) <= day
         && (!creditOf || !normalizeUkdocsText(line.referentie) || normalizeUkdocsText(line.referentie) === creditOf));
+      const fits = fitsIn(purchases);
       const rank = ({ invoice, line }) => [
         invoice.invoice_number === credit.invoice.invoice_number ? 0 : 1,
         creditOf && normalizeUkdocsText(line.referentie) === creditOf ? 0 : 1,
@@ -9942,7 +9950,7 @@ function matchInkoopVeilingLines(erpRows, invoices, supplierMap = {}, supplierNa
         used.add(purchase.line.id);
         supplierCreditPairs.set(purchase.line.id, credit);
         supplierCreditPairs.set(credit.line.id, null);
-      } else if (credit.invoice.type === "ai2") {
+      } else if (credit.invoice.type === "ai2" || fitsIn(handPurchases).length) {
         // Also without its "*factnr": a line of the nota's Credit table
         // always credits an earlier purchase and never has a Connect lot of
         // its own (4867 of 26-10 was stored without the number and stayed
@@ -13133,7 +13141,7 @@ const INKOOP_EMPTY_DAY_BUCKET = {
 // 2026-12-03b: the WW codes too.
 // 2026-12-04a: a hand link of a processor's invoice (Koning) with its return
 // lots (KONPAK), same pieces, the lots dearer: matched ("processing").
-const INKOOP_MATCH_RULES_VERSION = "2026-12-04a";
+const INKOOP_MATCH_RULES_VERSION = "2026-12-07a";
 
 function inkoopStateFingerprint(state) {
   return crypto.createHash("sha1").update(JSON.stringify([
@@ -14995,6 +15003,9 @@ function inkoopCorrectionRetourStatusForLot(dispatchLot, customerMap) {
       bw: customer?.bw || "",
       is_retour: customer?.is_retour === true,
       is_internal_bunches: customer?.bw === INKOOP_BW_INTERNAL_BUNCHES,
+      // XXFOUT ("delete products fouten"): written off in Connect -- a
+      // deletion, not a retour and not a customer.
+      is_deletion: /^XXFOUT/.test(code),
     };
   });
   if (!dispatchLot || !destinations.length) {
