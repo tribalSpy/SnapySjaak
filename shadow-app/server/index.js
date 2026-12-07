@@ -142,6 +142,7 @@ import {
   getInkoopInvoiceLinesBySupplierNames,
   getInkoopMatchRowsByLots,
   getInkoopMatchRowsByInvoices,
+  getInkoopInvoiceLinesOfMatchRow,
   getInkoopErpLines,
   getInkoopInvoiceLines,
   getInkoopIssueStatuses,
@@ -32504,6 +32505,34 @@ async function handleApi(req, res, url) {
       await writeInkoopState(state);
       inkoopCorrectionsCache.clear();
       sendJson(res, 200, { ok: true, link: links[key] || null });
+    } catch (error) {
+      sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
+    }
+    return;
+  }
+
+  // A line the comparison matched (not by hand): its invoice line(s), to
+  // link it by hand to another lot -- the hand link takes it out of the
+  // automatic pairing, its old lot goes back to open.
+  if (url.pathname === "/api/inkoop/matched-row-lines" && req.method === "GET") {
+    if (!requirePermission(res, requestUser, PERMISSIONS.INKOOP_VIEW)) {
+      return;
+    }
+    try {
+      const invoices = String(url.searchParams.get("invoice") || "").split("+").map((value) => value.trim()).filter(Boolean).slice(0, 10);
+      const description = normalizeUkdocsText(url.searchParams.get("description"));
+      const quantity = Number(url.searchParams.get("quantity"));
+      const total = Number(url.searchParams.get("total"));
+      if (!invoices.length || !description) throw new Error("This line has no invoice number or product to find it by.");
+      let lines = await getInkoopInvoiceLinesOfMatchRow({ invoices, description });
+      // One invoice with the product more than once (PISTA OV BLAD 180 @ 0.70
+      // and 180 @ 0.60): the line with this row's pieces and money.
+      if (invoices.length === 1 && lines.length > 1 && Number.isFinite(quantity) && Number.isFinite(total)) {
+        const same = lines.filter((line) => !inkoopValuesDiffer(Number(line.quantity), quantity) && !inkoopValuesDiffer(Number(line.total), total));
+        if (same.length) lines = same.slice(0, 1);
+      }
+      if (!lines.length) throw new Error(`Couldn't find the invoice line of ${description} on ${invoices.join(" + ")}.`);
+      sendJson(res, 200, { lines });
     } catch (error) {
       sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
     }

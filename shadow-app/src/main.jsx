@@ -23384,6 +23384,29 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
       setIssueError(findError.message);
     }
   }
+  // A line the comparison matched, to the right lot: only its invoice
+  // line(s) ticked -- tick the right Connect lot and Link. The hand link takes
+  // it out of the automatic pairing; its old lot goes back to open.
+  async function relinkMatched(line) {
+    setIssueError("");
+    try {
+      const params = new URLSearchParams({ invoice: String(line.invoice_number || ""), description: String(line.description || ""), quantity: String(line.invoice_quantity ?? ""), total: String(line.invoice_total ?? "") });
+      const found = await apiJson(`/api/inkoop/matched-row-lines?${params}`);
+      const next = {};
+      for (const item of found.lines || []) {
+        const issue = {
+          id: `gap_invoice:${item.id}`, issue_type: "gap_invoice", description: item.description || line.description, date: item.invoice_date,
+          detail: { id: item.id, quantity: item.quantity, total: item.total, invoice_date: item.invoice_date, invoice_number: item.invoice_number },
+        };
+        next[pickKey(issue)] = issue;
+      }
+      setPicked(next);
+      const lots = String(line.lot || "").split("+").map((lot) => lot.trim()).filter(Boolean);
+      setFocusNote(`${line.description}: its invoice line is ticked${lots.length ? ` (not lot ${lots.join(" + ")})` : ""} -- tick the right Connect lot and Link. The hand link replaces the automatic match${lots.length ? `; lot ${lots.join(" + ")} goes back to open after the save` : ""}.`);
+    } catch (findError) {
+      setIssueError(findError.message);
+    }
+  }
   const openDrawer = (issue) => setDrawer(issue);
   const issueDay = (issue) => issue.day || inkoopIssueInvoiceDay(issue);
   function openVerifyMenu(event, issue) {
@@ -23839,8 +23862,11 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
                         { label: "➕ Add another invoice line or Connect lot to this link…", onClick: () => addLotToMatched(line) },
                       ],
                     } : {
-                      warning: "⚠ Matched via the data (the comparison paired it) -- not linked by hand, so it can't be unlinked here.",
-                      actions: [{ label: "➕ Add another Connect lot to this line…", onClick: () => addLotToMatched(line) }],
+                      warning: "Matched via the data (the comparison paired it). Wrong lot? Re-link it: a hand link to the right lot replaces this match.",
+                      actions: [
+                        { label: "✂ Re-link to another lot… (frees this lot)", onClick: () => relinkMatched(line) },
+                        { label: "➕ Add another Connect lot to this line…", onClick: () => addLotToMatched(line) },
+                      ],
                     }),
                   });
                 }} />

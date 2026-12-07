@@ -3887,6 +3887,25 @@ export async function getInkoopMatchRowsByInvoices({ from, to, invoices, descrip
   return result.rows;
 }
 
+// The invoice line(s) behind one row of the comparison: its invoice(s) and
+// product (a netted correction "A + B" has a line on each).
+export async function getInkoopInvoiceLinesOfMatchRow({ invoices, description } = {}) {
+  const list = [...new Set((invoices || []).map((value) => String(value || "").trim()).filter(Boolean))];
+  const text = String(description || "").replace(/\s+/g, " ").trim();
+  if (!pool || !list.length || !text) return [];
+  const result = await pool.query(
+    `SELECT l.id, l.invoice_number, to_char(l.invoice_date, 'YYYY-MM-DD') AS invoice_date, l.description,
+       l.quantity::float8 AS quantity, l.unit_price::float8 AS unit_price, l.total::float8 AS total, l.supplier_name
+     FROM inkoop_invoice_lines l
+     WHERE l.invoice_number = ANY($1::text[])
+       AND upper(regexp_replace(btrim(COALESCE(l.description, '')), '\\s+', ' ', 'g')) = upper($2)
+     ORDER BY l.invoice_date, l.invoice_number, l.id
+     LIMIT 50`,
+    [list, text],
+  );
+  return result.rows;
+}
+
 // A processor's invoice lines in a period, by the supplier name on them.
 export async function getInkoopInvoiceLinesBySupplierNames({ from, to, names } = {}) {
   const list = [...new Set((names || []).map((name) => String(name || "").trim()).filter(Boolean))];
