@@ -3980,7 +3980,7 @@ export async function getInkoopCreditPurchaseCandidates(credits) {
 // and any of product, supplier code, PAV / lot and the customers the lot was
 // dispatched to ("Dispatched to : <code>" rows of the dump, stored per lot
 // in inkoop_dispatch_lots). Product and supplier match every word.
-export async function searchInkoopErpLines({ from, to, product, supplier, pav, customerCodes, avcPattern, limit = 500 } = {}) {
+export async function searchInkoopErpLines({ from, to, product, supplier, pav, customerCodes, avcPattern, supplierCodes, limit = 500 } = {}) {
   if (!pool || !from || !to) {
     return { rows: [], truncated: false };
   }
@@ -4004,6 +4004,12 @@ export async function searchInkoopErpLines({ from, to, product, supplier, pav, c
   if (avcPattern) {
     values.push(String(avcPattern));
     conditions.push(`upper(btrim(COALESCE(e.avc, ''))) ~ $${values.length}`);
+  }
+  // Booked under one of these supplier codes (exact, case and spaces at the
+  // ends ignored).
+  if (Array.isArray(supplierCodes)) {
+    values.push(supplierCodes.map((code) => String(code).trim().toUpperCase()));
+    conditions.push(`upper(btrim(COALESCE(e.suppl, ''))) = ANY($${values.length}::text[])`);
   }
   if (Array.isArray(customerCodes)) {
     values.push(customerCodes.map((code) => String(code).toUpperCase()));

@@ -30981,8 +30981,19 @@ async function handleApi(req, res, url) {
       const excludedCodes = inkoopExcludedErpCodes(state);
       const excludedSet = new Set(excludedCodes);
       const handLots = inkoopHandLinkedLots(state);
-      const found = await searchInkoopErpLines({ from, to, avcPattern: "^W[0-9][0-9A-Z]{4}$", limit: 2000 });
-      const rows = (found.rows || []).filter((row) => !handLots.has(String(row.lot).trim()) && !(Number(row.pieces) < 0));
+      // The clock lots (AVC W....) and every lot booked under a BW "N" code
+      // (EC FUD, VIJVER ...: niet berekenen) -- the ones still counted (CEL /
+      // WW clock purchases, a real AVC, an invoiced partij) drop out below.
+      const bwNCodes = Object.entries(state.supplier_bw_map || {}).filter(([, entry]) => entry?.bw === "N").map(([code]) => code);
+      const [found, foundBwN] = await Promise.all([
+        searchInkoopErpLines({ from, to, avcPattern: "^W[0-9][0-9A-Z]{4}$", limit: 2000 }),
+        bwNCodes.length ? searchInkoopErpLines({ from, to, supplierCodes: bwNCodes, limit: 2000 }) : { rows: [], truncated: false },
+      ]);
+      const seenLots = new Set();
+      const rows = [...(found.rows || []), ...(foundBwN.rows || [])]
+        .filter((row) => { const key = `${row.lot}|${row.erp_date}`; if (seenLots.has(key)) return false; seenLots.add(key); return true; })
+        .filter((row) => !handLots.has(String(row.lot).trim()) && !(Number(row.pieces) < 0))
+        .sort((left, right) => String(right.erp_date).localeCompare(String(left.erp_date)) || String(left.lot).localeCompare(String(right.lot)));
       const counted = new Set(excludeInkoopInternalBunchRows(rows, state.supplier_bw_map, excludedCodes, null, handLots));
       const leftOut = rows.filter((row) => !counted.has(row));
       const stored = await getInkoopStoredLotDays(leftOut.map((row) => ({ lot: String(row.lot), date: row.erp_date })), Object.keys(INKOOP_OVERVIEW_STATUS)).catch(() => new Set());
@@ -30999,7 +31010,7 @@ async function handleApi(req, res, url) {
             reason: excludedSet.has(suppl) ? `${suppl} is "not a purchase"` : bw ? `${bwCode} is BW "${bw}"` : "left out of the comparison",
           };
         });
-      sendJson(res, 200, { from, to, truncated: Boolean(found.truncated), lots });
+      sendJson(res, 200, { from, to, truncated: Boolean(found.truncated || foundBwN.truncated), lots });
     } catch (error) {
       sendJson(res, 500, { error: error instanceof Error ? error.message : String(error) });
     }

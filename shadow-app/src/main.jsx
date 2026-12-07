@@ -23883,7 +23883,7 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
                   <button type="button" role="tab" aria-selected={conTab === "others"} className={`ik-chip${conTab === "others" ? " on" : ""}`} onClick={() => chooseConTab("others")}
                     title={`A lot filed under a FloraHolland code or another grower: tick it with this grower's invoice line and Link.${likeLine ? " The ones most like the ticked line come first." : " Tick an invoice line first to see the most alike first."}`}>👥 Other growers <small>{otherLots.length}</small></button>
                   <button type="button" role="tab" aria-selected={conTab === "klok"} className={`ik-chip${conTab === "klok" ? " on" : ""}`} onClick={() => chooseConTab("klok")}
-                    title="Clock lots left out of the comparison (VIJVER / BW N, AVC W…): bought at the clock but booked under a code the comparison leaves out, so they are in no list. Tick one with this grower's invoice line and Link: linked by hand it counts.">⏰ Left out{klokLeftOut?.lots ? <small> {klokLeftOut.lots.length}</small> : null}</button>
+                    title="Lots left out of the comparison: clock lots (AVC W…) and every lot booked under a BW N code (EC FUD, VIJVER…): bought but booked under a code the comparison leaves out, so they are in no list. Tick one with this grower's invoice line and Link: linked by hand it counts.">⏰ Left out{klokLeftOut?.lots ? <small> {klokLeftOut.lots.length}</small> : null}</button>
                   {poolKindFilter}
                 </div>
                 {conTab === "own" && (
@@ -23977,8 +23977,8 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
                         );
                       })}
                       {shown.length > 150 && <div className="muted">… {shown.length - 150} more -- narrow it with the search.</div>}
-                      {!shown.length && <div className="muted">No left-out clock lots in this period.</div>}
-                      {klokLeftOut.truncated && <div className="muted">More than 2000 clock lots in this period: choose a shorter period.</div>}
+                      {!shown.length && <div className="muted">No left-out lots in this period.</div>}
+                      {klokLeftOut.truncated && <div className="muted">More than 2000 lots in this period: choose a shorter period.</div>}
                     </>
                   );
                 })()}
