@@ -32425,13 +32425,20 @@ async function handleApi(req, res, url) {
         // (invoiced again, 600 of 700): what was kept -- received counts it too.
         getInkoopMatchRowsByInvoices({ from: addDaysToIsoDate(date, -10), to: addDaysToIsoDate(date, 10), invoices, description: url.searchParams.get("description") }).catch(() => []),
       ]);
-      const keptLots = [...new Set(kept.flatMap((row) => String(row.lot).split("+").map((value) => value.trim())).filter(Boolean))];
+      // Only the rows of this correction's own brief number (SCHLUMB GEM 4 KL
+      // is on one invoice under FB7CL6A / 6B / 6E ...), and no lot another
+      // correction is linked to already.
+      const pav = normalizeInkoopKey(url.searchParams.get("pav"));
+      const ownKey = normalizeUkdocsText(url.searchParams.get("key"));
+      const otherLinked = new Set(Object.entries(state.correction_lot_links || {}).filter(([key]) => key !== ownKey).flatMap(([, link]) => (link?.lots || []).map(String)));
+      const keptOwn = kept.filter((row) => !pav || !normalizeInkoopKey(row.pav) || normalizeInkoopKey(row.pav) === pav);
+      const keptLots = [...new Set(keptOwn.flatMap((row) => String(row.lot).split("+").map((value) => value.trim())).filter((lot) => lot && !otherLinked.has(lot)))];
       const keptRows = keptLots.length ? await getInkoopTraceLots(keptLots).catch(() => []) : [];
       const keptList = keptRows.map((row) => ({
         lot: String(row.lot), date: String(row.date || row.erp_date || "").slice(0, 10), description: normalizeUkdocsText(row.description),
         pieces: Number(row.pieces) || 0, price: Number(row.price) || 0, value: Math.round((Number(row.t_price) || 0) * 100) / 100,
         pav: normalizeUkdocsText(row.pav), suppl: normalizeInkoopKey(row.suppl),
-        matched: kept.filter((match) => String(match.lot).split("+").map((value) => value.trim()).includes(String(row.lot))).map((match) => `${match.invoice_number} · ${match.invoice_quantity ?? "?"} pcs`).join("; "),
+        matched: keptOwn.filter((match) => String(match.lot).split("+").map((value) => value.trim()).includes(String(row.lot))).map((match) => `${match.invoice_number} · ${match.invoice_quantity ?? "?"} pcs`).join("; "),
       }));
       const own = rows.filter((row) => grower && plain(row.grower) === grower);
       const scored = (own.length ? own : rows.filter((row) => grower && (plain(row.grower).includes(grower) || grower.includes(plain(row.grower)))))

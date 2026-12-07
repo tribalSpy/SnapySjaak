@@ -3870,12 +3870,12 @@ export async function getInkoopMatchRowsByLots({ from, to, lots } = {}) {
 
 // The lots the comparison paired with some invoices' line of one product
 // (a correction's line invoiced again: the lot that was kept).
-export async function getInkoopMatchRowsByInvoices({ from, to, invoices, description } = {}) {
+export async function getInkoopMatchRowsByInvoices({ from, to, invoices, description, pav } = {}) {
   const list = [...new Set((invoices || []).map((value) => String(value || "").trim()).filter(Boolean))];
   const text = String(description || "").replace(/\s+/g, " ").trim();
   if (!pool || !from || !to || !list.length || !text) return [];
   const result = await pool.query(
-    `SELECT to_char(m.match_date, 'YYYY-MM-DD') AS match_date, m.list, m.lot, m.invoice_number, m.description,
+    `SELECT to_char(m.match_date, 'YYYY-MM-DD') AS match_date, m.list, m.lot, m.pav, m.invoice_number, m.description,
        m.invoice_quantity::float8 AS invoice_quantity, m.erp_quantity::float8 AS erp_quantity, m.erp_total::float8 AS erp_total
      FROM inkoop_match_rows m
      WHERE m.match_date >= $1::date AND m.match_date <= $2::date AND m.lot <> ''

@@ -30361,7 +30361,12 @@ function InkoopConnectCheck({ check, code, quantity, price }) {
   );
 }
 
-function InkoopRetourStatusBadge({ status }) {
+function InkoopRetourStatusBadge({ status, noLot = false }) {
+  // No Connect lot found or linked at all: no dispatch can be known --
+  // link its lot first (click the line).
+  if (noLot && status === "no_dispatch_data") {
+    return <span className="ukdocs-status-badge muted" title="No Connect lot found for it (no lot with its brief number) and none linked: link its lot -- click the line -- and its dispatch shows">No Connect lot</span>;
+  }
   const tone = status === "confirmed_return" || status === "credited" || status === "no_return_expected" || status === "no_change" || status === "price_corrected" ? "success"
     : status === "no_dispatch_data" ? "muted"
     : "danger";
@@ -31712,7 +31717,7 @@ function IkCorrectionLineMenu({ menu, onClose, onOpenTrackTrace, onChanged }) {
   useEffect(() => {
     if (!menuItem?.link_key || !menuGrower) return undefined;
     let cancelled = false;
-    const params = new URLSearchParams({ date: String(menuItem.invoice_date || "").slice(0, 10), grower: menuGrower, description: menuItem.description || "", pieces: String(menuItem.returned || menuItem.credited || ""), invoices: (menuItem.invoice_numbers || [menuItem.invoice_number]).filter(Boolean).join(",") });
+    const params = new URLSearchParams({ date: String(menuItem.invoice_date || "").slice(0, 10), grower: menuGrower, description: menuItem.description || "", pieces: String(menuItem.returned || menuItem.credited || ""), invoices: (menuItem.invoice_numbers || [menuItem.invoice_number]).filter(Boolean).join(","), pav: menuItem.pav || "", key: menuItem.link_key || "" });
     apiJson(`/api/inkoop/corrections/lot-candidates?${params}`)
       .then((payload) => { if (!cancelled) setCandidates(payload); })
       .catch((loadError) => { if (!cancelled) setCandidates({ error: loadError.message, lots: [] }); });
@@ -32038,7 +32043,7 @@ function InkoopDestinationsTab({ onOpenTrackTrace }) {
                   <td><strong>{item.over_invoiced ? `+${item.over_invoiced} paid too much` : item.returned || 0}</strong></td>
                   <td>{item.retour_pieces || 0}</td>
                   <td>{formatInkoopEuro(item.total)}</td>
-                  <td><InkoopRetourStatusBadge status={item.status} /></td>
+                  <td><InkoopRetourStatusBadge status={item.status} noLot={!(item.lot_numbers || []).length} /></td>
                   <td><IkDestinations destinations={item.lots.flatMap((lot) => lot.destinations)} /></td>
                   <td><IkFollowupState followup={item.followup} settings={settings} /></td>
                   <td><button type="button" className="link-button" onClick={(event) => { event.stopPropagation(); openFollow(event, ikCorrectionFollowupItem(item), `${item.description || item.pav} · ${item.invoice_number}`); }}>Follow ▾</button></td>
