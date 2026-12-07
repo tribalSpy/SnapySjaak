@@ -31712,7 +31712,7 @@ function IkCorrectionLineMenu({ menu, onClose, onOpenTrackTrace, onChanged }) {
   useEffect(() => {
     if (!menuItem?.link_key || !menuGrower) return undefined;
     let cancelled = false;
-    const params = new URLSearchParams({ date: String(menuItem.invoice_date || "").slice(0, 10), grower: menuGrower, description: menuItem.description || "", pieces: String(menuItem.returned || menuItem.credited || "") });
+    const params = new URLSearchParams({ date: String(menuItem.invoice_date || "").slice(0, 10), grower: menuGrower, description: menuItem.description || "", pieces: String(menuItem.returned || menuItem.credited || ""), invoices: (menuItem.invoice_numbers || [menuItem.invoice_number]).filter(Boolean).join(",") });
     apiJson(`/api/inkoop/corrections/lot-candidates?${params}`)
       .then((payload) => { if (!cancelled) setCandidates(payload); })
       .catch((loadError) => { if (!cancelled) setCandidates({ error: loadError.message, lots: [] }); });
@@ -31770,10 +31770,25 @@ function IkCorrectionLineMenu({ menu, onClose, onOpenTrackTrace, onChanged }) {
               <input value={lots} onChange={(event) => setLots(event.target.value)} placeholder="e.g. 44990155" />
             </label>
             <div className="ik-corr-candidates">
-              <span className="muted">Suggested -- {grower}'s lots sent to retour around {fustOverviewDate(day)} (click to use):</span>
+              <span className="muted" title="Received = all that came in for this line. Credited pieces = received − invoiced again: link only the retour lot and the rest looks paid too much.">
+                Link <strong>all that came in</strong>: the lot kept{item.reissued ? ` (${item.reissued} invoiced again)` : ""} + the lot(s) sent back -- received {item.original ? `should be ${item.original}` : ""}.
+              </span>
+              {(candidates?.kept || []).length ? <span className="muted">Kept -- already matched to this line:</span> : null}
+              {(candidates?.kept || []).map((lot) => {
+                const chosen = lotList.includes(String(lot.lot));
+                return (
+                  <button key={`k${lot.lot}`} type="button" className={`ik-corr-cand best${chosen ? " chosen" : ""}`} onClick={() => useLot(String(lot.lot))}
+                    title={`Lot ${lot.lot} · ${lot.pieces} pcs @ ${formatInkoopEuro(lot.price)} · lev. ${lot.suppl || "–"} · partij ${lot.pav || "–"}\nMatched to ${lot.matched}`}>
+                    <span>{chosen ? "✓" : "+"} {fustOverviewDate(lot.date)} · <strong>{lot.description}</strong></span>
+                    <span>Lot {lot.lot} · {lot.pieces} pcs · {formatInkoopEuro(lot.value)} · matched to {lot.matched}</span>
+                  </button>
+                );
+              })}
+              <span className="muted">Sent to retour -- {grower}'s lots around {fustOverviewDate(day)}:</span>
               {!candidates && <span className="muted">Loading…</span>}
               {candidates?.error && <span className="money-loss">{candidates.error}</span>}
               {candidates && !candidates.error && !candidates.lots.length && <span className="muted">None found (±10 days) -- type the lot number.</span>}
+              {lotList.length > 0 && <span className="muted">Chosen: {lotList.join(" + ")}</span>}
               {(candidates?.lots || []).map((lot) => {
                 const chosen = lotList.includes(String(lot.lot));
                 return (

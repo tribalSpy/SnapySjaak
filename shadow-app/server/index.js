@@ -141,6 +141,7 @@ import {
   getInkoopInvoiceLinesDetailByIds,
   getInkoopInvoiceLinesBySupplierNames,
   getInkoopMatchRowsByLots,
+  getInkoopMatchRowsByInvoices,
   getInkoopErpLines,
   getInkoopInvoiceLines,
   getInkoopIssueStatuses,
@@ -32417,7 +32418,21 @@ async function handleApi(req, res, url) {
       const pieces = Number(url.searchParams.get("pieces")) || 0;
       const words = String(url.searchParams.get("description") || "").toUpperCase().split(/[^A-Z0-9]+/).filter((word) => word.length >= 3);
       const state = await readInkoopState();
-      const rows = await inkoopRetourDispatchRows(state, { from: addDaysToIsoDate(date, -10), to: addDaysToIsoDate(date, 10) });
+      const invoices = String(url.searchParams.get("invoices") || "").split(/[\s,]+/).filter(Boolean).slice(0, 10);
+      const [rows, kept] = await Promise.all([
+        inkoopRetourDispatchRows(state, { from: addDaysToIsoDate(date, -10), to: addDaysToIsoDate(date, 10) }),
+        // The lot(s) the comparison paired with this correction's own line
+        // (invoiced again, 600 of 700): what was kept -- received counts it too.
+        getInkoopMatchRowsByInvoices({ from: addDaysToIsoDate(date, -10), to: addDaysToIsoDate(date, 10), invoices, description: url.searchParams.get("description") }).catch(() => []),
+      ]);
+      const keptLots = [...new Set(kept.flatMap((row) => String(row.lot).split("+").map((value) => value.trim())).filter(Boolean))];
+      const keptRows = keptLots.length ? await getInkoopTraceLots(keptLots).catch(() => []) : [];
+      const keptList = keptRows.map((row) => ({
+        lot: String(row.lot), date: String(row.date || row.erp_date || "").slice(0, 10), description: normalizeUkdocsText(row.description),
+        pieces: Number(row.pieces) || 0, price: Number(row.price) || 0, value: Math.round((Number(row.t_price) || 0) * 100) / 100,
+        pav: normalizeUkdocsText(row.pav), suppl: normalizeInkoopKey(row.suppl),
+        matched: kept.filter((match) => String(match.lot).split("+").map((value) => value.trim()).includes(String(row.lot))).map((match) => `${match.invoice_number} · ${match.invoice_quantity ?? "?"} pcs`).join("; "),
+      }));
       const own = rows.filter((row) => grower && plain(row.grower) === grower);
       const scored = (own.length ? own : rows.filter((row) => grower && (plain(row.grower).includes(grower) || grower.includes(plain(row.grower)))))
         .map((row) => {
@@ -32438,7 +32453,8 @@ async function handleApi(req, res, url) {
         })
         .filter((row) => row.lot)
         .sort((left, right) => right.score - left.score || left.date.localeCompare(right.date));
-      sendJson(res, 200, { lots: scored.slice(0, 12), total: scored.length });
+      const keptSet = new Set(keptList.map((lot) => lot.lot));
+      sendJson(res, 200, { kept: keptList, lots: scored.filter((row) => !keptSet.has(String(row.lot))).slice(0, 12), total: scored.length });
     } catch (error) {
       sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
     }
