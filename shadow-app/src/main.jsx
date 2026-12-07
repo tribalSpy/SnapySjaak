@@ -31749,7 +31749,15 @@ function IkCorrectionLineMenu({ menu, onClose, onOpenTrackTrace, onChanged }) {
   return (
     <>
       <div className="ik-menu-backdrop" onClick={onClose} role="presentation" style={{ position: "fixed", inset: 0, zIndex: 60 }} />
-      <div className="ik-popover" role="dialog" aria-label="Correction" style={{ left, top }}>
+      <div className="ik-popover" role="dialog" aria-label="Correction" style={{ left, top, maxHeight: "calc(100vh - 16px)", overflowY: "auto" }}
+        ref={(node) => {
+          // Always whole on the screen: moved up when its bottom would fall
+          // below the window (the Close button out of sight).
+          if (!node) return;
+          const box = node.getBoundingClientRect();
+          if (box.bottom > window.innerHeight - 8) node.style.top = `${Math.max(8, window.innerHeight - 8 - box.height)}px`;
+        }}>
+        <button type="button" className="link-button ik-popover-x" onClick={onClose} aria-label="Close" title="Close">✕</button>
         <strong>{item.description || item.pav} · {item.invoice_number}</strong>
         <div className="muted">
           {grower || "?"} · {fustOverviewDate(day)}<br />

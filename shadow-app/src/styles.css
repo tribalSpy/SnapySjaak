@@ -5869,3 +5869,6 @@ table.data-table.balance-table.ik-table.ik-inv-invoices td:nth-child(n+7), table
 .ik-corr-cand span:last-child { opacity: 0.75; font-size: 0.75rem; }
 .ik-corr-cand.best { border-color: #4fbf8f; }
 .ik-corr-cand.chosen { background: rgba(79, 191, 143, 0.18); border-color: #4fbf8f; }
+
+/* A popover's ✕: always at its top right */
+.ik-popover-x { position: absolute; top: 6px; right: 8px; font-size: 1rem; text-decoration: none; }
