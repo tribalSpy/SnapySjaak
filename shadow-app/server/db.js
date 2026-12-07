@@ -3849,6 +3849,25 @@ export async function getInkoopInvoiceLinesDetailByIds(ids) {
   return result.rows;
 }
 
+// The comparison's rows of some Connect lots: how each lot was matched to its
+// purchase invoice (a row may hold several lots, "A + B").
+export async function getInkoopMatchRowsByLots({ from, to, lots } = {}) {
+  const list = [...new Set((lots || []).map((lot) => String(lot || "").trim()).filter(Boolean))];
+  if (!pool || !from || !to || !list.length) return [];
+  const result = await pool.query(
+    `SELECT to_char(m.match_date, 'YYYY-MM-DD') AS match_date, m.list, m.lot, m.invoice_number, m.supplier_code, m.supplier_name, m.description,
+       m.invoice_quantity::float8 AS invoice_quantity, m.invoice_price::float8 AS invoice_price, m.invoice_total::float8 AS invoice_total,
+       m.erp_quantity::float8 AS erp_quantity, m.erp_price::float8 AS erp_price, m.erp_total::float8 AS erp_total, m.note
+     FROM inkoop_match_rows m
+     WHERE m.match_date >= $1::date AND m.match_date <= $2::date AND m.lot <> ''
+       AND regexp_split_to_array(m.lot, '\\s*\\+\\s*') && $3::text[]
+     ORDER BY m.match_date
+     LIMIT 500`,
+    [from, to, list],
+  );
+  return result.rows;
+}
+
 // A processor's invoice lines in a period, by the supplier name on them.
 export async function getInkoopInvoiceLinesBySupplierNames({ from, to, names } = {}) {
   const list = [...new Set((names || []).map((name) => String(name || "").trim()).filter(Boolean))];

@@ -18718,10 +18718,100 @@ function IkMatchStack({ match, width = 120 }) {
 // Processors (Koning paints our flowers): per processor, the period's
 // balance -- flowers sent (dispatch, our purchase value) + the work invoiced
 // (its lines linked by hand to the lots back) against the lots back.
+// One processing invoice opened: the whole road of its flowers -- bought
+// (lot + the grower's invoice it was matched to), sent to the processor,
+// back as new lots in Connect -- with the work and the result per lot.
+const IK_PROCESSING_LIST_LABEL = {
+  matched_ok: "✓ matched", matched_mismatch: "⚠ figures differ", only_in_invoice: "✗ only on invoice", only_in_erp: "✗ only in Connect",
+  supplier_not_linked: "✗ grower not linked", ambiguous_matches: "? ambiguous",
+};
+
+function IkProcessingBatchDetail({ batch, processor }) {
+  const pcs = (value) => `${Math.round(Number(value) || 0).toLocaleString("nl-NL")} pcs`;
+  const euro = (value) => formatInkoopEuro(Number(value) || 0);
+  const signed = (value) => `${value >= 0 ? "+" : "−"}${formatInkoopEuro(Math.abs(value))}`;
+  const price = (value) => `€${(Number(value) || 0).toLocaleString("nl-NL", { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`;
+  const lines = batch.lines || [];
+  const workPieces = lines.reduce((sum, line) => sum + (Number(line.quantity) || 0), 0);
+  return (
+    <div className="ik-proc-batch">
+      <div className="ik-proc-sum">
+        <span>Connect {euro(batch.connect)}</span><span>−</span>
+        <span>(our flowers {euro(batch.flowers)}</span><span>+</span><span>work {batch.invoice ? euro(batch.work) : "?"})</span><span>=</span>
+        <strong className={!batch.final ? "muted" : batch.result >= 0 ? "money-ok" : "money-loss"}>{batch.final ? signed(batch.result) : "not final"}</strong>
+        <span className="muted">· {pcs(batch.pieces)} back · cost {batch.pieces ? price(batch.cost / batch.pieces) : "–"}/pc vs Connect {batch.pieces ? price(batch.connect / batch.pieces) : "–"}/pc</span>
+      </div>
+
+      <h5>+ Work · {processor}'s invoice {batch.invoice || <span className="muted">not linked yet</span>}</h5>
+      {lines.length ? (
+        <table className="data-table ik-table ik-proc-table">
+          <thead><tr><th>Date</th><th>Invoice</th><th>Line</th><th>Qty</th><th>Price</th><th>Total</th></tr></thead>
+          <tbody>
+            {lines.map((line) => (
+              <tr key={line.id}><td>{fustOverviewDate(line.invoice_date)}</td><td>{line.invoice_number}</td><td>{line.description}</td><td>{pcs(line.quantity)}</td><td>{price(line.unit_price)}</td><td>{euro(line.total)}</td></tr>
+            ))}
+            <tr className="ik-proc-total"><td colSpan={3}>Work</td><td>{pcs(workPieces)}</td><td>{workPieces ? price(batch.work / workPieces) : ""}</td><td>{euro(batch.work)}</td></tr>
+          </tbody>
+        </table>
+      ) : <div className="muted">No work invoice linked to these lots yet: link the processor's line(s) to them in Track &amp; Trace.</div>}
+
+      <h5>↙ Lots back in Connect ({batch.lots.length}) and where their flowers came from</h5>
+      {batch.lots.map((lot) => (
+        <div key={lot.lot} className="ik-proc-lot">
+          <table className="data-table ik-table ik-proc-table">
+            <thead><tr><th>Back</th><th>Lot</th><th>Product</th><th>Pieces</th><th>Connect price</th><th>Connect</th><th>Flowers</th><th>Work</th><th>Cost</th><th>Result</th></tr></thead>
+            <tbody>
+              <tr>
+                <td>{fustOverviewDate(lot.date)}</td>
+                <td><strong>{lot.lot}</strong> <IkLotKind t={lot.t} /></td>
+                <td>{lot.description}</td>
+                <td>{pcs(lot.pieces)}</td>
+                <td>{price(lot.price)}</td>
+                <td>{euro(lot.value)}</td>
+                <td>{euro(lot.flowers)}{lot.flowers_missing ? <span className="money-loss" title={`${pcs(lot.flowers_missing)} not found among the lots sent in the period`}> ?</span> : null}</td>
+                <td title={lot.pair_lots?.length > 1 ? `The linked work spread over ${lot.pair_lots.join(", ")} by pieces` : ""}>{lot.work === null ? "?" : euro(lot.work)}</td>
+                <td>{lot.work === null ? "–" : euro(lot.flowers + lot.work)}</td>
+                <td className={lot.result === null ? "muted" : lot.result >= 0 ? "money-ok" : "money-loss"}>{lot.result === null ? "not final" : signed(lot.result)}</td>
+              </tr>
+            </tbody>
+          </table>
+          {lot.from?.length ? (
+            <table className="data-table ik-table ik-proc-table ik-proc-from">
+              <thead><tr><th>← Our flowers</th><th>Bought lot</th><th>Product</th><th>Grower</th><th>Lot in Connect</th><th>Sent to {processor}</th><th>Used here</th><th>Purchase invoice</th></tr></thead>
+              <tbody>
+                {lot.from.map((part, index) => (
+                  <tr key={`${part.lot}-${index}`}>
+                    <td>{fustOverviewDate(part.date)}</td>
+                    <td><strong>{part.lot}</strong></td>
+                    <td>{part.description}</td>
+                    <td>{part.suppl}</td>
+                    <td title="The whole lot as bought in Connect">{pcs(part.lot_pieces)} @ {price(part.lot_price)} = {euro(part.lot_value)}</td>
+                    <td title={(part.dispatches || []).map((item) => `${item.code}: ${item.pieces} pcs`).join("\n")}>{pcs(part.sent_pieces)} · {euro(part.sent_value)}{(part.dispatches || []).length > 1 ? <span className="muted"> (+{part.dispatches.length - 1} other dest.)</span> : null}</td>
+                    <td><strong>{pcs(part.pieces)}</strong> @ {price(part.per_piece)} = {euro(part.value)}</td>
+                    <td>
+                      {(part.purchase || []).length ? part.purchase.slice(0, 3).map((row, rowIndex) => (
+                        <div key={rowIndex} title={`${row.description}\nInvoice ${pcs(row.invoice_quantity)} @ ${price(row.invoice_price)} = ${euro(row.invoice_total)}\nConnect ${pcs(row.erp_quantity)} @ ${price(row.erp_price)} = ${euro(row.erp_total)}${row.lot !== part.lot ? `\nRow lots: ${row.lot}` : ""}`}>
+                          {IK_PROCESSING_LIST_LABEL[row.list] || row.list} · {row.invoice || "–"} · {row.supplier}{row.invoice_quantity ? ` · ${pcs(row.invoice_quantity)} @ ${price(row.invoice_price)} = ${euro(row.invoice_total)}` : ""}
+                        </div>
+                      )) : <span className="muted">not in the comparison</span>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : <div className="muted ik-proc-from">← No lot sent to {processor} found for these flowers in the period (first sent, first back).</div>}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function IkProcessingCard({ from, to, onlyNames = null, reloadKey = "", fits = null }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   const [open, setOpen] = useState("");
+  // One invoice (batch) opened for its detail.
+  const [openBatch, setOpenBatch] = useState("");
   // The lists: the first 12, the rest on a click; the work still to link folded.
   const [showAll, setShowAll] = useState({});
   useEffect(() => {
@@ -18780,13 +18870,17 @@ Not counted yet: ${pending.length} batch(es) without the work linked (or flowers
               <div className="ik-processing-detail">
                 {!!(item.batches || []).length && (
                   <div className="ik-processing-batches">
-                    <h4 title="Our flowers matched to the lots back in date order (first sent, first back)">Per invoice</h4>
+                    <h4 title="Our flowers matched to the lots back in date order (first sent, first back)">Per invoice <span className="muted">· click a row for the detail</span></h4>
                     <table className="data-table ik-table">
                       <thead><tr><th>Invoice</th><th>Lots back</th><th>Pieces</th><th>Flowers</th><th>Work</th><th>Cost</th><th>Connect</th><th>Result</th></tr></thead>
                       <tbody>
-                        {item.batches.map((batch) => (
-                          <tr key={batch.invoice || "none"} title={batch.lots.map((lot) => `${fustOverviewDate(lot.date)} Lot ${lot.lot} ${lot.description}: ${lot.pieces} pcs, Connect ${formatInkoopEuro(lot.value)}, flowers ${formatInkoopEuro(lot.flowers)}${lot.from.length ? ` (from ${lot.from.map((part) => `${part.lot} ${part.pieces} @ ${part.per_piece}`).join(", ")})` : ""}`).join("\n")}>
-                            <td>{batch.invoice ? <>{fustOverviewDate(batch.invoice_date)} · {batch.invoice}</> : <span className="muted">no work linked yet</span>}</td>
+                        {item.batches.map((batch) => {
+                          const batchKey = `${item.name}|${batch.invoice || "none"}`;
+                          const batchOpen = openBatch === batchKey;
+                          return (
+                          <Fragment key={batch.invoice || "none"}>
+                          <tr className={`ik-proc-row${batchOpen ? " open" : ""}`} onClick={() => setOpenBatch(batchOpen ? "" : batchKey)} aria-expanded={batchOpen} title={batch.lots.map((lot) => `${fustOverviewDate(lot.date)} Lot ${lot.lot} ${lot.description}: ${lot.pieces} pcs, Connect ${formatInkoopEuro(lot.value)}, flowers ${formatInkoopEuro(lot.flowers)}${lot.from.length ? ` (from ${lot.from.map((part) => `${part.lot} ${part.pieces} @ ${part.per_piece}`).join(", ")})` : ""}`).join("\n")}>
+                            <td>{batchOpen ? "▾ " : "▸ "}{batch.invoice ? <>{fustOverviewDate(batch.invoice_date)} · {batch.invoice}</> : <span className="muted">no work linked yet</span>}</td>
                             <td>{batch.lots.length} ({[...new Set(batch.lots.map((lot) => fustOverviewDate(lot.date)))].join(", ")})</td>
                             <td>{pcs(batch.pieces)}</td>
                             <td>{formatInkoopEuro(batch.flowers)}{batch.flowers_missing ? <span className="money-loss" title="Not all its flowers found among the lots sent in the period"> ?</span> : null}</td>
@@ -18795,7 +18889,10 @@ Not counted yet: ${pending.length} batch(es) without the work linked (or flowers
                             <td>{formatInkoopEuro(batch.connect)}</td>
                             <td className={!batch.final ? "muted" : batch.result >= 0 ? "money-ok" : "money-loss"}>{batch.final ? `${batch.result >= 0 ? "+" : "−"}${formatInkoopEuro(Math.abs(batch.result))}` : "not final"}</td>
                           </tr>
-                        ))}
+                          {batchOpen && <tr className="ik-proc-detail-row"><td colSpan={8}><IkProcessingBatchDetail batch={batch} processor={item.name} /></td></tr>}
+                          </Fragment>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>

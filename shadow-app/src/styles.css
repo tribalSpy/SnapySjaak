@@ -5845,3 +5845,16 @@ table.data-table.balance-table.ik-table.ik-inv-invoices td:nth-child(n+7), table
 .ik-processing-batches table { width: auto; font-size: 0.8rem; }
 /* The sidebar's name in the middle: clear of the fixed ☰ button (top left). */
 .sidebar-brand { text-align: center; padding: 0 0 0 44px; }
+
+/* 🎨 Processing: an invoice opened for its detail */
+.ik-processing .ik-proc-row { cursor: pointer; }
+.ik-processing .ik-proc-row:hover td, .ik-processing .ik-proc-row.open td { background: rgba(79, 140, 255, 0.08); }
+.ik-processing .ik-proc-detail-row > td { padding: 6px 10px 12px; white-space: normal; }
+.ik-proc-batch h5 { margin: 10px 0 4px; font-size: 0.86rem; }
+.ik-proc-sum { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; font-size: 0.9rem; }
+.ik-proc-table { width: auto; font-size: 0.82rem; margin-bottom: 4px; }
+.ik-proc-table th, .ik-proc-table td { padding: 3px 8px; }
+.ik-proc-total td { font-weight: 600; }
+.ik-proc-lot { margin: 6px 0 10px; padding-left: 8px; border-left: 3px solid rgba(79, 191, 143, 0.5); }
+.ik-proc-from { margin-left: 18px; }
+.ik-proc-from td > div + div { margin-top: 2px; }

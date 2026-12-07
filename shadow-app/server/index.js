@@ -140,6 +140,7 @@ import {
   getInkoopErpLotsBySuppliers,
   getInkoopInvoiceLinesDetailByIds,
   getInkoopInvoiceLinesBySupplierNames,
+  getInkoopMatchRowsByLots,
   getInkoopErpLines,
   getInkoopInvoiceLines,
   getInkoopIssueStatuses,
@@ -30819,7 +30820,9 @@ async function handleApi(req, res, url) {
           if (!day || day < from || day > to) continue;
           const pieces = (Array.isArray(lot.dispatches) ? lot.dispatches : []).filter((item) => out.has(normalizeInkoopKey(item?.code))).reduce((sum, item) => sum + (Number(item?.pieces) || 0), 0);
           if (!pieces) continue;
-          sent.push({ lot: String(lot.lot), date: day, description: normalizeUkdocsText(lot.description), suppl: normalizeInkoopKey(lot.suppl), pieces, value: round(inkoopDispatchValueShare(lot, pieces)) });
+          sent.push({ lot: String(lot.lot), date: day, description: normalizeUkdocsText(lot.description), suppl: normalizeInkoopKey(lot.suppl), pieces, value: round(inkoopDispatchValueShare(lot, pieces)),
+            lot_pieces: Number(lot.pieces) || 0, lot_price: Number(lot.price) || 0, lot_value: round(lot.t_price),
+            dispatches: (Array.isArray(lot.dispatches) ? lot.dispatches : []).map((item) => ({ code: normalizeInkoopKey(item?.code), pieces: Number(item?.pieces) || 0 })).filter((item) => item.code && item.pieces) });
         }
         const back = backLots.filter((lot) => (processor.return_codes || []).includes(lot.suppl))
           .map((lot) => ({ lot: lot.lot, date: lot.date, description: normalizeUkdocsText(lot.description), suppl: lot.suppl, t: lot.t || "", pieces: Number(lot.pieces) || 0, price: Number(lot.price) || 0, value: round(lot.t_price) }));
@@ -30831,6 +30834,13 @@ async function handleApi(req, res, url) {
         // by hand yet (its name from the lines already linked).
         const names = [...new Set(feeLines.map((line) => line.supplier_name).filter(Boolean))];
         const openLines = (await getInkoopInvoiceLinesBySupplierNames({ from, to: backTo, names })).filter((line) => !handLineIds.has(String(line.id)));
+        // How each lot sent was bought: its row in the comparison (the grower's
+        // invoice it was matched to), up to two weeks before.
+        const purchaseRows = await getInkoopMatchRowsByLots({ from: addDaysToIsoDate(from, -14), to: backTo, lots: sent.map((lot) => lot.lot) });
+        const purchaseOf = (lotNumber) => purchaseRows.filter((row) => String(row.lot).split("+").map((value) => value.trim()).includes(lotNumber))
+          .map((row) => ({ date: row.match_date, list: row.list, lot: row.lot, invoice: row.invoice_number, supplier: row.supplier_name || row.supplier_code, description: row.description,
+            invoice_quantity: row.invoice_quantity, invoice_price: row.invoice_price, invoice_total: row.invoice_total, erp_quantity: row.erp_quantity, erp_price: row.erp_price, erp_total: row.erp_total }));
+        const sentByLot = new Map(sent.map((lot) => [lot.lot, lot]));
         const sum = (list, key) => round(list.reduce((total, item) => total + (Number(item[key]) || 0), 0));
         const sentValue = sum(sent, "value");
         const backValue = sum(back, "value");
@@ -30866,7 +30876,24 @@ async function handleApi(req, res, url) {
           const key = invoices.length ? invoices.join(" + ") : "";
           const batch = batches.get(key) || { invoice: key, invoice_date: lines.map((line) => line.invoice_date).sort()[0] || "", lots: [], line_ids: new Set(), pieces: 0, connect: 0, flowers: 0, flowers_missing: 0, work: 0 };
           const flowers = flowersOf.get(lot.lot) || { cost: 0, missing: lot.pieces, from: [] };
-          batch.lots.push({ lot: lot.lot, date: lot.date, description: lot.description, pieces: lot.pieces, value: lot.value, flowers: round(flowers.cost), from: flowers.from });
+          // Its share of the work: the linked lines' money spread over the
+          // pair's lots by pieces.
+          const pairLots = pair ? back.filter((entry) => (pair.lots || []).some((value) => String(value).trim() === entry.lot)) : [];
+          const pairPieces = pairLots.reduce((total, entry) => total + entry.pieces, 0);
+          const pairWork = lines.reduce((total, line) => total + (Number(line.total) || 0), 0);
+          const work = pair && pairPieces ? (pairWork * lot.pieces) / pairPieces : 0;
+          batch.lots.push({
+            lot: lot.lot, date: lot.date, description: lot.description, t: lot.t, pieces: lot.pieces, price: lot.price, value: lot.value,
+            flowers: round(flowers.cost), flowers_missing: round(flowers.missing), work: pair ? round(work) : null,
+            result: pair ? round(lot.value - flowers.cost - work) : null,
+            pair_lots: pairLots.map((entry) => entry.lot), pair_line_ids: pair ? (pair.invoice_line_ids || []).map(String) : [],
+            from: flowers.from.map((part) => {
+              const origin = sentByLot.get(part.lot) || {};
+              return { ...part, value: round(part.pieces * part.per_piece), date: origin.date || "", description: origin.description || "", suppl: origin.suppl || "",
+                lot_pieces: origin.lot_pieces || 0, lot_price: origin.lot_price || 0, lot_value: origin.lot_value || 0, sent_pieces: origin.pieces || 0, sent_value: origin.value || 0,
+                dispatches: origin.dispatches || [], purchase: purchaseOf(part.lot) };
+            }),
+          });
           batch.pieces += lot.pieces;
           batch.connect += lot.value;
           batch.flowers += flowers.cost;
@@ -30879,6 +30906,7 @@ async function handleApi(req, res, url) {
           const cost = round(batch.flowers + work);
           return {
             invoice: batch.invoice, invoice_date: batch.invoice_date, lots: batch.lots, pieces: round(batch.pieces),
+            lines: [...batch.line_ids].map((id) => lineById.get(id)).filter(Boolean),
             connect: round(batch.connect), flowers: round(batch.flowers), work, cost,
             result: round(batch.connect - cost),
             // No work linked (its invoice still to come), or not all its
