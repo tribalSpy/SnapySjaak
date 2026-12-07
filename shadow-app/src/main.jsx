@@ -22781,6 +22781,9 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
   const [showKlokLeftOut, setShowKlokLeftOut] = useState(false);
   const [klokLeftOut, setKlokLeftOut] = useState(null);
   const [klokSearch, setKlokSearch] = useState("");
+  // ⏰ Left out: the XPAK lots (hundreds, our own packing) hidden unless ticked.
+  const [klokShowXpak, setKlokShowXpak] = useState(() => { try { return window.localStorage.getItem("ik-left-out-xpak") === "1"; } catch { return false; } });
+  const toggleKlokXpak = (value) => { setKlokShowXpak(value); try { window.localStorage.setItem("ik-left-out-xpak", value ? "1" : "0"); } catch { /* private mode */ } };
   useEffect(() => {
     if (!showKlokLeftOut) return undefined;
     let cancelled = false;
@@ -23883,7 +23886,7 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
                   <button type="button" role="tab" aria-selected={conTab === "others"} className={`ik-chip${conTab === "others" ? " on" : ""}`} onClick={() => chooseConTab("others")}
                     title={`A lot filed under a FloraHolland code or another grower: tick it with this grower's invoice line and Link.${likeLine ? " The ones most like the ticked line come first." : " Tick an invoice line first to see the most alike first."}`}>👥 Other growers <small>{otherLots.length}</small></button>
                   <button type="button" role="tab" aria-selected={conTab === "klok"} className={`ik-chip${conTab === "klok" ? " on" : ""}`} onClick={() => chooseConTab("klok")}
-                    title="Lots left out of the comparison: clock lots (AVC W…) and every lot booked under a BW N code (EC FUD, VIJVER…): bought but booked under a code the comparison leaves out, so they are in no list. Tick one with this grower's invoice line and Link: linked by hand it counts.">⏰ Left out{klokLeftOut?.lots ? <small> {klokLeftOut.lots.length}</small> : null}</button>
+                    title="Lots left out of the comparison: clock lots (AVC W…) and every lot booked under a BW N code (EC FUD, VIJVER…): bought but booked under a code the comparison leaves out, so they are in no list. Tick one with this grower's invoice line and Link: linked by hand it counts.">⏰ Left out{klokLeftOut?.lots ? <small> {klokLeftOut.lots.filter((lot) => klokShowXpak || !lot.xpak).length}</small> : null}</button>
                   {poolKindFilter}
                 </div>
                 {conTab === "own" && (
@@ -23947,12 +23950,19 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
                   if (!klokLeftOut) return <div className="muted">Loading…</div>;
                   if (klokLeftOut.error) return <div className="notice danger">{klokLeftOut.error}</div>;
                   const words = klokSearch.trim().toUpperCase().split(/\s+/).filter(Boolean);
+                  const xpakCount = klokLeftOut.lots.filter((lot) => lot.xpak).length;
                   const shown = klokLeftOut.lots
+                    .filter((lot) => klokShowXpak || !lot.xpak)
                     .filter((lot) => !hiddenKeys[`lot:${lot.lot}`])
                     .filter((lot) => { const text = `${lot.lot} ${lot.description} ${lot.pav} ${lot.suppl} ${lot.avc} ${lot.transp} ${lot.pieces} ${lot.price}`.toUpperCase(); return words.every((word) => text.includes(word)); });
                   return (
                     <>
                       <div className="ik-side-head">
+                        {xpakCount > 0 && (
+                          <label className="ik-check-chip" title="The lots booked under XPAK (XPAK, XPAK1 …): our own packing, hidden unless ticked">
+                            <input type="checkbox" checked={klokShowXpak} onChange={(event) => toggleKlokXpak(event.target.checked)} /> 📦 XPAK <small>{xpakCount}</small>
+                          </label>
+                        )}
                         <input className="ik-side-search" value={klokSearch} placeholder="Search…" onChange={(event) => setKlokSearch(event.target.value)} title="Product, lot, partij, codes, pieces, price -- every word" />
                       </div>
                       {shown.slice(0, 150).map((lot) => {
