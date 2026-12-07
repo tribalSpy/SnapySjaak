@@ -13373,7 +13373,9 @@ async function storeInkoopDaySummaryFromBundle(bundle, fingerprint) {
 // Which build of the stored issues (a change to buildInkoopDayIssues /
 // their storage: up one, and every day gets them again -- on first read or
 // in the background).
-const INKOOP_ISSUES_STORE_VERSION = 1;
+// 2: a matched line with the same money both sides (pieces per bunch vs
+// per stem) is no issue.
+const INKOOP_ISSUES_STORE_VERSION = 2;
 
 // A day's issues as they are stored: built from the day exactly as it is
 // read back from storage (its own part of the aggregate), every line (the
@@ -15921,6 +15923,10 @@ function buildInkoopDayIssues(state, day, company, issues, addTotal = () => {}, 
       for (const row of result.matched_mismatch || []) {
         const invoiceValue = inkoopInvoiceLineTotal(row);
         const connectValue = inkoopErpRowTotal(row.erp_row);
+        // The same money on both sides: nothing to follow up, also when the
+        // pieces differ -- Connect counts per bunch, the invoice per stem
+        // (Akina R GR Buttercup 260 x 0.18 = 26 x 1.80 = 46.80).
+        if (Math.abs(invoiceValue - connectValue) < 0.01) continue;
         issues.push({
           id: inkoopIssueId("mismatch", row), issue_type: "mismatch", date: inkoopDateKeyFromErpAnchor(row), description: row.description, value: inkoopMismatchValue(row), invoice_number: row.invoice_number || "", erp_row: row.erp_row || null, detail: row,
           grower: growerOfInvoice(row) || inkoopGrowerNameForErpRow(row.erp_row, codeToName, validSupplierCodes) || normalizeUkdocsText(row.erp_row?.suppl),
