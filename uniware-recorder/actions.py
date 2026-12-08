@@ -2619,7 +2619,50 @@ class ActionRun:
                 raise
             if self._choose_row_by_steps(hwnd, controller, target, label):
                 return None
+            if self._choose_lone_unread_row(hwnd, controller, target, label):
+                return None
             raise RuntimeError(f"{label}: '{target}' is not in the list today (also walked row by row).") from None
+
+    def _choose_lone_unread_row(self, hwnd, controller, target: str, label: str) -> bool:
+        """The number can't be read on screen nor on the cursor row, but the
+        list has exactly ONE row whose number the reader drops (744384 on
+        08-12: "LTD Unitrade Sjaak van o B 07-12-2026" between 744705 and
+        744381): that row is opened. Safe for facturen: SnappySjaak matches
+        each PDF by the number printed inside it, so another factuur's PDF is
+        "not matched" and attaches to nothing."""
+        _, _, _, _, _, layout = self._read(hwnd, timeout=1.5)
+        rows = _teal_list_cursor(list_items(layout, target))
+        rows = [row for row in rows if "[" not in row["text"] and "▼" not in row["text"]]
+        highlighted = [index for index, row in enumerate(rows) if row["highlighted"]]
+        if len(highlighted) != 1:
+            return False
+        pattern = r"(?<!\d)\d{%d}(?!\d)" % len(target)
+        with_number = [index for index, row in enumerate(rows) if re.search(pattern, row["text"])]
+        if len(with_number) < 3:
+            return False
+        # The rows of the list itself: the same first word as the numbered
+        # rows (LTD ...), between the first and the last numbered row.
+        first_words = [rows[index]["text"].split()[0] for index in with_number if rows[index]["text"].split()]
+        common = max(set(first_words), key=first_words.count) if first_words else ""
+        unread = [index for index in range(with_number[0], with_number[-1] + 1)
+                  if not re.search(pattern, rows[index]["text"]) and rows[index]["text"].split()[:1] == [common]]
+        if len(unread) != 1:
+            return False
+        pick = unread[0]
+        current = highlighted[0]
+        if pick != current:
+            self._press(controller, "Down" if pick > current else "Up", abs(pick - current))
+            time.sleep(0.3)
+        text = self._cursor_row_text(hwnd, target)
+        if text and re.search(pattern, text):
+            # Now readable: only the wanted number may be opened.
+            if not value_matches(text, target):
+                return False
+        elif text and text.split()[:1] != [common]:
+            return False
+        self.say(f"{label}: '{target}' not readable -- opening the one row without a readable number ({rows[pick]['text'][:60]}); "
+                 "the PDF's own number decides (another factuur is 'not matched')")
+        return True
 
     def _choose_row_fast(self, hwnd, controller, target: str, label: str):
         """Move the highlight in a list to the row showing `target`: read the
