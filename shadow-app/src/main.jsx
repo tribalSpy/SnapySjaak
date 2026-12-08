@@ -22536,7 +22536,6 @@ function IkConnectDayLots({ initialDay }) {
         <button type="button" className="link-button" onClick={() => setOpen((value) => !value)} aria-expanded={open}>
           <strong>{open ? "▾" : "▸"} 📋 All Connect lots of a day</strong>
         </button>
-        <span className="muted">matched or not -- as Uniware's list of the day, searchable</span>
       </div>
       {open && (
         <div className="ik-connect-day-body">
