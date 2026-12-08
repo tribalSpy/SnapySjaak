@@ -22501,6 +22501,8 @@ function IkConnectDayLots({ initialDay }) {
   const [error, setError] = useState("");
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState("all");
+  // Flowers / plants / accessories (Connect's kind: B / P / A); none = all.
+  const [kinds, setKinds] = useState([]);
   useEffect(() => { if (!open && initialDay) setDay(initialDay); }, [initialDay]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!open || !day) return undefined;
@@ -22516,14 +22518,16 @@ function IkConnectDayLots({ initialDay }) {
   const lots = data?.date === day ? data.lots || [] : [];
   const words = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const isMatched = (lot) => lot.status === "matched_ok" || lot.status === "matched_mismatch";
-  const shown = lots
+  const kindOf = (lot) => String(lot.t || "").trim().toUpperCase();
+  const ofKind = lots.filter((lot) => !kinds.length || kinds.includes(kindOf(lot)));
+  const shown = ofKind
     .filter((lot) => filter === "all" || (filter === "matched" ? isMatched(lot) : !isMatched(lot)))
     .filter((lot) => {
       if (!words.length) return true;
       const hay = [lot.lot, lot.pav, lot.description, lot.suppl, lot.avc, lot.t, ...lot.matches.flatMap((match) => [match.invoice_number, match.supplier_name, match.description])].join(" ").toLowerCase();
       return words.every((word) => hay.includes(word));
     });
-  const matchedCount = lots.filter(isMatched).length;
+  const matchedCount = ofKind.filter(isMatched).length;
   const value = shown.reduce((sum, lot) => sum + lot.value, 0);
   const shiftDay = (step) => setDay((current) => { const next = addDaysToIso(current, step); return next > todayIso() ? current : next; });
   return (
@@ -22547,9 +22551,20 @@ function IkConnectDayLots({ initialDay }) {
           <div className="ik-connect-day-main">
             <div className="ik-filterbar" style={{ position: "static" }}>
               <div className="ik-filter-group">
-                <button type="button" className={`ik-chip${filter === "all" ? " on" : ""}`} onClick={() => setFilter("all")}>All {lots.length}</button>
+                <button type="button" className={`ik-chip${filter === "all" ? " on" : ""}`} onClick={() => setFilter("all")}>All {ofKind.length}</button>
                 <button type="button" className={`ik-chip${filter === "matched" ? " on" : ""}`} onClick={() => setFilter("matched")}>✓ Matched {matchedCount}</button>
-                <button type="button" className={`ik-chip${filter === "open" ? " on" : ""}`} onClick={() => setFilter("open")}>✗ Not matched {lots.length - matchedCount}</button>
+                <button type="button" className={`ik-chip${filter === "open" ? " on" : ""}`} onClick={() => setFilter("open")}>✗ Not matched {ofKind.length - matchedCount}</button>
+              </div>
+              <div className="ik-filter-group" role="group" aria-label="Kind">
+                {Object.entries(IK_LOT_KIND).map(([code, [icon, label]]) => {
+                  const on = kinds.includes(code);
+                  return (
+                    <button key={code} type="button" className={`ik-chip${on ? " on" : ""}`} aria-pressed={on} title={`${label} -- click again to show every kind`}
+                      onClick={() => setKinds((current) => (current.includes(code) ? current.filter((item) => item !== code) : [...current, code]))}>
+                      {icon} {lots.filter((lot) => kindOf(lot) === code).length}
+                    </button>
+                  );
+                })}
               </div>
               <div className="ik-filter-group">
                 <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Lot, partij, product, grower code, AVC, invoice…" aria-label="Search the Connect lots" style={{ minWidth: 280 }} />
@@ -22561,7 +22576,7 @@ function IkConnectDayLots({ initialDay }) {
               <div className="table-wrap ik-connect-day-table">
                 <table className="data-table">
                   <thead>
-                    <tr><th>Lot</th><th>Partij</th><th>Omschrijving</th><th>Colli</th><th>Pieces</th><th>Price</th><th>Value</th><th>S</th><th>AVC</th><th>Kweker</th><th>Comparison</th></tr>
+                    <tr><th>Lot</th><th>Partij</th><th>Omschrijving</th><th>Colli</th><th>Pieces</th><th>Price</th><th>Value</th><th>Kind</th><th>AVC</th><th>Kweker</th><th>Comparison</th></tr>
                   </thead>
                   <tbody>
                     {shown.map((lot) => {
@@ -22575,7 +22590,7 @@ function IkConnectDayLots({ initialDay }) {
                           <td>{lot.pieces}</td>
                           <td>{formatInkoopEuro(lot.price)}</td>
                           <td>{formatInkoopEuro(lot.value)}</td>
-                          <td>{lot.t || "-"}</td>
+                          <td>{IK_LOT_KIND[kindOf(lot)] ? <span title={IK_LOT_KIND[kindOf(lot)][1]}>{IK_LOT_KIND[kindOf(lot)][0]}</span> : lot.t || "-"}</td>
                           <td>{lot.avc || "-"}</td>
                           <td>{lot.suppl || "-"}</td>
                           <td title={lot.status === "not_compared" ? "Not in the comparison: left out (BW N / B, not a purchase) or its day not compared yet" : ""}>
