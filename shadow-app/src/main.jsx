@@ -32098,7 +32098,17 @@ function InkoopDestinationsTab({ onOpenTrackTrace }) {
                     <td>{row.lot?.pieces}</td>
                     <td><strong>{row.retour_pieces}</strong></td>
                     <td>{formatInkoopEuro(row.value)}</td>
-                    <td>{row.credit ? <span className="ik-credit-in" title={ikRetourCreditText(row.credit)}>✓ {row.credit.invoice_numbers.map((number) => <InkoopInvoiceLink key={number} invoiceNumber={number} />)} · {row.credit.pieces} pcs</span> : <span className="ik-fu-warn" title={ikRealPav(row.lot?.pav) ? "Waiting for a credit line with this brief number" : "No brief number and no credit found through its matched invoice line (same grower, product, price) yet"}>{ikRealPav(row.lot?.pav) ? "⏳ waiting" : "⏳ check by hand"}</span>}</td>
+                    <td>
+                      {row.matched && (
+                        <div className="ik-retour-matched" title={row.matched.invoices.length ? `The lot is matched in the comparison to ${row.matched.invoices.join(" + ")}${row.matched.pieces !== null ? ` (${row.matched.pieces} pcs invoiced)` : ""}${row.matched.by_hand ? " -- linked by hand" : ""}` : "The lot is linked by hand in Track & Trace"}>
+                          🔗 matched{row.matched.by_hand ? " ✋" : ""}{row.matched.invoices.length ? <> · {row.matched.invoices.map((number) => <InkoopInvoiceLink key={number} invoiceNumber={number} />)}</> : null}{row.matched.list === "matched_mismatch" ? " · ⚠ figures differ" : ""}
+                        </div>
+                      )}
+                      {row.credit ? <span className="ik-credit-in" title={ikRetourCreditText(row.credit)}>✓ credit {row.credit.invoice_numbers.map((number) => <InkoopInvoiceLink key={number} invoiceNumber={number} />)} · {row.credit.pieces} pcs</span>
+                        : <span className="ik-fu-warn" title={ikRealPav(row.lot?.pav) ? "Waiting for a credit line with this brief number" : row.matched ? "Matched to its invoice line, but no credit line found yet (same grower, product, price) -- the credit may still come, or check by hand" : "Not matched to an invoice line and no brief number: no credit can be found for it -- check by hand"}>
+                          {ikRealPav(row.lot?.pav) ? "⏳ waiting for the credit" : row.matched ? "⏳ no credit found yet" : "⏳ not matched -- check by hand"}
+                        </span>}
+                    </td>
                     <td><IkFollowupState followup={row.followup} settings={settings} /></td>
                     <td><IkDestinations destinations={row.destinations || []} /></td>
                     <td><button type="button" className="link-button" onClick={(event) => { event.stopPropagation(); openFollow(event, row, `${row.grower} · lot ${row.lot?.lot}`); }}>Follow ▾</button></td>

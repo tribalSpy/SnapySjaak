@@ -33947,7 +33947,27 @@ async function handleApi(req, res, url) {
       const range = inkoopRangeFromRequest(url);
       const rows = await inkoopRetourDispatchRows(state, range);
       const statusById = new Map((await getInkoopIssueStatuses()).filter((row) => row.issue_type === "retour").map((row) => [row.id, row]));
-      sendJson(res, 200, { from: range.from, to: range.to, rows: rows.map((row) => (statusById.has(row.id) ? { ...row, followup: inkoopFollowupWithStatus({}, statusById.get(row.id)) } : row)) });
+      // How each lot stands in the comparison: matched to an invoice line
+      // (automatic or by hand) -- so "no credit yet" is not read as "nothing
+      // found" (Act Verda 45132103: matched, its credit not in).
+      const lotNumbers = rows.map((row) => String(row.lot?.lot || "")).filter(Boolean);
+      const matchRows = lotNumbers.length ? await getInkoopMatchRowsByLots({ from: addDaysToIsoDate(range.from, -14), to: addDaysToIsoDate(range.to, 14), lots: lotNumbers }).catch(() => []) : [];
+      const handLots = inkoopHandLinkedLots(state);
+      const matchedOf = (lot) => {
+        const found = matchRows.filter((row) => (row.list === "matched_ok" || row.list === "matched_mismatch") && String(row.lot).split("+").map((value) => value.trim()).includes(lot));
+        if (!found.length) return handLots.has(lot) ? { by_hand: true, invoices: [], pieces: null, list: "" } : null;
+        return {
+          invoices: [...new Set(found.flatMap((row) => String(row.invoice_number || "").split("+").map((value) => value.trim())).filter(Boolean))],
+          pieces: found.reduce((sum, row) => sum + (Number(row.invoice_quantity) || 0), 0),
+          list: found.some((row) => row.list === "matched_mismatch") ? "matched_mismatch" : "matched_ok",
+          by_hand: handLots.has(lot),
+        };
+      };
+      sendJson(res, 200, { from: range.from, to: range.to, rows: rows.map((row) => {
+        const matched = matchedOf(String(row.lot?.lot || ""));
+        const withMatch = matched ? { ...row, matched } : row;
+        return statusById.has(row.id) ? { ...withMatch, followup: inkoopFollowupWithStatus({}, statusById.get(row.id)) } : withMatch;
+      }) });
     } catch (error) {
       sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
     }

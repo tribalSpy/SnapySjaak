@@ -5875,3 +5875,6 @@ table.data-table.balance-table.ik-table.ik-inv-invoices td:nth-child(n+7), table
 
 .ik-check-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border: 1px solid var(--ik-border, #3a434e); border-radius: 999px; font-size: 0.78rem; cursor: pointer; white-space: nowrap; }
 .ik-check-chip input { margin: 0; }
+
+/* Connect dispatch only: the lot's match in the comparison above its credit */
+.ik-retour-matched { color: #4fbf8f; font-size: 0.85em; white-space: nowrap; }
