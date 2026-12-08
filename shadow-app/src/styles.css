@@ -5900,3 +5900,6 @@ table.data-table.balance-table.ik-table.ik-inv-invoices td:nth-child(n+7), table
 .ik-connect-day-status.warn { color: #e0b44c; }
 .ik-connect-day-status.bad { color: #e57373; }
 .ik-connect-day-status.muted { color: var(--ik-muted); }
+
+/* Track & Trace: a lot's invoice-side name (Levering BB / Uniware) next to Connect's */
+.ik-lot-other-name { margin-left: 8px; font-size: 1.08em; color: #9fd3c7; }
