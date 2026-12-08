@@ -20837,7 +20837,7 @@ function InkoopKingPendingDays({ date, onPick, refreshKey }) {
             </button>
           ))}
         </div>
-      ) : <div className="notice">✓ Everything uploaded in the last 60 days is in King (or marked by hand).</div>}
+      ) : <div className="notice">✓ Everything uploaded since {fustOverviewDate(data.from)} is in King (or marked by hand).</div>}
       {!!marked.length && (
         <div className="ik-filter-group">
           <button type="button" className="link-button" onClick={() => setShowMarked((value) => !value)} aria-expanded={showMarked}>

@@ -30509,7 +30509,11 @@ async function handleApi(req, res, url) {
     if (!requirePermission(res, requestUser, PERMISSIONS.INKOOP_VIEW)) {
       return;
     }
-    const from = inkoopIsoDate(url.searchParams.get("from")) || addDaysToIsoDate(localDateIso(), -60);
+    // King import really started on 01-11-2026: older days count as done
+    // (accepted) and are not listed -- nothing is written, only not shown.
+    const kingStart = inkoopIsoDate(process.env.KING_START_DATE) || "2026-11-01";
+    const asked = inkoopIsoDate(url.searchParams.get("from")) || addDaysToIsoDate(localDateIso(), -60);
+    const from = asked < kingStart ? kingStart : asked;
     const [days, marked] = await Promise.all([getKingPendingDays(from).catch(() => []), getKingMarkedDays(from).catch(() => [])]);
     sendJson(res, 200, { from, days, marked });
     return;
