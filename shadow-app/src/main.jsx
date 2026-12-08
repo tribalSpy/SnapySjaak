@@ -4426,6 +4426,9 @@ function UkdocsPage({ currentUser, onNavigate }) {
         label: category.label,
         own: String(shipment.invoice_numbers_by_category?.[category.code] || "").trim(),
         value: overrides.find((item) => item.shipment_id === shipmentId && item.category === category.code)?.extra_invoices || "",
+        // The extra part's own number (MAR+ADM: ADM's), set in UKdocs.
+        part: String(shipment.extra_invoice_numbers_by_category?.[category.code] || "").trim(),
+        part_original: String(shipment.extra_invoice_numbers_by_category?.[category.code] || "").trim(),
       }));
     setFinanceAuditExtraEdit({ shipmentId, rows });
   }
@@ -4440,6 +4443,24 @@ function UkdocsPage({ currentUser, onNavigate }) {
       const index = next.findIndex((item) => item.shipment_id === edit.shipmentId && item.category === row.category);
       if (index >= 0) next[index] = { ...next[index], extra_invoices: value };
       else if (value) next.push({ shipment_id: edit.shipmentId, category: row.category, extra_invoices: value });
+    }
+    // ADM's own number changed: on the sending (and its saved versions).
+    const partChanged = edit.rows.filter((row) => String(row.part || "").trim() !== row.part_original);
+    if (partChanged.length) {
+      try {
+        const payload = await apiJson(`/api/finance-audit/shipments/${encodeURIComponent(edit.shipmentId)}/extra-invoice-numbers`, {
+          method: "PUT",
+          body: JSON.stringify({ extra_invoice_numbers_by_category: Object.fromEntries(partChanged.map((row) => [row.category, String(row.part || "").trim()])) }),
+        });
+        if (payload?.state) setState(payload.state);
+        const saved = (payload?.state?.shipments || []).find((item) => item.id === edit.shipmentId);
+        if (saved) {
+          setShipmentDraft((current) => (current.id === edit.shipmentId ? { ...current, extra_invoice_numbers_by_category: saved.extra_invoice_numbers_by_category } : current));
+        }
+      } catch (saveError) {
+        setError(saveError.message);
+        return;
+      }
     }
     await saveStatePatch({ finance_audit_overrides: next }, "Extra facturen saved -- the next factuur fetch gets them; Add factuur accepts them for this sending.");
     setFinanceAuditExtraEdit(null);
@@ -5888,6 +5909,17 @@ function UkdocsPage({ currentUser, onNavigate }) {
                 {financeAuditExtraEdit.rows.map((row, index) => (
                   <label key={row.category} className="finance-audit-modal-field">
                     <span>{row.label} ({row.category}) -- on the papers: {row.own || "none"}</span>
+                    {(row.part_original || row.part) ? (
+                      <span className="finance-audit-modal-sub">
+                        <small>Extra part's own number (MAR+ADM: ADM's, from UKdocs){String(row.part || "").trim() !== row.part_original ? ` -- was ${row.part_original || "empty"}` : ""}</small>
+                        <input
+                          value={row.part}
+                          placeholder="ADM's own invoice number"
+                          onChange={(event) => setFinanceAuditExtraEdit((current) => ({ ...current, rows: current.rows.map((item, itemIndex) => (itemIndex === index ? { ...item, part: event.target.value } : item)) }))}
+                        />
+                      </span>
+                    ) : null}
+                    <small>Extra facturen (Finance Audit only)</small>
                     <input
                       value={row.value}
                       placeholder="e.g. 739688, 739689"

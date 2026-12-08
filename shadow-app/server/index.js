@@ -29041,6 +29041,49 @@ async function handleApi(req, res, url) {
   // print collection (UKdocs Print, CSI, PD Keuring, Eric Docs, emails) and
   // its audit reports. Each correction is logged on the shipment
   // (invoice_number_edits). Matched factuur PDFs stay as they are.
+  // The extra part's own invoice number (MAR+ADM: ADM's, set in UKdocs) of a
+  // sending, edited from Finance Audit -- the sending and its older saved
+  // versions (same print collection). Finance Audit only: not on the papers.
+  const financeAuditExtraNumbersMatch = url.pathname.match(/^\/api\/finance-audit\/shipments\/([^/]+)\/extra-invoice-numbers$/);
+  if (financeAuditExtraNumbersMatch && req.method === "PUT") {
+    if (!requirePermission(res, requestUser, PERMISSIONS.UKDOCS_VIEW)) {
+      return;
+    }
+    try {
+      const shipmentId = decodeURIComponent(financeAuditExtraNumbersMatch[1]);
+      const body = await readRequestJson(req, 64 * 1024);
+      const wanted = body?.extra_invoice_numbers_by_category && typeof body.extra_invoice_numbers_by_category === "object" ? body.extra_invoice_numbers_by_category : {};
+      const state = await readUkdocsState();
+      const shipment = state.shipments.find((item) => item.id === shipmentId);
+      if (!shipment) {
+        sendJson(res, 404, { error: "Shipment not found" });
+        return;
+      }
+      const changes = ["508", "515", "1000", "920"]
+        .filter((category) => Object.prototype.hasOwnProperty.call(wanted, category))
+        .map((category) => ({ category, to: String(wanted[category] || "").split(/[^0-9A-Za-z]+/).filter(Boolean).join("/") }))
+        .filter((change) => change.to !== String(shipment.extra_invoice_numbers_by_category?.[change.category] || "").trim());
+      if (!changes.length) {
+        sendJson(res, 200, { changed: 0, state });
+        return;
+      }
+      const collectionId = shipment.print_collection_id || "";
+      let touched = 0;
+      state.shipments = state.shipments.map((item) => {
+        if (item.id !== shipment.id && !(collectionId && item.print_collection_id === collectionId)) return item;
+        touched += 1;
+        const byCategory = { ...(item.extra_invoice_numbers_by_category || {}) };
+        for (const change of changes) byCategory[change.category] = change.to;
+        return { ...item, extra_invoice_numbers_by_category: byCategory };
+      });
+      await writeUkdocsState(state);
+      sendJson(res, 200, { changed: changes.length, shipments_changed: touched, state });
+    } catch (error) {
+      sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
+    }
+    return;
+  }
+
   const financeAuditInvoiceEditMatch = url.pathname.match(/^\/api\/finance-audit\/shipments\/([^/]+)\/invoice-numbers$/);
   if (financeAuditInvoiceEditMatch && req.method === "PUT") {
     if (!requirePermission(res, requestUser, PERMISSIONS.UKDOCS_VIEW)) {
