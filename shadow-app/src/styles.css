@@ -5884,3 +5884,7 @@ table.data-table.balance-table.ik-table.ik-inv-invoices td:nth-child(n+7), table
 
 /* The invoice line's extra description (Omschrijving aanvullend) next to its product name */
 .ik-desc-extra { margin-left: 6px; color: #9fd3c7; font-weight: normal; }
+
+/* Corrections: the period calendar next to Show (one month, small) */
+.ik-period-cal { flex: 0 0 auto; width: 190px; }
+.ik-period-cal .ik-cal-day { width: 22px; height: 20px; font-size: 0.7rem; color: #1b1b1b; }

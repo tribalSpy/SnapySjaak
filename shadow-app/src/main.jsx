@@ -31958,6 +31958,51 @@ function IkCorrectionLineMenu({ menu, onClose, onOpenTrackTrace, onChanged }) {
   );
 }
 
+// One month to pick a period on (Corrections): a day click loads that day
+// at once; the arrows pick the whole month before / after, loaded on "Show".
+function IkPeriodCalendar({ draft, shown, onDraft, onDay }) {
+  const today = todayIso();
+  const range = (period) => (period?.from && period?.to ? period : { from: daysAgoIso(Math.max(1, Number(period?.days) || 7) - 1), to: today });
+  const draftRange = range(draft);
+  const shownRange = range(shown);
+  const [month, setMonth] = useState(() => inkoopMonthStart(draftRange.to));
+  useEffect(() => { setMonth(inkoopMonthStart(draftRange.to)); }, [draftRange.to]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [year, monthNumber] = month.split("-").map(Number);
+  const blanks = (new Date(year, monthNumber - 1, 1).getDay() + 6) % 7;
+  const count = new Date(year, monthNumber, 0).getDate();
+  const shift = (step) => {
+    const next = inkoopShiftPeriodByMonths(month, month, step);
+    setMonth(next.from);
+    onDraft({ from: next.from, to: next.to < today ? next.to : today });
+  };
+  return (
+    <div className="ik-cal-month ik-period-cal">
+      <div className="ik-cal-title">
+        <button type="button" className="ik-cal-arrow" title="The month before (click Show to load it)" onClick={() => shift(-1)}>‹</button>
+        <span>{new Date(year, monthNumber - 1, 1).toLocaleDateString("en-GB", { month: "short", year: "numeric" })}</span>
+        <button type="button" className="ik-cal-arrow" title="The month after (click Show to load it)" disabled={month >= inkoopMonthStart(today)} onClick={() => shift(1)}>›</button>
+      </div>
+      <div className="ik-cal-grid">
+        {["M", "T", "W", "T", "F", "S", "S"].map((label, index) => <span key={`h${index}`} className="ik-cal-head">{label}</span>)}
+        {Array.from({ length: blanks }, (_, index) => <span key={`b${index}`} />)}
+        {Array.from({ length: count }, (_, index) => {
+          const date = `${month.slice(0, 7)}-${String(index + 1).padStart(2, "0")}`;
+          const inDraft = date >= draftRange.from && date <= draftRange.to;
+          const inShown = date >= shownRange.from && date <= shownRange.to;
+          return (
+            <button key={date} type="button" disabled={date > today}
+              className={`ik-cal-day ${inShown ? "l3" : "empty"}${inDraft ? " picked" : ""}${date > today ? " out" : ""}`}
+              title={`${fustOverviewDate(date)} -- click: show this day`}
+              onClick={() => onDay(date)}>
+              {index + 1}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function InkoopDestinationsTab({ onOpenTrackTrace }) {
   // The period being picked vs the one shown: nothing loads until "Show",
   // so picking two dates doesn't fire a request per click.
@@ -32065,6 +32110,8 @@ function InkoopDestinationsTab({ onOpenTrackTrace }) {
           <button type="button" className="primary" onClick={() => setPeriod({ ...draftPeriod })} disabled={(loadingSummary || loadingCorrections) && !changed}>
             {changed ? "Show" : "Show again"}
           </button>
+          <IkPeriodCalendar draft={draftPeriod} shown={period} onDraft={setDraftPeriod}
+            onDay={(date) => { const one = { from: date, to: date }; setDraftPeriod(one); setPeriod(one); }} />
         </div>
         <div className="ik-filter-group" role="group" aria-label="Side">
           <button type="button" className={`ik-chip${view === "invoice" ? " on" : ""}`} onClick={() => setView("invoice")} title="The credits on the invoices, checked against Connect">Invoice corrections</button>
