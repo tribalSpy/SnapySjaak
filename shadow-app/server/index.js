@@ -12562,6 +12562,9 @@ const INKOOP_ERP_ANCHORED_LISTS = new Set(["matched_ok", "matched_mismatch", "on
 // Four days either side: an invoice over a weekend (Friday purchase,
 // Monday invoice) still finds its ERP row.
 const INKOOP_DAY_TOLERANCE_DAYS = 4;
+// Processing (Koning painting) is followed from here: our flowers sent and
+// the lots back are matched from this day on, whatever period is shown.
+const INKOOP_PROCESSING_HISTORY_START = "2026-11-01";
 
 function inkoopDayWindow(date) {
   return { from: addDaysToIsoDate(date, -INKOOP_DAY_TOLERANCE_DAYS), to: addDaysToIsoDate(date, INKOOP_DAY_TOLERANCE_DAYS) };
@@ -30919,27 +30922,35 @@ async function handleApi(req, res, url) {
       const processors = state.processors || [];
       const round = (value) => Math.round((Number(value) || 0) * 100) / 100;
       const backTo = addDaysToIsoDate(to, 7);
-      const [dispatchLots, backLots] = await Promise.all([
-        processors.some((item) => (item.dispatch_codes || []).length) ? getInkoopDispatchLots({ from, to }) : [],
-        getInkoopErpLotsBySuppliers({ from, to: backTo, codes: processors.flatMap((item) => item.return_codes || []) }),
+      // Our flowers are matched to the lots back from a fixed start (when
+      // processing began), not from the period picked: an invoice's result
+      // stays the same whatever the calendar shows (0237 of 03-12 lost its
+      // flowers of 26-11 when the period started on 01-12).
+      const historyFrom = from < INKOOP_PROCESSING_HISTORY_START ? from : INKOOP_PROCESSING_HISTORY_START;
+      const [dispatchLots, backLotsAll] = await Promise.all([
+        processors.some((item) => (item.dispatch_codes || []).length) ? getInkoopDispatchLots({ from: historyFrom, to: backTo }) : [],
+        getInkoopErpLotsBySuppliers({ from: historyFrom, to: backTo, codes: processors.flatMap((item) => item.return_codes || []) }),
       ]);
       const pairs = state.manual_line_pairs || [];
       const handLineIds = new Set(pairs.flatMap((pair) => (pair.invoice_line_ids || []).map(String)));
       const result = [];
       for (const processor of processors) {
         const out = new Set(processor.dispatch_codes || []);
-        const sent = [];
+        const sentAll = [];
         for (const lot of dispatchLots) {
           const day = String(lot.erp_day || "");
-          if (!day || day < from || day > to) continue;
+          if (!day || day < historyFrom || day > backTo) continue;
           const pieces = (Array.isArray(lot.dispatches) ? lot.dispatches : []).filter((item) => out.has(normalizeInkoopKey(item?.code))).reduce((sum, item) => sum + (Number(item?.pieces) || 0), 0);
           if (!pieces) continue;
-          sent.push({ lot: String(lot.lot), date: day, description: normalizeUkdocsText(lot.description), suppl: normalizeInkoopKey(lot.suppl), pieces, value: round(inkoopDispatchValueShare(lot, pieces)),
+          sentAll.push({ lot: String(lot.lot), date: day, description: normalizeUkdocsText(lot.description), suppl: normalizeInkoopKey(lot.suppl), pieces, value: round(inkoopDispatchValueShare(lot, pieces)),
             lot_pieces: Number(lot.pieces) || 0, lot_price: Number(lot.price) || 0, lot_value: round(lot.t_price),
             dispatches: (Array.isArray(lot.dispatches) ? lot.dispatches : []).map((item) => ({ code: normalizeInkoopKey(item?.code), pieces: Number(item?.pieces) || 0 })).filter((item) => item.code && item.pieces) });
         }
-        const back = backLots.filter((lot) => (processor.return_codes || []).includes(lot.suppl))
-          .map((lot) => ({ lot: lot.lot, date: lot.date, description: normalizeUkdocsText(lot.description), suppl: lot.suppl, t: lot.t || "", pieces: Number(lot.pieces) || 0, price: Number(lot.price) || 0, value: round(lot.t_price) }));
+        const backAll = backLotsAll.filter((lot) => (processor.return_codes || []).includes(lot.suppl))
+          .map((lot) => ({ lot: String(lot.lot), date: String(lot.date || "").slice(0, 10), description: normalizeUkdocsText(lot.description), suppl: lot.suppl, t: lot.t || "", pieces: Number(lot.pieces) || 0, price: Number(lot.price) || 0, value: round(lot.t_price) }));
+        // Shown: sent in the period, back in the period (+ 7 days).
+        const sent = sentAll.filter((lot) => lot.date >= from && lot.date <= to);
+        const back = backAll.filter((lot) => lot.date >= from && lot.date <= backTo);
         const backSet = new Set(back.map((lot) => lot.lot));
         const linkedPairs = pairs.filter((pair) => (pair.lots || []).some((lot) => backSet.has(String(lot).trim())));
         const feeLines = await getInkoopInvoiceLinesDetailByIds(linkedPairs.flatMap((pair) => pair.invoice_line_ids || []));
@@ -30950,11 +30961,11 @@ async function handleApi(req, res, url) {
         const openLines = (await getInkoopInvoiceLinesBySupplierNames({ from, to: backTo, names })).filter((line) => !handLineIds.has(String(line.id)));
         // How each lot sent was bought: its row in the comparison (the grower's
         // invoice it was matched to), up to two weeks before.
-        const purchaseRows = await getInkoopMatchRowsByLots({ from: addDaysToIsoDate(from, -14), to: backTo, lots: sent.map((lot) => lot.lot) });
+        const purchaseRows = await getInkoopMatchRowsByLots({ from: addDaysToIsoDate(historyFrom, -14), to: backTo, lots: sentAll.map((lot) => lot.lot) });
         const purchaseOf = (lotNumber) => purchaseRows.filter((row) => String(row.lot).split("+").map((value) => value.trim()).includes(lotNumber))
           .map((row) => ({ date: row.match_date, list: row.list, lot: row.lot, invoice: row.invoice_number, supplier: row.supplier_name || row.supplier_code, description: row.description,
             invoice_quantity: row.invoice_quantity, invoice_price: row.invoice_price, invoice_total: row.invoice_total, erp_quantity: row.erp_quantity, erp_price: row.erp_price, erp_total: row.erp_total }));
-        const sentByLot = new Map(sent.map((lot) => [lot.lot, lot]));
+        const sentByLot = new Map(sentAll.map((lot) => [lot.lot, lot]));
         const sum = (list, key) => round(list.reduce((total, item) => total + (Number(item[key]) || 0), 0));
         const sentValue = sum(sent, "value");
         const backValue = sum(back, "value");
@@ -30963,10 +30974,10 @@ async function handleApi(req, res, url) {
         // order -- first sent, first back -- so each Koning invoice gets its
         // own flowers, work and Connect value. Result = Connect - (flowers +
         // work): what we book above (+) or below (-) what it cost us.
-        const queue = [...sent].sort((left, right) => left.date.localeCompare(right.date) || left.lot.localeCompare(right.lot))
+        const queue = [...sentAll].sort((left, right) => left.date.localeCompare(right.date) || left.lot.localeCompare(right.lot))
           .map((lot) => ({ ...lot, left: lot.pieces, per_piece: lot.pieces ? lot.value / lot.pieces : 0 }));
         const flowersOf = new Map();
-        for (const lot of [...back].sort((left, right) => left.date.localeCompare(right.date) || left.lot.localeCompare(right.lot))) {
+        for (const lot of [...backAll].sort((left, right) => left.date.localeCompare(right.date) || left.lot.localeCompare(right.lot))) {
           let need = lot.pieces;
           let cost = 0;
           const sources = [];
@@ -30992,7 +31003,7 @@ async function handleApi(req, res, url) {
           const flowers = flowersOf.get(lot.lot) || { cost: 0, missing: lot.pieces, from: [] };
           // Its share of the work: the linked lines' money spread over the
           // pair's lots by pieces.
-          const pairLots = pair ? back.filter((entry) => (pair.lots || []).some((value) => String(value).trim() === entry.lot)) : [];
+          const pairLots = pair ? backAll.filter((entry) => (pair.lots || []).some((value) => String(value).trim() === entry.lot)) : [];
           const pairPieces = pairLots.reduce((total, entry) => total + entry.pieces, 0);
           const pairWork = lines.reduce((total, line) => total + (Number(line.total) || 0), 0);
           const work = pair && pairPieces ? (pairWork * lot.pieces) / pairPieces : 0;
