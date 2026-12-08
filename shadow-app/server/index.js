@@ -74,6 +74,7 @@ import {
   getInkoopInvoiceLinesByIds,
   getInkoopInvoiceLineAccounts,
   getInkoopCreditPurchaseCandidates,
+  getInkoopCreditInvoicePurchases,
   getInkoopInvoiceSupplierIdentities,
   getInkoopAi2LinesWithoutBoxes,
   fixInkoopAi2CreditSigns,
@@ -15374,8 +15375,12 @@ async function computeInkoopCorrectionRetourChecks(state, { from, to }) {
   // received and the purchase's lot (whether it went to retour).
   const lonely = items.filter((item) => item.without_pav);
   if (lonely.length) {
-    const candidates = await getInkoopCreditPurchaseCandidates(lonely.map((item) => ({ ...item, invoice_date: String(item.invoice_date || "").slice(0, 10) }))).catch(() => []);
+    const [candidates, onCreditInvoice] = await Promise.all([
+      getInkoopCreditPurchaseCandidates(lonely.map((item) => ({ ...item, invoice_date: String(item.invoice_date || "").slice(0, 10) }))).catch(() => []),
+      getInkoopCreditInvoicePurchases(lonely).catch(() => []),
+    ]);
     const product = (text) => normalizeUkdocsText(text).replace(/\s*\*\s*factnr\s*:\s*\d+/i, "").toLowerCase().replace(/\s+/g, " ");
+    const lineIndexOf = (line) => { const found = String(line?.id || "").match(/#(\d+)$/); return found ? Number(found[1]) : null; };
     const used = new Set();
     for (const item of lonely) {
       const creditOf = normalizeUkdocsText(item.credit_of || (String(item.description || "").match(/factnr\s*:\s*(\d+)/i) || [])[1]);
@@ -15396,13 +15401,25 @@ async function computeInkoopCorrectionRetourChecks(state, { from, to }) {
         ? { ...own, quantity: -Number(own.quantity), unit_price: -Number(own.unit_price), total: -Math.abs(Number(own.total)) }
         : own;
       const group = [{ ...purchase }, creditLine];
+      // Invoiced again on the credit invoice itself, below the credit line,
+      // at the corrected price (Starline 0231 +700 @ 3.50, 0232 -700 @ 3.50
+      // and +700 @ 0.35): that line and its lot belong to this correction.
+      const creditIndex = lineIndexOf(item);
+      const again = creditIndex === null || Number(own.quantity) > 0 ? null : onCreditInvoice.find((line) => !used.has(line.id) && line.id !== purchase.id
+        && line.invoice_number === item.invoice_number && line.supplier_name === item.supplier_name && product(line.description) === product(item.description)
+        && lineIndexOf(line) !== null && lineIndexOf(line) > creditIndex && !inkoopValuesDiffer(Number(line.quantity), Math.abs(Number(item.quantity))));
+      if (again) {
+        used.add(again.id);
+        group.push({ ...again });
+      }
+      const groupLots = [...new Set(group.flatMap((line) => String(line.lots || "").split("+")).map((lot) => lot.trim()).filter(Boolean))].join("+");
       Object.assign(item, {
         invoice_number: [...new Set(group.map((line) => line.invoice_number).filter(Boolean))].join(" + "),
         description: purchase.description,
         quantity: Math.round(group.reduce((sum, line) => sum + (Number(line.quantity) || 0), 0) * 100) / 100,
         total: Math.round(group.reduce((sum, line) => sum + (Number(line.total) || 0), 0) * 100) / 100,
         correction_lines: group,
-        lot_source: { lot: purchase.lots || "" },
+        lot_source: { lot: groupLots },
       });
     }
     // The lots' pieces (received) for the paired ones.

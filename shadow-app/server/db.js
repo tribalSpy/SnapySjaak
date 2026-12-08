@@ -4014,6 +4014,27 @@ export async function getInkoopCreditPurchaseCandidates(credits) {
   return result.rows;
 }
 
+// The purchase lines on a credit's own invoice (any price): one below the
+// credit line can be the line invoiced again (Starline 0232: -700 @ 3.50
+// credited, +700 @ 0.35 invoiced again), with the lot(s) it was matched to.
+export async function getInkoopCreditInvoicePurchases(credits) {
+  const list = (credits || []).filter((credit) => credit?.invoice_number && credit?.supplier_name);
+  if (!pool || !list.length) return [];
+  const result = await pool.query(
+    `SELECT DISTINCT l.id, l.invoice_number, l.invoice_type, to_char(l.invoice_date, 'YYYY-MM-DD') AS invoice_date, l.description, l.supplier_name,
+            l.quantity::float8 AS quantity, l.unit_price::float8 AS unit_price, l.total::float8 AS total,
+            l.raw->>'packages' AS packages, l.raw->>'per_package' AS per_package,
+            (SELECT string_agg(DISTINCT m.lot, '+') FROM inkoop_match_rows m
+              WHERE m.lot <> '' AND m.description = regexp_replace(btrim(COALESCE(l.description, '')), '\\s+', ' ', 'g')
+                AND l.invoice_number = ANY(string_to_array(m.invoice_number, ' + '))) AS lots
+       FROM inkoop_invoice_lines l
+       JOIN unnest($1::text[], $2::text[]) AS c(invoice_number, supplier_name)
+         ON l.invoice_number = c.invoice_number AND l.supplier_name = c.supplier_name AND l.quantity > 0`,
+    [list.map((credit) => credit.invoice_number), list.map((credit) => credit.supplier_name)],
+  );
+  return result.rows;
+}
+
 // Inkoop Controle "Search" -- ERP side: the ERP's purchase lots by ERP date
 // and any of product, supplier code, PAV / lot and the customers the lot was
 // dispatched to ("Dispatched to : <code>" rows of the dump, stored per lot
