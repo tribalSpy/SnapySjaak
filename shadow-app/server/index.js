@@ -76,6 +76,7 @@ import {
   getInkoopCreditPurchaseCandidates,
   getInkoopCreditInvoicePurchases,
   getInkoopConnectDayLots,
+  fillMissingInkoopMatchLots,
   getInkoopInvoiceSupplierIdentities,
   getInkoopAi2LinesWithoutBoxes,
   fixInkoopAi2CreditSigns,
@@ -31398,9 +31399,10 @@ async function handleApi(req, res, url) {
       return;
     }
     try {
-      // A lot's match can sit on an invoice weeks away (Deco4 Nature / DUTCHE:
-      // one AI2 line with lots of 12, 19 and 26-11): look 40 days either side.
-      const rows = await getInkoopConnectDayLots(date, 40);
+      // Per lot as stored with each compared day -- also a match on an
+      // invoice weeks away (Deco4 Nature / DUTCHE: AI2 lines with lots of
+      // 12, 19 and 26-11).
+      const rows = await getInkoopConnectDayLots(date);
       const rank = { matched_ok: 0, matched_mismatch: 1, ambiguous_matches: 2, supplier_not_linked: 3, only_in_erp: 4 };
       const lots = rows.map((row) => {
         const matches = (Array.isArray(row.matches) ? row.matches : []).sort((left, right) => (rank[left.list] ?? 9) - (rank[right.list] ?? 9));
@@ -36175,6 +36177,14 @@ async function startServer() {
         .then((built) => { if (built.length) console.log(`Built database index(es): ${built.join(", ")}`); })
         .catch((error) => console.error("Building background database indexes failed:", error instanceof Error ? error.message : error));
       startInkoopMatchPipeline();
+      // The per-lot results of the days compared before they were kept
+      // (All Connect lots of a day): filled in the background, 10 days a
+      // step, newest first; a day compared again writes its own.
+      setTimeout(function fillMatchLots() {
+        fillMissingInkoopMatchLots(10)
+          .then((filled) => { if (filled) setTimeout(fillMatchLots, 2000); else console.log("Inkoop: per-lot comparison results complete."); })
+          .catch((error) => console.error("Filling the per-lot comparison results failed:", error instanceof Error ? error.message : error));
+      }, 90 * 1000);
       // Klant inzicht's month table emptied by a new key (it is worked out
       // from the dispatches): filled again, a minute after start.
       setTimeout(() => {

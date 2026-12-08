@@ -2333,7 +2333,7 @@ export async function clearInkoopUploads() {
     const result = await pool.query(`SELECT COUNT(*)::int AS count FROM ${table}`);
     counts[table] = result.rows[0]?.count || 0;
   }
-  await pool.query("TRUNCATE inkoop_erp_lines, inkoop_invoice_lines, inkoop_invoice_headers, inkoop_dispatch_lots, inkoop_issue_status, inkoop_day_summaries, inkoop_match_days, inkoop_match_rows, inkoop_invoice_totals");
+  await pool.query("TRUNCATE inkoop_erp_lines, inkoop_invoice_lines, inkoop_invoice_headers, inkoop_dispatch_lots, inkoop_issue_status, inkoop_day_summaries, inkoop_match_days, inkoop_match_rows, inkoop_match_lots, inkoop_invoice_totals");
   return { cleared: true, counts };
 }
 
@@ -3344,6 +3344,12 @@ export async function saveInkoopMatchDay({ date, generation, fingerprint, result
       });
       await client.query(`INSERT INTO inkoop_match_rows (${columns.join(", ")}) VALUES ${placeholders.join(", ")}`, values);
     }
+    // Per lot, from the rows just written (same transaction).
+    await client.query("DELETE FROM inkoop_match_lots WHERE match_date = $1::date", [date]);
+    await client.query(`INSERT INTO inkoop_match_lots (match_date, lot, list, invoice_number, supplier_name, description, invoice_quantity, invoice_total, note)
+       SELECT m.match_date, btrim(one), m.list, m.invoice_number, m.supplier_name, m.description, m.invoice_quantity, m.invoice_total, m.note
+       FROM inkoop_match_rows m CROSS JOIN LATERAL unnest(string_to_array(m.lot, '+')) AS one
+       WHERE m.match_date = $1::date AND m.lot <> '' AND btrim(one) <> ''`, [date]);
     // The day's issues with it (or none: built on first read).
     if (Array.isArray(issues)) {
       await writeInkoopDayIssues(client, date, issues, issueTotals, issuesVersion);
@@ -4036,9 +4042,9 @@ export async function getInkoopCreditInvoicePurchases(credits) {
 }
 
 // Every Connect lot of one day (Track & Trace > All Connect lots of a day),
-// with what the comparison made of it: the rows of inkoop_match_rows that
-// hold the lot (a "a+b" row too), of the days around it.
-export async function getInkoopConnectDayLots(date, aroundDays = 5) {
+// with what the comparison made of it: inkoop_match_lots, kept per lot
+// with each compared day (any day -- an AI2 invoice weeks later too).
+export async function getInkoopConnectDayLots(date) {
   if (!pool || !date) return [];
   const result = await pool.query(
     `
@@ -4051,14 +4057,8 @@ export async function getInkoopConnectDayLots(date, aroundDays = 5) {
       ),
       matches AS (
         SELECT x.lot, jsonb_agg(DISTINCT jsonb_build_object('list', x.list, 'invoice_number', x.invoice_number, 'supplier_name', x.supplier_name,
-          'description', x.description, 'invoice_quantity', x.invoice_quantity, 'invoice_total', x.invoice_total)) AS matches
-        FROM (
-          SELECT btrim(one) AS lot, m.list, m.invoice_number, m.supplier_name, m.description,
-            m.invoice_quantity::float8 AS invoice_quantity, m.invoice_total::float8 AS invoice_total
-          FROM inkoop_match_rows m
-          CROSS JOIN LATERAL unnest(string_to_array(m.lot, '+')) AS one
-          WHERE m.lot <> '' AND m.match_date BETWEEN $1::date - $2::int AND $1::date + $2::int
-        ) x
+          'description', x.description, 'invoice_quantity', x.invoice_quantity::float8, 'invoice_total', x.invoice_total::float8, 'match_date', to_char(x.match_date, 'YYYY-MM-DD'))) AS matches
+        FROM inkoop_match_lots x
         JOIN lots ON lots.lot = x.lot
         GROUP BY x.lot
       )
@@ -4067,9 +4067,41 @@ export async function getInkoopConnectDayLots(date, aroundDays = 5) {
       LEFT JOIN matches mt ON mt.lot = l.lot
       ORDER BY l.suppl, l.description, l.lot
     `,
-    [date, Math.max(0, Math.min(60, Number(aroundDays) || 0))],
+    [date],
   );
   return result.rows;
+}
+
+// The days compared before inkoop_match_lots existed: their lots filled
+// from the stored rows, a few days per call (null: nothing left).
+export async function fillMissingInkoopMatchLots(days = 10) {
+  if (!pool) return null;
+  const missing = await pool.query(
+    `SELECT to_char(d.match_date, 'YYYY-MM-DD') AS date FROM inkoop_match_days d
+     WHERE EXISTS (SELECT 1 FROM inkoop_match_rows m WHERE m.match_date = d.match_date AND m.lot <> '')
+       AND NOT EXISTS (SELECT 1 FROM inkoop_match_lots x WHERE x.match_date = d.match_date)
+     ORDER BY d.match_date DESC LIMIT $1`,
+    [days],
+  );
+  if (!missing.rows.length) return null;
+  for (const { date } of missing.rows) {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("DELETE FROM inkoop_match_lots WHERE match_date = $1::date", [date]);
+      await client.query(`INSERT INTO inkoop_match_lots (match_date, lot, list, invoice_number, supplier_name, description, invoice_quantity, invoice_total, note)
+       SELECT m.match_date, btrim(one), m.list, m.invoice_number, m.supplier_name, m.description, m.invoice_quantity, m.invoice_total, m.note
+       FROM inkoop_match_rows m CROSS JOIN LATERAL unnest(string_to_array(m.lot, '+')) AS one
+       WHERE m.match_date = $1::date AND m.lot <> '' AND btrim(one) <> ''`, [date]);
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+  return missing.rows.length;
 }
 
 // Inkoop Controle "Search" -- ERP side: the ERP's purchase lots by ERP date
@@ -6035,6 +6067,29 @@ const databaseMigrations = [
   `
     CREATE INDEX IF NOT EXISTS inkoop_match_rows_date_idx ON inkoop_match_rows (match_date, list)
   `,
+  // Per Connect lot what the comparison made of it (one row per lot of each
+  // result row; "a+b" split): kept with the day's result -- rewritten only
+  // when that day is compared again -- so a day's Connect list reads it
+  // straight by lot.
+  `
+    CREATE TABLE IF NOT EXISTS inkoop_match_lots (
+      match_date date NOT NULL,
+      lot text NOT NULL,
+      list text NOT NULL,
+      invoice_number text NOT NULL DEFAULT '',
+      supplier_name text NOT NULL DEFAULT '',
+      description text NOT NULL DEFAULT '',
+      invoice_quantity numeric,
+      invoice_total numeric,
+      note text NOT NULL DEFAULT ''
+    )
+  `,
+  `
+    CREATE INDEX IF NOT EXISTS inkoop_match_lots_lot_idx ON inkoop_match_lots (lot)
+  `,
+  `
+    CREATE INDEX IF NOT EXISTS inkoop_match_lots_date_idx ON inkoop_match_lots (match_date)
+  `,
   // One row per invoice with its totals, written at upload -- the Overview
   // reads these instead of adding up every line of the month.
   `
@@ -7104,7 +7159,7 @@ const quoteIdent = (name) => `"${String(name).replace(/"/g, '""')}"`;
 // inkoop_day_issues / inkoop_day_summaries: written with each compared day
 // (Track & Trace lines, Calendar figures) -- derived the same way; the
 // issues table made the standby's copy so big it took Render down (26-11).
-const SNAPSHOT_DERIVED_TABLES = new Set(["inkoop_match_days", "inkoop_match_rows", "inkoop_invoice_totals", "inkoop_day_issues", "inkoop_day_summaries"]);
+const SNAPSHOT_DERIVED_TABLES = new Set(["inkoop_match_days", "inkoop_match_rows", "inkoop_match_lots", "inkoop_invoice_totals", "inkoop_day_issues", "inkoop_day_summaries"]);
 
 // Rows read per step: a state-file copy is several MB (its bytes as hex
 // text), 200 at once was hundreds of MB in one read -- one at a time.

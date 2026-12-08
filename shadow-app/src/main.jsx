@@ -22593,7 +22593,7 @@ function IkConnectDayLots({ initialDay }) {
                           <td>{IK_LOT_KIND[kindOf(lot)] ? <span title={IK_LOT_KIND[kindOf(lot)][1]}>{IK_LOT_KIND[kindOf(lot)][0]}</span> : lot.t || "-"}</td>
                           <td>{lot.avc || "-"}</td>
                           <td>{lot.suppl || "-"}</td>
-                          <td title={lot.status === "not_compared" ? "Not in the comparison: left out (BW N / B, not a purchase) or its day not compared yet" : ""}>
+                          <td title={lot.status === "not_compared" ? "In no stored comparison result: left out (BW N / B, not a purchase), or its day not compared yet (right after an update the older days are filled in the background for a few minutes)" : ""}>
                             <span className={`ik-connect-day-status ${status.tone}`}>{status.icon} {status.label}</span>
                             {lot.matches.slice(0, 3).map((match, index) => (
                               <div key={index} className="muted" style={{ fontSize: "0.78rem" }}>
