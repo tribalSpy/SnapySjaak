@@ -9961,6 +9961,8 @@ function matchInkoopVeilingLines(erpRows, invoices, supplierMap = {}, supplierNa
     }
   }
 
+  // Purchases credited in full (a customer's claim), matched last -- below.
+  const fullyCreditedClaims = [];
   for (const invoice of Array.isArray(invoices) ? invoices : []) {
     for (const line of Array.isArray(invoice?.lines) ? invoice.lines : []) {
       if (manualLineIds.has(line?.id)) continue;
@@ -9985,7 +9987,9 @@ function matchInkoopVeilingLines(erpRows, invoices, supplierMap = {}, supplierNa
           correction_lines: steps,
         };
         if (Math.abs(netQuantity) < INKOOP_MATCH_TOLERANCE) {
-          feeLines.push({ ...netted, quantity: 0 });
+          // Credited in full: matched last (below), when every other line
+          // has taken its lot.
+          fullyCreditedClaims.push({ context, line, credit, steps, netted });
           continue;
         }
         matchInkoopLineBySupplierCode(netted, netted);
@@ -10229,6 +10233,31 @@ function matchInkoopVeilingLines(erpRows, invoices, supplierMap = {}, supplierNa
         }
       });
     }
+  }
+
+  // A purchase credited in full -- a customer's claim: the flowers were
+  // received and went out to the customer (no retour / XXFOUT in Connect),
+  // only the factuur is corrected. The purchase still has its Connect lot:
+  // matched to it when one is left that fits exactly (pieces and price, no
+  // choice between lots); the credit is the correction, kept apart (Green
+  // Flor PINUS STROBUS +100 -100 of 25/26-11: its lot stayed open). No such
+  // lot: netted to 0 as before (a lot deleted / never booked).
+  for (const claim of fullyCreditedClaims) {
+    const { context, line, credit, steps, netted } = claim;
+    const lists = [matchedOk, matchedMismatch, onlyInInvoice, supplierNotLinked, ambiguousMatches];
+    const lengths = lists.map((list) => list.length);
+    const consumedBefore = new Set(consumedErpRows);
+    matchInkoopLineBySupplierCode({ ...context, credited_in_full: { invoice_number: credit.invoice.invoice_number || "", line_id: credit.line.id || "" } }, line);
+    const added = matchedOk.length === lengths[0] + 1 ? matchedOk[matchedOk.length - 1] : null;
+    const exact = added && lists.every((list, index) => index === 0 || list.length === lengths[index])
+      && !added.matched_as_split_delivery && added.erp_row && !inkoopValuesDiffer(added.erp_row.pieces, line.quantity);
+    if (exact) {
+      feeLines.push({ ...steps[1], matched_as_correction: true, correction_lines: steps, credit_of_lot: String(added.erp_row.lot || "") });
+      continue;
+    }
+    lists.forEach((list, index) => { list.length = lengths[index]; });
+    for (const row of [...consumedErpRows]) if (!consumedBefore.has(row)) consumedErpRows.delete(row);
+    feeLines.push({ ...netted, quantity: 0 });
   }
 
   // Second chance with the night action's data (Uniware Communications:
@@ -13142,7 +13171,7 @@ const INKOOP_EMPTY_DAY_BUCKET = {
 // 2026-12-03b: the WW codes too.
 // 2026-12-04a: a hand link of a processor's invoice (Koning) with its return
 // lots (KONPAK), same pieces, the lots dearer: matched ("processing").
-const INKOOP_MATCH_RULES_VERSION = "2026-12-07a";
+const INKOOP_MATCH_RULES_VERSION = "2026-12-08a";
 
 function inkoopStateFingerprint(state) {
   return crypto.createHash("sha1").update(JSON.stringify([
