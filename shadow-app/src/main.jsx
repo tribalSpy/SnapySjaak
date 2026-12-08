@@ -22790,6 +22790,13 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
   const [growerFilter, setGrowerFilter] = useState("");
   const [findText, setFindText] = useState("");
   const [findQuery, setFindQuery] = useState("");
+  // Opened on a lot (Corrections › Connect dispatch only): its Find panel.
+  useEffect(() => {
+    if (!bar.find_lot) return;
+    setFindText(bar.find_lot);
+    setFindQuery(bar.find_lot);
+    setBar((current) => ({ ...current, find_lot: "" }));
+  }, [bar.find_lot]); // eslint-disable-line react-hooks/exhaustive-deps
   // Product search: a grower's lots the comparison leaves out, to look at.
   const [leftOut, setLeftOut] = useState(null);
   // "Open" money: the invoice lines without their lot only (default), or
@@ -26560,11 +26567,13 @@ function InkoopControlePage({ currentUser }) {
   // differences) -- every flow, and its betaalwijze added when filtered out.
   // pickLines: invoice lines to tick in the link bar on arrival (a
   // correction's own lines -- matched / netted, so in no open list).
-  const openTrackTrace = (fromTab, { grower, from, to, focus = "", bw = "", needBw = "", needFlow = "", pickLines = null }) => {
+  const openTrackTrace = (fromTab, { grower, from, to, focus = "", bw = "", needBw = "", needFlow = "", pickLines = null, findLot = "" }) => {
     setTtReturn({ bar, tab: fromTab });
     setBar((current) => ({
       ...current, grower, from, to, day: null,
       pick_lines: Array.isArray(pickLines) && pickLines.length ? pickLines : null,
+      // A lot to open in the Find panel on arrival (everything about it, + Link).
+      find_lot: findLot ? String(findLot) : "",
       // The opened line's BW / flow chip on, so it is in the lists.
       ...(needBw && current.bw?.length && !current.bw.includes(needBw) && INKOOP_BAR_BW.includes(needBw) ? { bw: [...current.bw, needBw] } : {}),
       ...(needFlow && current.flows?.length && !current.flows.includes(needFlow) && INKOOP_FLOWS.includes(needFlow) ? { flows: [...current.flows, needFlow] } : {}),
@@ -32130,7 +32139,15 @@ function InkoopDestinationsTab({ onOpenTrackTrace }) {
                     </td>
                     <td><IkFollowupState followup={row.followup} settings={settings} /></td>
                     <td><IkDestinations destinations={row.destinations || []} /></td>
-                    <td><button type="button" className="link-button" onClick={(event) => { event.stopPropagation(); openFollow(event, row, `${row.grower} · lot ${row.lot?.lot}`); }}>Follow ▾</button></td>
+                    <td>
+                      <button type="button" className="link-button" onClick={(event) => { event.stopPropagation(); openFollow(event, row, `${row.grower} · lot ${row.lot?.lot}`); }}>Follow ▾</button>
+                      {onOpenTrackTrace && row.grower && (
+                        <button type="button" className="link-button" title="Open Track & Trace: this grower, 4 days either side, with this lot in the Find panel (its match, + Link)"
+                          onClick={(event) => { event.stopPropagation(); onOpenTrackTrace({ grower: row.grower, from: addDaysToIso(row.day, -4), to: addDaysToIso(row.day, 4), findLot: row.lot?.lot || "" }); }}>
+                          Track &amp; Trace
+                        </button>
+                      )}
+                    </td>
                   </tr>
                 ))}
                 {dispatch && !dispatchRows.length && <tr><td colSpan={12}>{dispatchFilter === "waiting" ? "✓ Nothing booked to retour waits for a credit." : "No lots booked to retour in this period."}</td></tr>}
