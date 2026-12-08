@@ -22958,7 +22958,10 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
     }, 350);
     return () => { cancelled = true; window.clearTimeout(timer); controller.abort(); };
   }, [fetchFrom, fetchTo, company, issueRound, matchRound]);
-  useEffect(() => { setPicked({}); }, [bar.grower, from, to]);
+  // The correction's own lines (opened from Corrections check): shown on top
+  // of the invoice list -- credited / netted, they are in no open list.
+  const [pinnedLines, setPinnedLines] = useState([]);
+  useEffect(() => { setPicked({}); setPinnedLines([]); }, [bar.grower, from, to]);
   // Opened on one line (Matched differences): once it is loaded, a line
   // short in pieces is ticked (its own lot comes along -- tick the missing
   // lot and Add link); a price-only line opens the matched lines.
@@ -23065,12 +23068,14 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
       if (!line?.id) continue;
       const issue = {
         id: `gap_invoice:${line.id}`, issue_type: "gap_invoice", description: line.description || "", date: line.invoice_date || "",
-        detail: { id: line.id, quantity: line.quantity, total: line.total, invoice_date: line.invoice_date, invoice_number: line.invoice_number },
+        status: "open", value: Number(line.total) || 0, grower: bar.grower || "",
+        detail: { ...line, id: line.id, quantity: line.quantity, total: line.total, invoice_date: line.invoice_date, invoice_number: line.invoice_number },
       };
       next[pickKey(issue)] = issue;
     }
     if (Object.keys(next).length) {
       setPicked(next);
+      setPinnedLines(Object.values(next));
       const text = lines.filter((line) => line?.id).map((line) => `${line.invoice_number || "?"} ${Number(line.quantity) > 0 ? "+" : ""}${line.quantity ?? "?"}`).join(", ");
       setFocusNote(`${lines[0].description || "Correction"}: the correction's invoice line(s) are ticked in the link bar (${text}) -- they are in no open list (credited / netted). Tick its Connect lot(s) on the right and press Add link.`);
     }
@@ -23949,6 +23954,16 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
                   <button type="button" role="tab" aria-selected={invTab === "others"} className={`ik-chip${invTab === "others" ? " on" : ""}`} onClick={() => chooseInvTab("others")}
                     title={`An invoice line filed under a FloraHolland code or another grower: tick it with this grower's Connect lot and Link.${likeLot ? " The ones most like the ticked lot come first." : " Tick a Connect lot first to see the most alike first."}`}>👥 Other growers / pools <small>{otherLines.length}</small></button>
                 </div>
+                {invTab === "own" && pinnedLines.length > 0 && (
+                  <div className="ik-pinned-lines">
+                    <div className="ik-side-head">
+                      <strong>🧾 The correction's line(s)</strong>
+                      <span className="muted">credited / netted -- in no open list; ticked in the link bar</span>
+                      <button type="button" className="link-button" onClick={() => setPinnedLines([])} title="Hide (the ticks stay)">✕</button>
+                    </div>
+                    {pinnedLines.map((issue) => issueRow(issue, "inv pinned"))}
+                  </div>
+                )}
                 {invTab === "own" && (!issues ? <div className="muted">Loading…</div> : leftIssues.length ? leftIssues.map((issue) => issueRow(issue, "inv", null, likeLot ? likenessTo(likeLot)(issue) : null)) : sideEmpty("left", leftAll, "✓ Nothing open on the invoice side."))}
                 {invTab === "others" && (
                   <>

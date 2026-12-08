@@ -5878,3 +5878,6 @@ table.data-table.balance-table.ik-table.ik-inv-invoices td:nth-child(n+7), table
 
 /* Connect dispatch only: the lot's match in the comparison above its credit */
 .ik-retour-matched { color: #4fbf8f; font-size: 0.85em; white-space: nowrap; }
+
+/* Track & Trace: a correction's own lines, pinned above the open invoice lines */
+.ik-pinned-lines { border: 1px solid #c9a227; border-radius: 8px; padding: 4px 6px; margin-bottom: 8px; background: rgba(201, 162, 39, 0.08); }
