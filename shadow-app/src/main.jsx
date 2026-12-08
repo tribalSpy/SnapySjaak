@@ -22482,6 +22482,125 @@ function IkSuggestions({ from, to, company, grower, also = [], onLinked, hidden 
 // Find pairs for every grower of a day (7 days at most) at once: the same
 // rules as Find pairs inside a grower, the suggestions grouped per grower.
 // Accept one, a grower's or all; nothing is linked until Save.
+// Every Connect lot of one day, matched or not -- as Uniware's own list of
+// the day, searchable, with what the comparison made of each lot.
+const IK_CONNECT_DAY_STATUS = {
+  matched_ok: { icon: "✓", label: "matched", tone: "good" },
+  matched_mismatch: { icon: "⚠", label: "figures differ", tone: "warn" },
+  ambiguous_matches: { icon: "?", label: "more lots fit", tone: "warn" },
+  supplier_not_linked: { icon: "🔗", label: "grower not linked", tone: "warn" },
+  only_in_erp: { icon: "✗", label: "only in Connect", tone: "bad" },
+  not_compared: { icon: "–", label: "not compared", tone: "muted" },
+};
+
+function IkConnectDayLots({ initialDay }) {
+  const [open, setOpen] = useState(false);
+  const [day, setDay] = useState(initialDay || todayIso());
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState("all");
+  useEffect(() => { if (!open && initialDay) setDay(initialDay); }, [initialDay]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!open || !day) return undefined;
+    let cancelled = false;
+    setLoading(true);
+    setError("");
+    apiJson(`/api/inkoop/connect-day?date=${encodeURIComponent(day)}`)
+      .then((payload) => { if (!cancelled) setData(payload); })
+      .catch((loadError) => { if (!cancelled) setError(loadError.message); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [open, day]);
+  const lots = data?.date === day ? data.lots || [] : [];
+  const words = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const isMatched = (lot) => lot.status === "matched_ok" || lot.status === "matched_mismatch";
+  const shown = lots
+    .filter((lot) => filter === "all" || (filter === "matched" ? isMatched(lot) : !isMatched(lot)))
+    .filter((lot) => {
+      if (!words.length) return true;
+      const hay = [lot.lot, lot.pav, lot.description, lot.suppl, lot.avc, lot.t, ...lot.matches.flatMap((match) => [match.invoice_number, match.supplier_name, match.description])].join(" ").toLowerCase();
+      return words.every((word) => hay.includes(word));
+    });
+  const matchedCount = lots.filter(isMatched).length;
+  const value = shown.reduce((sum, lot) => sum + lot.value, 0);
+  const shiftDay = (step) => setDay((current) => { const next = addDaysToIso(current, step); return next > todayIso() ? current : next; });
+  return (
+    <div className="data-table-card ik-card ik-connect-day">
+      <div className="ik-side-head">
+        <button type="button" className="link-button" onClick={() => setOpen((value) => !value)} aria-expanded={open}>
+          <strong>{open ? "▾" : "▸"} 📋 All Connect lots of a day</strong>
+        </button>
+        <span className="muted">matched or not -- as Uniware's list of the day, searchable</span>
+      </div>
+      {open && (
+        <div className="ik-connect-day-body">
+          <div className="ik-connect-day-side">
+            <IkPeriodCalendar draft={{ from: day, to: day }} shown={{ from: day, to: day }} onDraft={() => {}} onDay={setDay} />
+            <div className="row-actions" style={{ marginTop: 6 }}>
+              <button type="button" onClick={() => shiftDay(-1)} title="The day before">‹ day</button>
+              <strong>{fustOverviewDate(day)}</strong>
+              <button type="button" onClick={() => shiftDay(1)} disabled={day >= todayIso()} title="The day after">day ›</button>
+            </div>
+          </div>
+          <div className="ik-connect-day-main">
+            <div className="ik-filterbar" style={{ position: "static" }}>
+              <div className="ik-filter-group">
+                <button type="button" className={`ik-chip${filter === "all" ? " on" : ""}`} onClick={() => setFilter("all")}>All {lots.length}</button>
+                <button type="button" className={`ik-chip${filter === "matched" ? " on" : ""}`} onClick={() => setFilter("matched")}>✓ Matched {matchedCount}</button>
+                <button type="button" className={`ik-chip${filter === "open" ? " on" : ""}`} onClick={() => setFilter("open")}>✗ Not matched {lots.length - matchedCount}</button>
+              </div>
+              <div className="ik-filter-group">
+                <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Lot, partij, product, grower code, AVC, invoice…" aria-label="Search the Connect lots" style={{ minWidth: 280 }} />
+              </div>
+              <span className="muted">{shown.length} lot(s) · {formatInkoopEuro(value)}</span>
+            </div>
+            {error && <div className="notice danger">{error}</div>}
+            {loading && !lots.length ? <div className="muted">Loading the Connect lots of {fustOverviewDate(day)}…</div> : (
+              <div className="table-wrap ik-connect-day-table">
+                <table className="data-table">
+                  <thead>
+                    <tr><th>Lot</th><th>Partij</th><th>Omschrijving</th><th>Colli</th><th>Pieces</th><th>Price</th><th>Value</th><th>S</th><th>AVC</th><th>Kweker</th><th>Comparison</th></tr>
+                  </thead>
+                  <tbody>
+                    {shown.map((lot) => {
+                      const status = IK_CONNECT_DAY_STATUS[lot.status] || IK_CONNECT_DAY_STATUS.not_compared;
+                      return (
+                        <tr key={lot.lot} className={isMatched(lot) ? "" : "ik-connect-day-open"}>
+                          <td>{lot.lot}</td>
+                          <td>{lot.pav || "-"}</td>
+                          <td>{lot.description}</td>
+                          <td>{lot.items && lot.cont ? `${lot.items} x ${lot.cont}` : "-"}</td>
+                          <td>{lot.pieces}</td>
+                          <td>{formatInkoopEuro(lot.price)}</td>
+                          <td>{formatInkoopEuro(lot.value)}</td>
+                          <td>{lot.t || "-"}</td>
+                          <td>{lot.avc || "-"}</td>
+                          <td>{lot.suppl || "-"}</td>
+                          <td title={lot.status === "not_compared" ? "Not in the comparison: left out (BW N / B, not a purchase) or its day not compared yet" : ""}>
+                            <span className={`ik-connect-day-status ${status.tone}`}>{status.icon} {status.label}</span>
+                            {lot.matches.slice(0, 3).map((match, index) => (
+                              <div key={index} className="muted" style={{ fontSize: "0.78rem" }}>
+                                {match.invoice_number}{match.supplier_name ? ` · ${match.supplier_name}` : ""}{match.invoice_quantity !== null && match.invoice_quantity !== undefined ? ` · ${match.invoice_quantity} pcs` : ""}
+                              </div>
+                            ))}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                    {!shown.length && <tr><td colSpan="11">{lots.length ? "Nothing fits the search." : "No Connect lots on this day (is the Connect export of this day uploaded?)."}</td></tr>}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function IkAllSuggestions({ from, to, company, onOpenGrower, onLinked }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -23878,6 +23997,7 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
               setIssueRound((value) => value + 1);
               overview.reload();
             }} />
+          <IkConnectDayLots initialDay={to > todayIso() ? todayIso() : to} />
           </>
         ) : (
           <>

@@ -4035,6 +4035,43 @@ export async function getInkoopCreditInvoicePurchases(credits) {
   return result.rows;
 }
 
+// Every Connect lot of one day (Track & Trace > All Connect lots of a day),
+// with what the comparison made of it: the rows of inkoop_match_rows that
+// hold the lot (a "a+b" row too), of the days around it.
+export async function getInkoopConnectDayLots(date, aroundDays = 5) {
+  if (!pool || !date) return [];
+  const result = await pool.query(
+    `
+      WITH lots AS (
+        SELECT e.lot::text AS lot, to_char(e.erp_date, 'YYYY-MM-DD') AS erp_date, e.pav, e.suppl, e.transp, e.avc,
+          e.description, e.pieces::float8 AS pieces, e.price::float8 AS price, e.t_price::float8 AS t_price,
+          e.raw->>'items' AS items, e.raw->>'cont' AS cont, e.raw->>'t' AS t
+        FROM inkoop_erp_lines e
+        WHERE e.erp_date = $1::date
+      ),
+      matches AS (
+        SELECT x.lot, jsonb_agg(DISTINCT jsonb_build_object('list', x.list, 'invoice_number', x.invoice_number, 'supplier_name', x.supplier_name,
+          'description', x.description, 'invoice_quantity', x.invoice_quantity, 'invoice_total', x.invoice_total)) AS matches
+        FROM (
+          SELECT btrim(one) AS lot, m.list, m.invoice_number, m.supplier_name, m.description,
+            m.invoice_quantity::float8 AS invoice_quantity, m.invoice_total::float8 AS invoice_total
+          FROM inkoop_match_rows m
+          CROSS JOIN LATERAL unnest(string_to_array(m.lot, '+')) AS one
+          WHERE m.lot <> '' AND m.match_date BETWEEN $1::date - $2::int AND $1::date + $2::int
+        ) x
+        JOIN lots ON lots.lot = x.lot
+        GROUP BY x.lot
+      )
+      SELECT l.*, COALESCE(mt.matches, '[]'::jsonb) AS matches
+      FROM lots l
+      LEFT JOIN matches mt ON mt.lot = l.lot
+      ORDER BY l.suppl, l.description, l.lot
+    `,
+    [date, Math.max(0, Math.min(10, Number(aroundDays) || 0))],
+  );
+  return result.rows;
+}
+
 // Inkoop Controle "Search" -- ERP side: the ERP's purchase lots by ERP date
 // and any of product, supplier code, PAV / lot and the customers the lot was
 // dispatched to ("Dispatched to : <code>" rows of the dump, stored per lot

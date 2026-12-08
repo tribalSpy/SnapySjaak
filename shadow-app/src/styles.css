@@ -5888,3 +5888,15 @@ table.data-table.balance-table.ik-table.ik-inv-invoices td:nth-child(n+7), table
 /* Corrections: the period calendar next to Show (one month, small) */
 .ik-period-cal { flex: 0 0 auto; width: 190px; }
 .ik-period-cal .ik-cal-day { width: 22px; height: 20px; font-size: 0.7rem; color: #1b1b1b; }
+
+/* Track & Trace: every Connect lot of a day */
+.ik-connect-day-body { display: flex; gap: 14px; align-items: flex-start; margin-top: 8px; }
+.ik-connect-day-side { flex: 0 0 auto; }
+.ik-connect-day-main { flex: 1 1 auto; min-width: 0; }
+.ik-connect-day-table { max-height: 70vh; overflow: auto; }
+.ik-connect-day-table th { position: sticky; top: 0; z-index: 1; }
+.ik-connect-day-status { font-weight: 600; white-space: nowrap; }
+.ik-connect-day-status.good { color: #5fbf85; }
+.ik-connect-day-status.warn { color: #e0b44c; }
+.ik-connect-day-status.bad { color: #e57373; }
+.ik-connect-day-status.muted { color: var(--ik-muted); }

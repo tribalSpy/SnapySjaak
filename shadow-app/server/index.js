@@ -75,6 +75,7 @@ import {
   getInkoopInvoiceLineAccounts,
   getInkoopCreditPurchaseCandidates,
   getInkoopCreditInvoicePurchases,
+  getInkoopConnectDayLots,
   getInkoopInvoiceSupplierIdentities,
   getInkoopAi2LinesWithoutBoxes,
   fixInkoopAi2CreditSigns,
@@ -31378,6 +31379,39 @@ async function handleApi(req, res, url) {
           }))
           .sort((left, right) => (right.invoice_lines + right.lots) - (left.invoice_lines + left.lots)),
       });
+    } catch (error) {
+      sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
+    }
+    return;
+  }
+
+  // Every Connect lot of one day, matched or not (Track & Trace > All
+  // Connect lots of a day): as Uniware's own list, searchable, with the
+  // comparison's result per lot.
+  if (url.pathname === "/api/inkoop/connect-day" && req.method === "GET") {
+    if (!requirePermission(res, requestUser, PERMISSIONS.INKOOP_VIEW)) {
+      return;
+    }
+    const date = inkoopIsoDate(url.searchParams.get("date"));
+    if (!date) {
+      sendJson(res, 400, { error: "date: YYYY-MM-DD" });
+      return;
+    }
+    try {
+      const rows = await getInkoopConnectDayLots(date, INKOOP_DAY_TOLERANCE_DAYS + 1);
+      const rank = { matched_ok: 0, matched_mismatch: 1, ambiguous_matches: 2, supplier_not_linked: 3, only_in_erp: 4 };
+      const lots = rows.map((row) => {
+        const matches = (Array.isArray(row.matches) ? row.matches : []).sort((left, right) => (rank[left.list] ?? 9) - (rank[right.list] ?? 9));
+        return {
+          lot: row.lot, date: row.erp_date, pav: normalizeUkdocsText(row.pav), suppl: normalizeInkoopKey(row.suppl), avc: normalizeUkdocsText(row.avc),
+          transp: normalizeUkdocsText(row.transp), t: normalizeUkdocsText(row.t), description: normalizeUkdocsText(row.description),
+          items: Number(row.items) || 0, cont: Number(row.cont) || 0, pieces: Number(row.pieces) || 0, price: Number(row.price) || 0,
+          value: Math.round((Number(row.t_price) || 0) * 100) / 100,
+          status: matches[0]?.list || "not_compared",
+          matches: matches.filter((match) => match.list !== "only_in_erp").map((match) => ({ ...match, invoice_number: normalizeUkdocsText(match.invoice_number) })),
+        };
+      });
+      sendJson(res, 200, { date, lots });
     } catch (error) {
       sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
     }
