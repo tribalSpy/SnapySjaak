@@ -31398,7 +31398,9 @@ async function handleApi(req, res, url) {
       return;
     }
     try {
-      const rows = await getInkoopConnectDayLots(date, INKOOP_DAY_TOLERANCE_DAYS + 1);
+      // A lot's match can sit on an invoice weeks away (Deco4 Nature / DUTCHE:
+      // one AI2 line with lots of 12, 19 and 26-11): look 40 days either side.
+      const rows = await getInkoopConnectDayLots(date, 40);
       const rank = { matched_ok: 0, matched_mismatch: 1, ambiguous_matches: 2, supplier_not_linked: 3, only_in_erp: 4 };
       const lots = rows.map((row) => {
         const matches = (Array.isArray(row.matches) ? row.matches : []).sort((left, right) => (rank[left.list] ?? 9) - (rank[right.list] ?? 9));

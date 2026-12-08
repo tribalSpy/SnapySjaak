@@ -4067,7 +4067,7 @@ export async function getInkoopConnectDayLots(date, aroundDays = 5) {
       LEFT JOIN matches mt ON mt.lot = l.lot
       ORDER BY l.suppl, l.description, l.lot
     `,
-    [date, Math.max(0, Math.min(10, Number(aroundDays) || 0))],
+    [date, Math.max(0, Math.min(60, Number(aroundDays) || 0))],
   );
   return result.rows;
 }
