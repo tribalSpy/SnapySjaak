@@ -23807,7 +23807,17 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
                 return (
                   <button key={entry.grower} type="button" className={`ik-grower${entry.grower === chosen ? " on" : ""}`}
                     title={[entry.products.join(" · "), entry.aka.length ? `Also: ${entry.aka.join(", ")}` : "", entry.left_out ? `${entry.left_out} lot(s) left out of the comparison -- click "left out" to see them` : ""].filter(Boolean).join(" -- ")}
-                    onClick={() => (onlyLeftOut ? setLeftOut(entry) : setBar((current) => ({ ...current, grower: entry.grower })))}>
+                    onClick={() => {
+                      if (onlyLeftOut) { setLeftOut(entry); return; }
+                      // The search counts every BW and flow: the grower opens
+                      // with them all (a BW D filter hid vdhovendemooy's V
+                      // lines -- "No lines"), its lines searched for the
+                      // product and the matched ones shown.
+                      setBar((current) => ({ ...current, grower: entry.grower, bw: [], flows: [] }));
+                      setSearches((current) => ({ ...current, left: productResult.product || productQuery, right: productResult.product || productQuery }));
+                      setShowMatched(true);
+                      setFocusNote(`${productResult.product || productQuery} at ${entry.grower}: ${entry.invoice_lines} invoice line(s), ${entry.lots} lot(s) -- every BW and flow on, the lists searched for it; the matched ones are in the matched lines.`);
+                    }}>
                     <span className="ik-grower-name">{entry.grower}<small className="muted"> · {entry.products[0]}</small></span>
                     <span className="muted">
                       {entry.invoice_lines} line(s) · {entry.lots} lot(s)
