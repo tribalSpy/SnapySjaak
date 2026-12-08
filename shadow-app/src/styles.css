@@ -5881,3 +5881,6 @@ table.data-table.balance-table.ik-table.ik-inv-invoices td:nth-child(n+7), table
 
 /* Track & Trace: a correction's own lines, pinned above the open invoice lines */
 .ik-pinned-lines { border: 1px solid #c9a227; border-radius: 8px; padding: 4px 6px; margin-bottom: 8px; background: rgba(201, 162, 39, 0.08); }
+
+/* The invoice line's extra description (Omschrijving aanvullend) next to its product name */
+.ik-desc-extra { margin-left: 6px; color: #9fd3c7; font-weight: normal; }

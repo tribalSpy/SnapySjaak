@@ -11536,6 +11536,10 @@ function flattenInkoopInvoiceLines(invoices, sourceFileName, fallbackDate) {
         brief_base: normalizeUkdocsText(line?.brief_base),
         your_reference: normalizeUkdocsText(line?.your_reference),
         delivery_reference: normalizeUkdocsText(line?.delivery_reference),
+        // The line's extra description (the XML's trade note -- the PDF's
+        // "Omschrijving aanvullend": "Arr Anthu Aroha 5+ K" for ARR
+        // KAMERPL). Shown next to the product name; not used to match.
+        description_extra: normalizeUkdocsText(line?.note),
         ref_ss: normalizeUkdocsText(line?.ref_ss),
         ref_adj: normalizeUkdocsText(line?.ref_adj),
         // King export fields (see king.js buildKingJournalPost) -- kept in
@@ -11625,6 +11629,8 @@ function groupInkoopInvoiceLinesByInvoice(flatLines) {
       vbn_code: line?.vbn_code || "",
       packages: line?.packages ?? null,
       per_package: line?.per_package ?? null,
+      // Shown only (the PDF's "Omschrijving aanvullend") -- never matched on.
+      description_extra: line?.description_extra || "",
     });
   }
   return [...byInvoice.values()];

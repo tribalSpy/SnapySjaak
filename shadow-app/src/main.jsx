@@ -18665,7 +18665,8 @@ function inkoopInvoiceTranscript(line) {
   }
   return inkoopLineText({
     date: line.invoice_date,
-    parts: [line.reference_bt || line.pav],
+    // The PDF's "Omschrijving aanvullend" when the invoice has one.
+    parts: [line.reference_bt || line.pav, line.description_extra ? `"${line.description_extra}"` : ""],
     boxes: inkoopInvoiceBoxes(line.quantity, line.packages, line.per_package),
     pieces: line.quantity,
     price: line.unit_price,
@@ -23552,6 +23553,7 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
             {retour && <span className="ik-retour-icon" title={`Correction: ${retour.pieces} pcs booked to a retour customer in the dispatch`}>↩</span>}
             {issue.issue_type === "gap_erp" && <IkLotKind t={issue.erp_row?.t} />}
             <strong>{issue.description}</strong>
+            {issue.issue_type !== "gap_erp" && issue.detail?.description_extra && <em className="ik-desc-extra" title="Omschrijving aanvullend (the invoice's extra description)">{issue.detail.description_extra}</em>}
             {topMatch && <span className="ik-top-match-badge" title={`Top match: ${matchLike.why.join(" · ")} -- Tab jumps here, Space ticks it, + adds the link`}>★ Top match{matchLike.why.includes("same day") ? " · same day" : ""}</span>}
             <span className="ik-item-money">{priceOf(issue) ? `${formatInkoopEuro(priceOf(issue))}/pc · ` : ""}{formatInkoopEuro(issue.value)}</span>
           </span>
@@ -23562,7 +23564,7 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
             </span>
           )}
           <span className="muted ik-item-sub">
-            {issue.issue_type === "gap_erp" ? inkoopErpTranscript(issue.erp_row) : inkoopInvoiceTranscript(issue.detail)}
+            {issue.issue_type === "gap_erp" ? inkoopErpTranscript(issue.erp_row) : inkoopInvoiceTranscript(issue.detail ? { ...issue.detail, description_extra: "" } : issue.detail)}
           </span>
           {issue.issue_type === "mismatch" && <span className="ik-item-sub ik-con-text">Connect: <IkLotKind t={issue.erp_row?.t} /> {inkoopErpTranscript(issue.erp_row)} · difference <InkoopMoneyDiff value={issue.money_diff} /></span>}
           {retour && (
