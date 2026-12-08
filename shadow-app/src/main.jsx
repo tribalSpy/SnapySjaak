@@ -21314,7 +21314,9 @@ function IkFilterBar({ bar, setBar, companies, company, setCompany, growers = []
     // Track & Trace: one line -- each choice a chip that folds open; the
     // search (portalled in by the workspace) always in sight.
     const companyEntry = companies.find((entry) => String(entry.company_number) === String(company));
-    const bwLabel = bar.grower && growerBw.length ? `BW ${growerBw.join(" ")}` : `BW ${bar.bw?.length ? bar.bw.join(" ") : "all"}`;
+    // The filter first (what the lists show), the open grower's own BW after
+    // it -- "BW D" alone read as a D filter while every BW was on.
+    const bwLabel = `BW ${bar.bw?.length ? bar.bw.join(" ") : "all"}${bar.grower && growerBw.length ? ` · grower ${growerBw.join(" ")}` : ""}`;
     return (
       <div className="ik-filterbar compact">
         {lead}
