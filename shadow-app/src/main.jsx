@@ -22752,25 +22752,27 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
   // the period (a purchase booked a few days apart) -- read along when the
   // whole stays within 31 days.
   const barExtraSlot = useIkBarExtraSlot();
+  // 0 (off), 4 or 8 days either side (8: a grower with one invoice a week).
   const [wideDays, setWideDays] = useState(() => {
     try {
-      return window.localStorage.getItem("inkoop-tt-wide-days") === "1";
+      const saved = window.localStorage.getItem("inkoop-tt-wide-days");
+      return saved === "8" ? 8 : saved === "1" || saved === "4" ? 4 : 0;
     } catch {
-      return false;
+      return 0;
     }
   });
   const chooseWideDays = (value) => {
     setWideDays(value);
     try {
-      window.localStorage.setItem("inkoop-tt-wide-days", value ? "1" : "0");
+      window.localStorage.setItem("inkoop-tt-wide-days", String(value || 0));
     } catch {
       // Not kept: this page still follows it.
     }
   };
-  const wideFrom = addDaysToIso(from, -4);
-  const wideTo = addDaysToIso(to, 4);
+  const wideFrom = addDaysToIso(from, -(wideDays || 4));
+  const wideTo = addDaysToIso(to, wideDays || 4);
   const canWiden = inkoopDaysBetween(wideFrom, wideTo) <= 31;
-  const widened = wideDays && canWiden;
+  const widened = wideDays > 0 && canWiden;
   const fetchFrom = widened ? wideFrom : issueFrom;
   const fetchTo = widened ? wideTo : to;
   const dayFrom = widened ? wideFrom : from;
@@ -23705,14 +23707,20 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
                   <button type="button" className={`ik-chip${openWithConnect ? " on" : ""}`} onClick={() => chooseOpenWithConnect(true)} aria-pressed={openWithConnect}
                     title="Also the Connect lots without an invoice">+ Connect</button>
                 </div>
-                <label className="checkbox-label ik-open-basis" title={canWiden ? "The lists and the pools also show the lines and lots of the 4 days before and after the period" : "Only for a period up to 23 days (31 days with the 4 days either side)"}>
-                  <input type="checkbox" checked={wideDays} disabled={!canWiden} onChange={(event) => chooseWideDays(event.target.checked)} />
-                  <span>Lines and lots ± 4 days{wideDays && !canWiden ? " (period too long)" : ""}</span>
-                </label>
+                <div className="ik-open-basis" role="group" aria-label="Lines and lots of the days around the period"
+                  title="The lists and the pools also show the lines and lots of the days before and after the period (± 8: a grower with one invoice a week). At most 31 days in all: ± 4 up to a 23-day period, ± 8 up to 15 days">
+                  <span className="muted">Lines and lots ±</span>
+                  {[0, 4, 8].map((days) => (
+                    <button key={days} type="button" className={`ik-chip${wideDays === days ? " on" : ""}`} aria-pressed={wideDays === days}
+                      disabled={days > 0 && inkoopDaysBetween(addDaysToIso(from, -days), addDaysToIso(to, days)) > 31}
+                      onClick={() => chooseWideDays(days)}>{days ? `${days} days` : "Off"}</button>
+                  ))}
+                  {wideDays > 0 && !canWiden && <span className="muted">(period too long)</span>}
+                </div>
               </>
             );
             const folded = (
-              <IkPopover label="⚙" title={`Open €: ${openWithConnect ? "invoices + Connect" : "invoices"} · lines and lots ± 4 days: ${wideDays ? (canWiden ? "on" : "on (period too long)") : "off"}`} active={wideDays && canWiden} panelClassName="ik-pop-right">
+              <IkPopover label="⚙" title={`Open €: ${openWithConnect ? "invoices + Connect" : "invoices"} · lines and lots ${wideDays ? `± ${wideDays} days${canWiden ? "" : " (period too long)"}` : "± off"}`} active={widened} panelClassName="ik-pop-right">
                 <div className="ik-pop-col">{choices}</div>
               </IkPopover>
             );
