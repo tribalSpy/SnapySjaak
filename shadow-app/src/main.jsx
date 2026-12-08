@@ -23052,6 +23052,28 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
     }
     setBar((current) => ({ ...current, focus: "" }));
   }, [bar.focus, issues, chosen]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Opened from a correction (Corrections check): its own invoice lines --
+  // credited / netted, so in no open list -- ticked in the link bar; tick its
+  // Connect lot(s) and Link.
+  useEffect(() => {
+    const lines = bar.pick_lines;
+    if (!Array.isArray(lines) || !lines.length) return;
+    const next = {};
+    for (const line of lines) {
+      if (!line?.id) continue;
+      const issue = {
+        id: `gap_invoice:${line.id}`, issue_type: "gap_invoice", description: line.description || "", date: line.invoice_date || "",
+        detail: { id: line.id, quantity: line.quantity, total: line.total, invoice_date: line.invoice_date, invoice_number: line.invoice_number },
+      };
+      next[pickKey(issue)] = issue;
+    }
+    if (Object.keys(next).length) {
+      setPicked(next);
+      const text = lines.filter((line) => line?.id).map((line) => `${line.invoice_number || "?"} ${Number(line.quantity) > 0 ? "+" : ""}${line.quantity ?? "?"}`).join(", ");
+      setFocusNote(`${lines[0].description || "Correction"}: the correction's invoice line(s) are ticked in the link bar (${text}) -- they are in no open list (credited / netted). Tick its Connect lot(s) on the right and press Add link.`);
+    }
+    setBar((current) => ({ ...current, pick_lines: null }));
+  }, [bar.pick_lines]); // eslint-disable-line react-hooks/exhaustive-deps
   // A search that hides lines says so (count "0 of 3", and a way back).
   const sideCount = (shown, all) => (shown.length === all.length ? shown.length : `${shown.length} of ${all.length}`);
   const sideEmpty = (sideKey, all, nothing) => (all.length
@@ -26507,10 +26529,13 @@ function InkoopControlePage({ currentUser }) {
   const backToFollowup = () => { if (ttReturn?.bar) setBar(ttReturn.bar); const tab = ttReturn?.tab || "fu"; setTtReturn(null); setActiveTab(tab); };
   // focus: an invoice line id to show and tick there (from Matched
   // differences) -- every flow, and its betaalwijze added when filtered out.
-  const openTrackTrace = (fromTab, { grower, from, to, focus = "", bw = "", needBw = "", needFlow = "" }) => {
+  // pickLines: invoice lines to tick in the link bar on arrival (a
+  // correction's own lines -- matched / netted, so in no open list).
+  const openTrackTrace = (fromTab, { grower, from, to, focus = "", bw = "", needBw = "", needFlow = "", pickLines = null }) => {
     setTtReturn({ bar, tab: fromTab });
     setBar((current) => ({
       ...current, grower, from, to, day: null,
+      pick_lines: Array.isArray(pickLines) && pickLines.length ? pickLines : null,
       // The opened line's BW / flow chip on, so it is in the lists.
       ...(needBw && current.bw?.length && !current.bw.includes(needBw) && INKOOP_BAR_BW.includes(needBw) ? { bw: [...current.bw, needBw] } : {}),
       ...(needFlow && current.flows?.length && !current.flows.includes(needFlow) && INKOOP_FLOWS.includes(needFlow) ? { flows: [...current.flows, needFlow] } : {}),
@@ -31840,7 +31865,7 @@ function IkCorrectionLineMenu({ menu, onClose, onOpenTrackTrace, onChanged }) {
             : <> · automatic ({item.pav ? "by its brief number" : "same grower, product and price -- its purchase's lot"})</>}
         </div>
         {grower && onOpenTrackTrace && (
-          <button type="button" className="primary" onClick={() => { onClose(); onOpenTrackTrace({ grower, from: addDaysToIso(day, -4), to: addDaysToIso(day, 4) }); }}>
+          <button type="button" className="primary" onClick={() => { onClose(); onOpenTrackTrace({ grower, from: addDaysToIso(day, -4), to: addDaysToIso(day, 4), pickLines: (item.correction_lines || []).filter((line) => line?.id) }); }}>
             Open in Track &amp; Trace ({grower}, ±4 days)
           </button>
         )}
