@@ -22322,7 +22322,76 @@ function InkoopTraceWorkspace({ bar, setBar, overview, company, onOpenTrackTrace
 // The detective's suggested pairs for one grower, inline in Track & Trace:
 // dashed rows, invoice side | why and difference | Connect side; Accept
 // them and Save. "Ask the AI" sends this grower's leftovers to the poller.
-function IkSuggestions({ from, to, company, grower, also = [], onLinked, hidden = false, autoRun = 0, onClose = null }) {
+// "★ Top match" in a loop: every open invoice line of the grower with a
+// free Connect lot (its own, a pool's or another grower's) that has the
+// same pieces, the same € / piece and a product word alike, within 4 days
+// -- one lot per line, the best first (same grower, same day, more words).
+// Worked out here from the lists already loaded: instant, nothing linked
+// until Save.
+const IK_TOP_PAIR_GENERAL_WORDS = new Set(["GEM", "GEMENGD", "MIX", "MIXED", "SRT", "DIV", "DIVERSE", "ASS", "ASSORTI", "OVERIG", "OVERIGE", "BOS", "PER", "STEM", "STEMS", "CM"]);
+function inkoopTopPairs(lines, lots, grower) {
+  const words = (text) => new Set(String(text || "").toUpperCase().split(/[^A-Z0-9]+/).filter((word) => word.length >= 3 && !/^\d+$/.test(word) && !IK_TOP_PAIR_GENERAL_WORDS.has(word)));
+  const dayNumber = (day) => (day ? Date.parse(`${day}T00:00:00Z`) / 86400000 : NaN);
+  const lotKey = (pieces, price) => `${Math.round(pieces * 1000) / 1000}|${Math.round(price * 100)}`;
+  const byKey = new Map();
+  for (const issue of lots) {
+    const row = issue.erp_row || {};
+    const pieces = Number(row.pieces) || 0;
+    const price = Number(row.price) || 0;
+    if (!(pieces > 0) || !(price > 0) || !row.lot) continue;
+    const key = lotKey(pieces, price);
+    if (!byKey.has(key)) byKey.set(key, []);
+    byKey.get(key).push({ issue, row, pieces, price, day: inkoopIssueInvoiceDay(issue), words: words(`${issue.description || ""} ${row.description || ""} ${row.levering_description || ""} ${row.uniware_description || ""}`) });
+  }
+  const candidates = [];
+  for (const issue of lines) {
+    if (issue.issue_type !== "gap_invoice") continue;
+    const line = issue.detail || {};
+    const pieces = Number(line.quantity) || 0;
+    const price = Number(line.unit_price) || (pieces ? (Number(line.total) || 0) / pieces : 0);
+    if (!(pieces > 0) || !(price > 0) || !line.id) continue;
+    const lineWords = words(`${issue.description || ""} ${line.description || ""}`);
+    const day = inkoopIssueInvoiceDay(issue);
+    for (const lot of byKey.get(lotKey(pieces, price)) || []) {
+      if (Math.abs(lot.price - price) >= 0.006) continue;
+      const apart = Math.abs(dayNumber(lot.day) - dayNumber(day));
+      if (!(apart <= 4)) continue;
+      const shared = [...lineWords].filter((word) => lot.words.has(word));
+      if (!shared.length) continue;
+      const own = inkoopSameGrower(lot.issue.grower, grower);
+      candidates.push({ issue, line, lot, pieces, price, day, apart, shared, own, score: (own ? 4 : 0) + (apart === 0 ? 3 : 2 - apart / 2) + shared.length });
+    }
+  }
+  candidates.sort((left, right) => right.score - left.score || left.apart - right.apart || String(left.lot.row.lot).localeCompare(String(right.lot.row.lot)));
+  const usedLines = new Set();
+  const usedLots = new Set();
+  const items = [];
+  const lineRows = [];
+  const lotRows = [];
+  for (const candidate of candidates) {
+    const lineId = String(candidate.line.id);
+    const lotNumber = String(candidate.lot.row.lot);
+    if (usedLines.has(lineId) || usedLots.has(lotNumber)) continue;
+    usedLines.add(lineId);
+    usedLots.add(lotNumber);
+    const invoiceValue = Math.round((Number(candidate.line.total) || candidate.pieces * candidate.price) * 100) / 100;
+    const connectValue = Math.round((Number(candidate.lot.row.t_price) || candidate.lot.pieces * candidate.lot.price) * 100) / 100;
+    items.push({
+      kind: "top match", line_ids: [lineId], lots: [lotNumber], span_days: candidate.apart,
+      reason: `★ top match: same pieces, same € / pc, "${candidate.shared.slice(0, 3).join(" ")}" alike${candidate.own ? "" : ` · lot of ${candidate.lot.issue.grower || "another grower"}`}`,
+      invoice_pieces: candidate.pieces, invoice_value: invoiceValue, connect_pieces: candidate.lot.pieces, connect_value: connectValue,
+      difference: Math.round((invoiceValue - connectValue) * 100) / 100,
+    });
+    lineRows.push({ id: lineId, date: candidate.day, brief: candidate.line.reference_bt || candidate.line.pav || "", description: candidate.issue.description || candidate.line.description || "",
+      quantity: candidate.pieces, boxes: candidate.line.packages, per_box: candidate.line.per_package, price: candidate.price, total: invoiceValue });
+    lotRows.push({ lot: lotNumber, date: candidate.lot.day, code: candidate.lot.row.suppl || "", description: candidate.lot.row.description || candidate.lot.issue.description || "",
+      uniware: candidate.lot.row.levering_description || candidate.lot.row.uniware_description || "", pieces: candidate.lot.pieces, boxes: candidate.lot.row.items, per_box: candidate.lot.row.cont,
+      price: candidate.lot.price, total: connectValue });
+  }
+  return { items, lines: lineRows, lots: lotRows };
+}
+
+function IkSuggestions({ from, to, company, grower, also = [], onLinked, hidden = false, autoRun = 0, onClose = null, topPairs = null }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -22480,8 +22549,20 @@ function IkSuggestions({ from, to, company, grower, also = [], onLinked, hidden 
         </span>
       </div>
       {error && <div className="notice danger">{error}</div>}
+      {topPairs?.items?.length > 0 && (
+        <>
+          <div className="ik-side-head">
+            <strong title="Every open invoice line with a free Connect lot of the same pieces and € / piece and a product word alike, within 4 days -- as the ★ Top match when you tick a line, for all of them at once">★ Top matches {openOf(topPairs.items).length}</strong>
+            <span className="muted">same pieces · same € / pc · a word alike · one lot per line</span>
+            {openOf(topPairs.items).length > 1 && (
+              <button type="button" onClick={() => acceptAll(topPairs.items, topPairs.lines, topPairs.lots, "top match: ")} title="Accept every top match at once -- then Save accepted">Accept all {openOf(topPairs.items).length}</button>
+            )}
+          </div>
+          {rows(topPairs.items, topPairs.lines, topPairs.lots, "top match: ")}
+        </>
+      )}
       {data && !group && <div className="muted">No open lines or free lots of this grower to pair in these days.</div>}
-      {group && !group.suggestions.length && <div className="muted">Nothing that fits by the rules -- try "Ask the AI".</div>}
+      {group && !group.suggestions.length && <div className="muted">{topPairs?.items?.length ? "Nothing more by the rules." : "Nothing that fits by the rules -- try \"Ask the AI\"."}</div>}
       {group && rows(group.suggestions, group.lines, group.lots, "detective: ")}
       {ai?.status === "failed" && <div className="notice danger">AI{ai.agent_name ? ` (poller ${ai.agent_name})` : ""}: {ai.error || "failed"}</div>}
       {ai?.status === "done" && (
@@ -24078,7 +24159,7 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
                 lines and lots only in those extra days is suggested too.
                 Kept mounted while folded: accepted pairs aren't lost. */}
             {(
-              <IkSuggestions hidden={!pairsShown} from={dayFrom} to={dayTo} company={company} grower={chosen} also={poolGrowers} autoRun={pairsAutoRun} onClose={() => setPairsShown(false)} onLinked={(linked) => {
+              <IkSuggestions hidden={!pairsShown} topPairs={pairsShown ? inkoopTopPairs(leftAll, [...rightOwn, ...otherLots], chosen) : null} from={dayFrom} to={dayTo} company={company} grower={chosen} also={poolGrowers} autoRun={pairsAutoRun} onClose={() => setPairsShown(false)} onLinked={(linked) => {
                 if (linked) {
                   setHiddenKeys((current) => ({
                     ...current,
