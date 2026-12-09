@@ -24123,12 +24123,27 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
         };
         next[pickKey(issue)] = issue;
       }
-      setPicked(next);
+      // Lots ticked already (☑ Tick lot of another match) stay ticked.
+      setPicked((current) => ({ ...Object.fromEntries(Object.entries(current).filter(([, issue]) => issue.issue_type === "gap_erp")), ...next }));
       const lots = String(line.lot || "").split("+").map((lot) => lot.trim()).filter(Boolean);
       setFocusNote(`${line.description}: its invoice line is ticked${lots.length ? ` (not lot ${lots.join(" + ")})` : ""} -- tick the right Connect lot and Link. The hand link replaces the automatic match${lots.length ? `; lot ${lots.join(" + ")} goes back to open after the save` : ""}.`);
     } catch (findError) {
       setIssueError(findError.message);
     }
+  }
+  // A matched line's lot that belongs to another line (brief numbers put
+  // crosswise in Connect): ticked for the link bar, next to the line ticked
+  // by Re-link. The hand link takes it before every rule; the line that held
+  // it by the data is open after the save (re-link that one in turn).
+  function tickMatchedLot(line) {
+    const lots = String(line.lot || "").split("+").map((lot) => lot.trim()).filter(Boolean);
+    if (lots.length !== 1) return;
+    const issue = {
+      id: `gap_erp:${lots[0]}`, issue_type: "gap_erp", description: line.lot_description || line.description, date: line.date,
+      erp_row: { lot: lots[0], pieces: line.erp_quantity, t_price: line.erp_total, date: line.date, description: line.lot_description || line.description },
+    };
+    setPicked((current) => ({ ...current, [pickKey(issue)]: issue }));
+    setFocusNote(`Lot ${lots[0]} is ticked -- it leaves its match with ${line.pav ? `${line.pav} ` : ""}${line.description} after the save (that line is open then: re-link it in turn). Tick its right invoice line (✂ Re-link on that row) and Link.`);
   }
   const openDrawer = (issue) => setDrawer(issue);
   const issueDay = (issue) => issue.day || inkoopIssueInvoiceDay(issue);
@@ -24613,6 +24628,7 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
                       warning: "Matched via the data (the comparison paired it). Wrong lot? Re-link it: a hand link to the right lot replaces this match.",
                       actions: [
                         { label: "✂ Re-link to another lot… (frees this lot)", onClick: () => relinkMatched(line) },
+                        ...(line.lot && !String(line.lot).includes("+") ? [{ label: `☑ Tick lot ${line.lot} for a link (it belongs to another line)`, onClick: () => tickMatchedLot(line) }] : []),
                         { label: "➕ Add another Connect lot to this line…", onClick: () => addLotToMatched(line) },
                       ],
                     }),
