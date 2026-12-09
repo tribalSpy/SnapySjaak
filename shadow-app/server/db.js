@@ -1780,6 +1780,48 @@ export async function getInkoopAttentionLines(from, to) {
   return result.rows;
 }
 
+export async function getInkoopAttentionLinks() {
+  if (!pool) return [];
+  const result = await pool.query(
+    `SELECT invoice_number, line_no, lots, no_lot, note, created_by, created_at FROM inkoop_attention_links`,
+  );
+  return result.rows;
+}
+
+// One line's hand link (lots) or "no Connect lot" mark; a lot already
+// linked by hand to another line is refused.
+export async function saveInkoopAttentionLink({ invoiceNumber, lineNo, lots = [], noLot = false, note = "", userName = "" }) {
+  if (!pool) throw new Error("Database is not configured");
+  const list = [...new Set((lots || []).map((lot) => String(lot || "").trim()).filter((lot) => /^\d{1,18}$/.test(lot)))];
+  if (!noLot && !list.length) throw new Error("Pick at least one Connect lot");
+  const line = await pool.query("SELECT 1 FROM inkoop_attention_lines WHERE invoice_number = $1 AND line_no = $2", [invoiceNumber, lineNo]);
+  if (!line.rowCount) throw new Error("No such invoice line");
+  if (list.length) {
+    const taken = await pool.query(
+      `SELECT invoice_number, line_no, lot FROM inkoop_attention_links, unnest(lots) AS lot
+        WHERE lot = ANY($1::text[]) AND NOT (invoice_number = $2 AND line_no = $3)`,
+      [list, invoiceNumber, lineNo],
+    );
+    if (taken.rowCount) {
+      throw new Error(`Lot ${taken.rows[0].lot} is already linked by hand to line ${taken.rows[0].line_no} of ${taken.rows[0].invoice_number}`);
+    }
+  }
+  await pool.query(
+    `INSERT INTO inkoop_attention_links (invoice_number, line_no, lots, no_lot, note, created_by, created_at)
+     VALUES ($1, $2, $3::text[], $4, $5, $6, now())
+     ON CONFLICT (invoice_number, line_no) DO UPDATE SET lots = EXCLUDED.lots, no_lot = EXCLUDED.no_lot, note = EXCLUDED.note,
+       created_by = EXCLUDED.created_by, created_at = now()`,
+    [invoiceNumber, lineNo, noLot ? [] : list, Boolean(noLot), String(note || ""), String(userName || "")],
+  );
+  return { invoice_number: invoiceNumber, line_no: lineNo, lots: noLot ? [] : list, no_lot: Boolean(noLot) };
+}
+
+export async function deleteInkoopAttentionLink(invoiceNumber, lineNo) {
+  if (!pool) throw new Error("Database is not configured");
+  const result = await pool.query("DELETE FROM inkoop_attention_links WHERE invoice_number = $1 AND line_no = $2", [invoiceNumber, lineNo]);
+  return result.rowCount;
+}
+
 // Connect's lots of these supplier codes between these days, with what the
 // comparison made of them (list / invoice) -- read only.
 export async function getInkoopConnectLotsOfSuppliers(codes, from, to) {
@@ -5656,9 +5698,9 @@ export async function finishInkoopMailRun(id, fields) {
   if (!pool || !id) return;
   await pool.query(
     `UPDATE inkoop_mail_runs SET status = $2, emails_found = $3, emails_new = $4, invoices = $5, invoice_lines = $6, pdfs = $7,
-       skipped = $8::jsonb, error_text = $9, finished_at = now() WHERE id = $1`,
+       skipped = $8::jsonb, error_text = $9, attention_invoices = $10, finished_at = now() WHERE id = $1`,
     [id, fields.status || "done", fields.emails_found || 0, fields.emails_new || 0, fields.invoices || 0, fields.invoice_lines || 0, fields.pdfs || 0,
-      JSON.stringify(fields.skipped || []), String(fields.error_text || "").slice(0, 2000)],
+      JSON.stringify(fields.skipped || []), String(fields.error_text || "").slice(0, 2000), fields.attention_invoices || 0],
   );
 }
 
@@ -5672,7 +5714,7 @@ export async function getInkoopMailRuns(limit = 30) {
   if (!pool) return [];
   const result = await pool.query(
     `SELECT id, to_char(run_date, 'YYYY-MM-DD') AS run_date, trigger, created_by, status, emails_found, emails_new, invoices, invoice_lines, pdfs,
-            skipped, error_text, started_at, finished_at FROM inkoop_mail_runs ORDER BY started_at DESC LIMIT $1`,
+            attention_invoices, skipped, error_text, started_at, finished_at FROM inkoop_mail_runs ORDER BY started_at DESC LIMIT $1`,
     [limit],
   );
   return result.rows;
@@ -6663,6 +6705,23 @@ const databaseMigrations = [
   `,
   `
     CREATE INDEX IF NOT EXISTS inkoop_attention_lines_date_idx ON inkoop_attention_lines (order_date)
+  `,
+  // A 4-Attention line linked by hand on the check card (its Connect lots),
+  // or marked as having no Connect lot (own use). The check card only.
+  `
+    ALTER TABLE inkoop_mail_runs ADD COLUMN IF NOT EXISTS attention_invoices integer NOT NULL DEFAULT 0
+  `,
+  `
+    CREATE TABLE IF NOT EXISTS inkoop_attention_links (
+      invoice_number text NOT NULL,
+      line_no integer NOT NULL,
+      lots text[] NOT NULL DEFAULT '{}',
+      no_lot boolean NOT NULL DEFAULT false,
+      note text NOT NULL DEFAULT '',
+      created_by text NOT NULL DEFAULT '',
+      created_at timestamptz NOT NULL DEFAULT now(),
+      PRIMARY KEY (invoice_number, line_no)
+    )
   `,
   `
     ALTER TABLE inkoop_vbn_groups ADD COLUMN IF NOT EXISTS hoofdgroep text NOT NULL DEFAULT ''

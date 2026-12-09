@@ -206,6 +206,9 @@ import {
   getInkoopAttentionInvoices,
   getInkoopAttentionLines,
   getInkoopConnectLotsOfSuppliers,
+  getInkoopAttentionLinks,
+  saveInkoopAttentionLink,
+  deleteInkoopAttentionLink,
   getInkoopSalesLinesStatus,
   INKOOP_SALES_LINE_COLUMNS,
   refreshInkoopLotVbn,
@@ -8470,7 +8473,7 @@ function inkoopAttentionDayGap(left, right) {
   return Math.abs(Math.round((Date.parse(`${left}T00:00:00Z`) - Date.parse(`${right}T00:00:00Z`)) / 86400000));
 }
 
-function matchInkoopAttention(lines, lots) {
+function matchInkoopAttention(lines, lots, links = []) {
   const code = (value) => String(value || "").toUpperCase().replace(/\s+/g, " ").trim();
   // Our customer codes carry a digit (5FX102, EC692, 6XB AF); "Richard",
   // "LTD" or nothing is an order not for a customer.
@@ -8480,6 +8483,20 @@ function matchInkoopAttention(lines, lots) {
     .map((lot) => ({ ...lot, words: inkoopAttentionWords(lot.description), customer: code(lot.transp) }));
   const used = new Set();
   const results = lines.map((line) => ({ ...line, words: inkoopAttentionWords(line.description), customer: code(line.klant), lots: [], how: "" }));
+  // Linked by hand first: its lots are taken; "no Connect lot" is done.
+  const linkOf = new Map((links || []).map((link) => [`${link.invoice_number}#${link.line_no}`, link]));
+  for (const line of results) {
+    const link = linkOf.get(`${line.invoice_number}#${line.line_no}`);
+    if (!link) continue;
+    line.hand = { note: link.note || "", created_by: link.created_by || "", created_at: link.created_at || null };
+    if (link.no_lot) {
+      line.how = "no_lot";
+      continue;
+    }
+    line.lots = (link.lots || []).map(String);
+    line.how = "hand";
+    for (const lot of line.lots) used.add(lot);
+  }
   const pass = (how, test, near = 0) => {
     for (const line of results) {
       if (line.how || Number(line.pieces) <= 0) continue;
@@ -8550,6 +8567,25 @@ function matchInkoopAttention(lines, lots) {
     lines: results.map(({ words, customer, ...line }) => ({ ...line, how: line.how || (Number(line.pieces) < 0 ? "credit" : "open") })),
     used,
   };
+}
+
+// One 4-Attention PDF read and stored (the upload on the check card and the
+// daily invoice-email import alike). Not stored when it does not add up
+// (its problems are returned); the PDF is kept next to the invoice PDFs.
+async function importInkoopAttentionPdf(bytes, name = "", userName = "") {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "inkoop-attention-"));
+  try {
+    const pdfPath = path.join(dir, "invoice.pdf");
+    await fs.writeFile(pdfPath, bytes);
+    const parsed = JSON.parse((await runInkoopVeilingWorker(["parse-attention-pdf", "--input", pdfPath])).toString("utf8"));
+    if (parsed.problems?.length) return { problems: parsed.problems, invoice_number: parsed.invoice_number || "" };
+    const saved = await saveInkoopAttentionInvoice(parsed, name, userName);
+    await fs.mkdir(inkoopInvoicePdfFilesDir, { recursive: true }).catch(() => {});
+    await fs.writeFile(inkoopInvoicePdfPath(`ATTENTION-${parsed.invoice_number}`), bytes).catch(() => {});
+    return { ...saved, invoice_date: parsed.invoice_date, orders: parsed.orders, lines_total: parsed.lines_total, base_total: parsed.base_total, total: parsed.total, problems: [] };
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
 }
 
 function sanitizeInkoopInvoiceNumberForFilename(invoiceNumber) {
@@ -12296,7 +12332,10 @@ async function selectKingPosts(state, body) {
 // time all of that day's are imported to Inkoop Controle, the same way as
 // an upload by hand (which still works as always).
 const INKOOP_MAIL_DEFAULT_QUERY = '(royalfloraholland.com OR floraholland.nl OR incasso-online.net OR Klokfactuur OR "Connect factuur" OR "Factuur handel" OR XCrossIndustryInvoice OR Dagnota) has:attachment';
-const INKOOP_INVOICE_EMAIL_RE = /(royalfloraholland\.com|floraholland\.nl|incasso-online\.net|klokfactuur|connect factuur|factuur handel|xcrossindustryinvoice|dagnota|productnota)/i;
+const INKOOP_INVOICE_EMAIL_RE = /(royalfloraholland\.com|floraholland\.nl|incasso-online\.net|klokfactuur|connect factuur|factuur handel|xcrossindustryinvoice|dagnota|productnota|4-?attention)/i;
+// 4-Attention's invoice PDFs ("ATTENT_336145_04-12-2026_3VIJVE.pdf"): their
+// own search in the same run, read like the upload on the check card.
+const INKOOP_ATTENTION_MAIL_QUERY = "(4-attention OR 4attention OR filename:ATTENT_) has:attachment";
 
 function normalizeInkoopMailImport(source) {
   const value = source && typeof source === "object" ? source : {};
@@ -12311,7 +12350,7 @@ function normalizeInkoopMailImport(source) {
 // An invoice's own attachment: its XML (also zipped), AI2's Productnota /
 // Dagnota, FloraHolland's invoice PDF ("049876_CON_FK_20260918_...") or one
 // named by its invoice number.
-const INKOOP_INVOICE_ATTACHMENT_RE = /(\.xml(\.zip)?$|productnota|dagnota|_CON_(FK|FC|HA|FD|HV)_|\d{6}[._](FK|FC|HA|FD|HV)[._]\d{4})/i;
+const INKOOP_INVOICE_ATTACHMENT_RE = /(\.xml(\.zip)?$|productnota|dagnota|^ATTENT_|_CON_(FK|FC|HA|FD|HV)_|\d{6}[._](FK|FC|HA|FD|HV)[._]\d{4})/i;
 
 // An invoice email (subject, sender or forwarded text) -- the UKdocs sync
 // leaves these to the invoice import (with an invoice attachment, see
@@ -12333,7 +12372,7 @@ async function runInkoopMailImport({ date, trigger = "auto", createdBy = "mail-i
   inkoopMailImportBusy = true;
   const runDate = String(date || localDateIso()).slice(0, 10);
   let runId = null;
-  const counts = { emails_found: 0, emails_new: 0, invoices: 0, invoice_lines: 0, pdfs: 0, skipped: [] };
+  const counts = { emails_found: 0, emails_new: 0, invoices: 0, invoice_lines: 0, pdfs: 0, attention_invoices: 0, attention_lines: 0, skipped: [] };
   try {
     const settings = await readFustSettings();
     if (!settings.gmail_refresh_token) {
@@ -12342,6 +12381,48 @@ async function runInkoopMailImport({ date, trigger = "auto", createdBy = "mail-i
     const mailSettings = normalizeInkoopMailImport((await readInkoopState()).mail_import);
     runId = await startInkoopMailRun({ runDate, trigger, createdBy });
     const accessToken = await refreshGoogleAccessToken(settings, settings.gmail_refresh_token);
+    // First 4-Attention's emails (their PDF is the invoice); the invoice
+    // search below then leaves them alone.
+    const attentionIds = new Set();
+    try {
+      const attentionPage = await gmailApiJson(accessToken, `messages?q=${encodeURIComponent(buildUkdocsGmailSyncQuery(INKOOP_ATTENTION_MAIL_QUERY, runDate))}&maxResults=100`);
+      const attentionFound = Array.isArray(attentionPage.messages) ? attentionPage.messages : [];
+      const attentionSeen = await getInkoopMailImportedIds(attentionFound.map((message) => message.id));
+      for (const message of attentionFound) {
+        attentionIds.add(message.id);
+        if (attentionSeen.has(message.id)) continue;
+        const detail = await gmailApiJson(accessToken, `messages/${encodeURIComponent(message.id)}?format=full`);
+        const subject = gmailHeaderValue(detail.payload?.headers, "subject");
+        const fromAttention = /4-?attention/i.test(gmailHeaderValue(detail.payload?.headers, "from"));
+        const pdfs = collectGmailAttachments(detail.payload?.parts || [])
+          .filter((attachment) => /\.pdf$/i.test(attachment.filename) && (/^ATTENT_/i.test(attachment.filename) || fromAttention));
+        let stored = 0;
+        const problems = [];
+        for (const attachment of pdfs) {
+          try {
+            const result = await importInkoopAttentionPdf(await gmailAttachmentBuffer(accessToken, message.id, attachment.attachment_id), attachment.filename, createdBy);
+            if (result.problems?.length) {
+              problems.push(`${attachment.filename}: not stored -- ${result.problems.join("; ")}`);
+            } else {
+              stored += 1;
+              counts.attention_invoices += 1;
+              counts.attention_lines += Number(result.lines) || 0;
+            }
+          } catch (pdfError) {
+            problems.push(`${attachment.filename}: ${pdfError instanceof Error ? pdfError.message : String(pdfError)}`);
+          }
+        }
+        if (problems.length || !pdfs.length) {
+          counts.skipped.push({ file_name: pdfs[0]?.filename || subject || "(4-Attention email)", subject, reason: problems.join(" · ") || "4-Attention email without an invoice PDF" });
+        }
+        // A PDF that did not add up is read again on the next run of this day.
+        if (!problems.length) {
+          await saveInkoopMailMessages([{ message_id: message.id, mail_date: runDate, subject, status: stored ? "imported" : "skipped", run_id: runId }]);
+        }
+      }
+    } catch (attentionError) {
+      counts.skipped.push({ file_name: "4-Attention", reason: `4-Attention emails: ${attentionError instanceof Error ? attentionError.message : String(attentionError)}` });
+    }
     const query = buildUkdocsGmailSyncQuery(mailSettings.query, runDate);
     const listed = [];
     let pageToken = "";
@@ -12352,7 +12433,7 @@ async function runInkoopMailImport({ date, trigger = "auto", createdBy = "mail-i
     } while (pageToken && listed.length < 1000);
     counts.emails_found = listed.length;
     const already = await getInkoopMailImportedIds(listed.map((message) => message.id));
-    const fresh = listed.filter((message) => !already.has(message.id));
+    const fresh = listed.filter((message) => !already.has(message.id) && !attentionIds.has(message.id));
     counts.emails_new = fresh.length;
     // Whole emails, grouped in parts (the import reads a zip of emails).
     const parts = [];
@@ -31565,6 +31646,40 @@ async function handleApi(req, res, url) {
   // Every Connect lot of one day, matched or not (Track & Trace > All
   // Connect lots of a day): as Uniware's own list, searchable, with the
   // comparison's result per lot.
+  if (url.pathname === "/api/inkoop/attention/link" && req.method === "POST") {
+    if (!requirePermission(res, requestUser, PERMISSIONS.INKOOP_VIEW)) {
+      return;
+    }
+    const body = await readRequestJson(req, 1024 * 1024);
+    try {
+      const saved = await saveInkoopAttentionLink({
+        invoiceNumber: String(body?.invoice_number || "").trim(),
+        lineNo: Number(body?.line_no),
+        lots: Array.isArray(body?.lots) ? body.lots : [],
+        noLot: body?.no_lot === true,
+        note: normalizeUkdocsText(body?.note).slice(0, 300),
+        userName: requestUser?.username || "",
+      });
+      sendJson(res, 200, { ok: true, ...saved });
+    } catch (error) {
+      sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
+    }
+    return;
+  }
+
+  if (url.pathname === "/api/inkoop/attention/unlink" && req.method === "POST") {
+    if (!requirePermission(res, requestUser, PERMISSIONS.INKOOP_VIEW)) {
+      return;
+    }
+    const body = await readRequestJson(req, 1024 * 1024);
+    try {
+      sendJson(res, 200, { ok: true, removed: await deleteInkoopAttentionLink(String(body?.invoice_number || "").trim(), Number(body?.line_no)) });
+    } catch (error) {
+      sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
+    }
+    return;
+  }
+
   if (url.pathname === "/api/inkoop/attention/upload" && req.method === "POST") {
     if (!requirePermission(res, requestUser, PERMISSIONS.INKOOP_VIEW)) {
       return;
@@ -31579,25 +31694,15 @@ async function handleApi(req, res, url) {
       sendJson(res, 400, { error: "Choose the 4-Attention invoice (.pdf)." });
       return;
     }
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "inkoop-attention-"));
     try {
-      const pdfPath = path.join(dir, "invoice.pdf");
-      const bytes = Buffer.from(String(body.file.content_base64), "base64");
-      await fs.writeFile(pdfPath, bytes);
-      const parsed = JSON.parse((await runInkoopVeilingWorker(["parse-attention-pdf", "--input", pdfPath])).toString("utf8"));
-      if (parsed.problems?.length) {
-        sendJson(res, 400, { error: `Not stored -- ${parsed.problems.join("; ")}.`, parsed: { ...parsed, lines: undefined, line_count: parsed.lines?.length || 0 } });
+      const result = await importInkoopAttentionPdf(Buffer.from(String(body.file.content_base64), "base64"), name, requestUser?.username || "");
+      if (result.problems?.length) {
+        sendJson(res, 400, { error: `Not stored -- ${result.problems.join("; ")}.` });
         return;
       }
-      const saved = await saveInkoopAttentionInvoice(parsed, name, requestUser?.username || "");
-      // The PDF itself kept next to the other invoice PDFs (to read again).
-      await fs.mkdir(inkoopInvoicePdfFilesDir, { recursive: true }).catch(() => {});
-      await fs.writeFile(inkoopInvoicePdfPath(`ATTENTION-${parsed.invoice_number}`), bytes).catch(() => {});
-      sendJson(res, 200, { ok: true, ...saved, invoice_date: parsed.invoice_date, orders: parsed.orders, lines_total: parsed.lines_total, base_total: parsed.base_total, total: parsed.total });
+      sendJson(res, 200, { ok: true, ...result });
     } catch (error) {
       sendJson(res, 500, { error: error instanceof Error ? error.message : String(error) });
-    } finally {
-      await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
     }
     return;
   }
@@ -31629,8 +31734,11 @@ async function handleApi(req, res, url) {
       // a lot is never given to two invoices; only this one's are shown.
       const from = addDaysToIsoDate(invoice.first_date, -2 * INKOOP_ATTENTION_DAYS);
       const to = addDaysToIsoDate(invoice.last_date, 2 * INKOOP_ATTENTION_DAYS);
-      const [lines, lots] = await Promise.all([getInkoopAttentionLines(from, to), getInkoopConnectLotsOfSuppliers(INKOOP_ATTENTION_CODES, from, to)]);
-      const { lines: paired, used } = matchInkoopAttention(lines, lots);
+      const [lines, lots, links] = await Promise.all([getInkoopAttentionLines(from, to), getInkoopConnectLotsOfSuppliers(INKOOP_ATTENTION_CODES, from, to), getInkoopAttentionLinks()]);
+      // A lot linked by hand outside the window still shows on its line.
+      const handLots = links.flatMap((link) => link.lots || []).filter((lot) => !lots.some((item) => item.lot === String(lot)));
+      if (handLots.length) lots.push(...await getInkoopConnectLotsOfSuppliers(INKOOP_ATTENTION_CODES, addDaysToIsoDate(from, -60), addDaysToIsoDate(to, 60)).then((rows) => rows.filter((row) => handLots.includes(row.lot))));
+      const { lines: paired, used } = matchInkoopAttention(lines, lots, links);
       const mine = paired.filter((line) => line.invoice_number === number);
       const lotByNumber = new Map(lots.map((lot) => [lot.lot, lot]));
       const inRange = (lot) => lot.erp_date >= invoice.first_date && lot.erp_date <= invoice.last_date;
@@ -31647,6 +31755,8 @@ async function handleApi(req, res, url) {
         lines: mine.map((line) => ({ ...line, lot_rows: line.lots.map((lot) => lotByNumber.get(lot)).filter(Boolean) })),
         by_how: byHow,
         lots_left: leftLots.filter((lot) => Number(lot.pieces) > 0 && !/^matched/.test(lot.match_list || "")),
+        // For linking by hand: every free lot around the invoice (±8 days).
+        lots_free: lots.filter((lot) => !used.has(lot.lot) && Number(lot.pieces) > 0 && !/^matched/.test(lot.match_list || "")),
         lots_returns: leftLots.filter((lot) => Number(lot.pieces) <= 0),
         lots_matched_elsewhere: leftLots.filter((lot) => Number(lot.pieces) > 0 && /^matched/.test(lot.match_list || "")),
         lots_in_range: lots.filter(inRange).length,

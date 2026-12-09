@@ -9178,7 +9178,7 @@ function InkoopMailImportCard({ editable = true }) {
     setMessage(`Importing the invoice emails of ${fustOverviewDate(runDate)}...`);
     try {
       const payload = await apiJson("/api/inkoop/mail-import/run", { method: "POST", body: JSON.stringify({ date: runDate }) });
-      setMessage(payload.skipped ? payload.reason : `${payload.emails_new} new email(s) of ${payload.emails_found}: ${payload.invoices} invoice(s), ${payload.invoice_lines} lines, ${payload.pdfs} PDF(s).`);
+      setMessage(payload.skipped ? payload.reason : `${payload.emails_new} new email(s) of ${payload.emails_found}: ${payload.invoices} invoice(s), ${payload.invoice_lines} lines, ${payload.pdfs} PDF(s)${payload.attention_invoices ? `, ${payload.attention_invoices} 4-Attention invoice(s) (${payload.attention_lines} lines)` : ""}.`);
       await load();
     } catch (runError) {
       setError(runError.message);
@@ -9218,7 +9218,7 @@ function InkoopMailImportCard({ editable = true }) {
       {!!data.runs.length && (
         <div className="table-wrap">
           <table className="data-table">
-            <thead><tr><th>Day</th><th>Started</th><th>How</th><th>Status</th><th>Emails (new / found)</th><th>Invoices</th><th>Lines</th><th>PDFs</th><th>Skipped</th></tr></thead>
+            <thead><tr><th>Day</th><th>Started</th><th>How</th><th>Status</th><th>Emails (new / found)</th><th>Invoices</th><th>Lines</th><th>PDFs</th><th title="4-Attention invoices (PDF) read from the mail -- on the check card in Track &amp; Trace">4-Attention</th><th>Skipped</th></tr></thead>
             <tbody>
               {data.runs.map((run) => (
                 <Fragment key={run.id}>
@@ -9231,10 +9231,11 @@ function InkoopMailImportCard({ editable = true }) {
                     <td>{run.invoices}</td>
                     <td>{run.invoice_lines}</td>
                     <td>{run.pdfs}</td>
+                    <td>{run.attention_invoices || "-"}</td>
                     <td>{(run.skipped || []).length ? <button type="button" className="link-button" onClick={() => setOpenRun((current) => (current === run.id ? null : run.id))}>{(run.skipped || []).length} -- {openRun === run.id ? "hide" : "show"}</button> : "-"}</td>
                   </tr>
                   {openRun === run.id && (
-                    <tr><td colSpan={9}>{(run.skipped || []).map((item, index) => <div key={index} className="muted">{item.subject || item.file_name}: {item.reason}</div>)}</td></tr>
+                    <tr><td colSpan={10}>{(run.skipped || []).map((item, index) => <div key={index} className="muted">{item.subject || item.file_name}: {item.reason}</div>)}</td></tr>
                   )}
                 </Fragment>
               ))}
@@ -22756,6 +22757,8 @@ function IkConnectDayLots({ initialDay }) {
 // 4TENS lots on this card only -- the comparison and its lists do not use
 // them yet; nothing is linked from here.
 const IK_ATTENTION_HOW = {
+  hand: ["🔗", "Linked by hand", "ok"],
+  no_lot: ["⊘", "No Connect lot (own use / not in Connect) -- marked by hand", "done"],
   exact: ["✓", "Same customer, pieces, price, day and name", "ok"],
   exact_no_name: ["✓", "Same customer, pieces, price and day (name not alike)", "ok"],
   near_day: ["✓", "Same customer, pieces, price and name, another day (within 4)", "ok"],
@@ -22780,6 +22783,13 @@ function IkAttentionCheck() {
   const [message, setMessage] = useState("");
   const [filter, setFilter] = useState("all");
   const [search, setSearch] = useState("");
+  // Linking by hand: the line open in the picker, its ticked lots, a note.
+  const [picking, setPicking] = useState(null);
+  const [picked, setPicked] = useState([]);
+  const [pickSearch, setPickSearch] = useState("");
+  const [pickNote, setPickNote] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [round, setRound] = useState(0);
   const loadInvoices = () => apiJson("/api/inkoop/attention/invoices")
     .then((payload) => {
       setInvoices(payload.invoices || []);
@@ -22797,7 +22807,60 @@ function IkAttentionCheck() {
       .catch((loadError) => { if (!cancelled) setError(loadError.message); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [open, chosen]);
+  }, [open, chosen, round]);
+  function startPick(line) {
+    setPicking(line.line_no);
+    setPicked([]);
+    setPickSearch("");
+    setPickNote("");
+  }
+  async function saveLink(line, noLot = false) {
+    setSaving(true);
+    setError("");
+    try {
+      await apiJson("/api/inkoop/attention/link", {
+        method: "POST",
+        body: JSON.stringify({ invoice_number: line.invoice_number, line_no: line.line_no, lots: noLot ? [] : picked, no_lot: noLot, note: pickNote }),
+      });
+      setPicking(null);
+      setRound((value) => value + 1);
+    } catch (saveError) {
+      setError(saveError.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+  async function unlink(line) {
+    setSaving(true);
+    setError("");
+    try {
+      await apiJson("/api/inkoop/attention/unlink", { method: "POST", body: JSON.stringify({ invoice_number: line.invoice_number, line_no: line.line_no }) });
+      setRound((value) => value + 1);
+    } catch (unlinkError) {
+      setError(unlinkError.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+  // The free lots for one line, best first: same price, a name alike, same
+  // pieces, same customer, nearest day.
+  function pickList(line) {
+    const lineWords = new Set(String(line.description || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").split(" ").filter(Boolean));
+    const words = pickSearch.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const dayGap = (lot) => Math.abs((Date.parse(lot.erp_date) - Date.parse(line.order_date)) / 86400000) || 0;
+    return (data?.lots_free || [])
+      .filter((lot) => dayGap(lot) <= 8)
+      .filter((lot) => !words.length || words.every((word) => [lot.lot, lot.description, lot.transp].join(" ").toLowerCase().includes(word)))
+      .map((lot) => {
+        const lotWords = String(lot.description || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").split(" ").filter(Boolean);
+        const alike = lotWords.length ? lotWords.filter((word) => lineWords.has(word)).length / lotWords.length : 0;
+        const score = (Math.abs(Number(lot.price) - Number(line.price)) < 0.005 ? 8 : 0) + alike * 4
+          + (Number(lot.pieces) === Number(line.pieces) ? 2 : 0) + (String(lot.transp || "").toUpperCase() === String(line.klant || "").toUpperCase() ? 1 : 0) - dayGap(lot) * 0.1;
+        return { ...lot, score, alike };
+      })
+      .sort((left, right) => right.score - left.score)
+      .slice(0, 60);
+  }
   async function upload(files) {
     const list = [...(files || [])];
     if (!list.length) return;
@@ -22825,13 +22888,16 @@ function IkAttentionCheck() {
     setBusy(false);
   }
   const lines = data?.invoice?.invoice_number === chosen ? data.lines || [] : [];
-  const isOk = (line) => IK_ATTENTION_HOW[line.how]?.[2] === "ok";
+  const isOk = (line) => ["ok", "done"].includes(IK_ATTENTION_HOW[line.how]?.[2]);
   const words = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const shown = lines
     .filter((line) => filter === "all" || (filter === "ok" ? isOk(line) : !isOk(line)))
     .filter((line) => !words.length || words.every((word) => [line.klant, line.order_number, line.article, line.description, line.colour, ...line.lots].join(" ").toLowerCase().includes(word)));
+  const withLot = (line) => IK_ATTENTION_HOW[line.how]?.[2] === "ok";
   const okCount = lines.filter(isOk).length;
-  const okValue = lines.filter(isOk).reduce((sum, line) => sum + Number(line.total || 0), 0);
+  const lotCount = lines.filter(withLot).length;
+  const okValue = lines.filter(withLot).reduce((sum, line) => sum + Number(line.total || 0), 0);
+  const noLotCount = lines.filter((line) => line.how === "no_lot").length;
   const invoice = data?.invoice;
   return (
     <div className="data-table-card ik-card ik-connect-day">
@@ -22867,14 +22933,14 @@ function IkAttentionCheck() {
               <div className="ik-filterbar" style={{ position: "static" }}>
                 <span><strong>{invoice.invoice_number}</strong> · {fustOverviewDate(invoice.invoice_date)} · orders {fustOverviewDate(invoice.first_date)} – {fustOverviewDate(invoice.last_date)} · {invoice.orders} orders</span>
                 <span>Lines {formatInkoopEuro(invoice.lines_total)} = BTW bases {formatInkoopEuro(invoice.base_total)} ✓ · Totaal incl. {formatInkoopEuro(invoice.total)}</span>
-                <span><strong>{okCount}</strong> of {lines.length} lines with a Connect lot ({formatInkoopEuro(okValue)})</span>
+                <span><strong>{lotCount}</strong> of {lines.length} lines with a Connect lot ({formatInkoopEuro(okValue)}){noLotCount ? ` · ${noLotCount} marked "no Connect lot"` : ""}</span>
                 <span className="muted">Connect {data.codes.join("/")} lots on these days: {data.lots_in_range} · {formatInkoopEuro(data.lots_value_in_range)}</span>
               </div>
               <div className="ik-filterbar" style={{ position: "static" }}>
                 <div className="ik-filter-group">
                   <button type="button" className={`ik-chip${filter === "all" ? " on" : ""}`} onClick={() => setFilter("all")}>All {lines.length}</button>
-                  <button type="button" className={`ik-chip${filter === "ok" ? " on" : ""}`} onClick={() => setFilter("ok")}>✓ With a lot {okCount}</button>
-                  <button type="button" className={`ik-chip${filter === "open" ? " on" : ""}`} onClick={() => setFilter("open")}>✗ / ? To check {lines.length - okCount}</button>
+                  <button type="button" className={`ik-chip${filter === "ok" ? " on" : ""}`} onClick={() => setFilter("ok")}>✓ Done {okCount}</button>
+                  <button type="button" className={`ik-chip${filter === "open" ? " on" : ""}`} onClick={() => setFilter("open")}>✗ To check {lines.length - okCount}</button>
                 </div>
                 <div className="ik-filter-group">
                   {Object.entries(data.by_how || {}).map(([how, item]) => (
@@ -22886,13 +22952,19 @@ function IkAttentionCheck() {
               <div className="table-wrap ik-connect-day-table">
                 <table className="data-table">
                   <thead>
-                    <tr><th>Day</th><th>Order</th><th>Customer</th><th>Article</th><th>Name (invoice)</th><th>Col.</th><th>Pieces</th><th>Price</th><th>Total</th><th>Connect lot(s)</th><th>Check</th></tr>
+                    <tr><th>Day</th><th>Order</th><th>Customer</th><th>Article</th><th>Name (invoice)</th><th>Col.</th><th>Pieces</th><th>Price</th><th>Total</th><th>Connect lot(s)</th><th>Check</th><th></th></tr>
                   </thead>
                   <tbody>
                     {shown.map((line) => {
                       const how = IK_ATTENTION_HOW[line.how] || IK_ATTENTION_HOW.open;
+                      const byHand = line.how === "hand" || line.how === "no_lot";
+                      const pickRows = picking === line.line_no ? pickList(line) : [];
+                      const pickedRows = (data?.lots_free || []).filter((lot) => picked.includes(lot.lot));
+                      const pickedPieces = pickedRows.reduce((sum, lot) => sum + Number(lot.pieces || 0), 0);
+                      const pickedValue = pickedRows.reduce((sum, lot) => sum + Number(lot.t_price || 0), 0);
                       return (
-                        <tr key={line.line_no} className={isOk(line) ? "" : "ik-connect-day-open"}>
+                        <Fragment key={line.line_no}>
+                        <tr className={isOk(line) ? "" : "ik-connect-day-open"}>
                           <td>{fustOverviewDate(line.order_date)}</td>
                           <td>{line.order_number}</td>
                           <td>{line.klant || <span className="muted">-</span>}</td>
@@ -22909,11 +22981,52 @@ function IkAttentionCheck() {
                               </div>
                             ))}
                           </td>
-                          <td title={how[1]}><span className={`ik-connect-day-status ${how[2] === "ok" ? "good" : how[2]}`}>{how[0]} {how[1].split(" (")[0].split(" --")[0]}</span></td>
+                          <td title={how[1]}>
+                            <span className={`ik-connect-day-status ${how[2] === "ok" ? "good" : how[2] === "done" ? "muted" : how[2]}`}>{how[0]} {how[1].split(" (")[0].split(" --")[0]}</span>
+                            {line.hand && <div className="muted" style={{ fontSize: "0.78rem" }}>{line.hand.created_by}{line.hand.note ? ` · ${line.hand.note}` : ""}</div>}
+                          </td>
+                          <td>
+                            {byHand ? <button type="button" className="link-button" disabled={saving} onClick={() => unlink(line)}>Unlink</button>
+                              : !withLot(line) && <button type="button" className="link-button" onClick={() => (picking === line.line_no ? setPicking(null) : startPick(line))}>{picking === line.line_no ? "Close" : "🔗 Link"}</button>}
+                          </td>
                         </tr>
+                        {picking === line.line_no && (
+                          <tr>
+                            <td colSpan="12">
+                              <div className="ik-filterbar" style={{ position: "static" }}>
+                                <span>Line: <strong>{line.pieces}</strong> pcs × {formatInkoopEuro(line.price)} = {formatInkoopEuro(line.total)}</span>
+                                <span>Ticked: <strong>{pickedPieces}</strong> pcs · {formatInkoopEuro(pickedValue)} {picked.length > 0 && (pickedPieces === Number(line.pieces) ? "✓" : "≠")}</span>
+                                <input type="search" value={pickSearch} onChange={(event) => setPickSearch(event.target.value)} placeholder="Lot, name, customer…" aria-label="Search the lots" />
+                                <button type="button" className="primary" disabled={saving || !picked.length} onClick={() => saveLink(line)}>Save link</button>
+                                <input type="text" value={pickNote} onChange={(event) => setPickNote(event.target.value)} placeholder="Note (e.g. own use Richard)" aria-label="Note" />
+                                <button type="button" disabled={saving} onClick={() => saveLink(line, true)} title="This line has no Connect lot (own use, not in Connect): it is done, not open">⊘ No Connect lot</button>
+                              </div>
+                              <div className="table-wrap" style={{ maxHeight: 320 }}>
+                                <table className="data-table">
+                                  <thead><tr><th></th><th>Lot</th><th>Day</th><th>Customer</th><th>Omschrijving</th><th>Pieces</th><th>Price</th><th>Value</th></tr></thead>
+                                  <tbody>
+                                    {pickRows.map((lot) => (
+                                      <tr key={lot.lot}>
+                                        <td><input type="checkbox" checked={picked.includes(lot.lot)} aria-label={`Lot ${lot.lot}`}
+                                          onChange={() => setPicked((current) => (current.includes(lot.lot) ? current.filter((item) => item !== lot.lot) : [...current, lot.lot]))} /></td>
+                                        <td>{lot.lot}</td><td>{fustOverviewDate(lot.erp_date)}</td><td>{lot.transp || "-"}</td>
+                                        <td>{lot.description}{lot.alike >= 0.6 ? " ✓" : ""}</td>
+                                        <td>{lot.pieces}</td>
+                                        <td style={Math.abs(Number(lot.price) - Number(line.price)) < 0.005 ? { fontWeight: 700 } : undefined}>{formatInkoopEuro(lot.price)}</td>
+                                        <td>{formatInkoopEuro(lot.t_price)}</td>
+                                      </tr>
+                                    ))}
+                                    {!pickRows.length && <tr><td colSpan="8">No free 4TENS lot within 8 days{pickSearch ? " fits the search" : ""}.</td></tr>}
+                                  </tbody>
+                                </table>
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                        </Fragment>
                       );
                     })}
-                    {!shown.length && <tr><td colSpan="11">Nothing fits.</td></tr>}
+                    {!shown.length && <tr><td colSpan="12">Nothing fits.</td></tr>}
                   </tbody>
                 </table>
               </div>
