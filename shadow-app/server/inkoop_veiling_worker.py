@@ -835,6 +835,112 @@ def parse_ai2_productnota(pdf_bytes):
     }
 
 
+# 4-Attention (FloraConnect "Invoice collective"): one PDF for many orders.
+# Each order starts with "dd-mm-yyyy <order>/<invoice> 3VIJVE <our customer
+# code>" (the code Connect keeps in the lot's transp; empty or a name such as
+# "Richard" when it was not for a customer); each line is "<article> <group>
+# <name> <colour> <pieces> <price> <total>". The dashes of the dates are soft
+# hyphens in the PDF. Checked: the lines add up to the BTW bases and the
+# Totaal (336145 of 04-12-2026: 229 lines, 3359.68 excl., 4063.18 incl.).
+ATTENTION_ORDER_RE = re.compile(r"^(\d{2})\D(\d{2})\D(\d{4})\s+(\d+)/(\d+)\s+\S+\s*(.*)$")
+ATTENTION_LINE_RE = re.compile(r"^(\d{4,8})\s+(.+?)\s+(\S+)\s+(-?\d+)-?\s+(-?[\d.]*\d,\d{2})-?\s+(-?[\d.]*\d,\d{2})(-?)$")
+ATTENTION_INVOICE_RE = re.compile(r"Factuur\s+(\S+)\s+Pagina\s+\d+\s+(\d{2})\D(\d{2})\D(\d{4})")
+ATTENTION_BTW_RE = re.compile(r"^(\d+[.,]\d+)\s*%\s*BTW\S*\s+(-?[\d.]*\d,\d{2})\s+(-?[\d.]*\d,\d{2})$")
+ATTENTION_TOTAL_RE = re.compile(r"^Totaal\s+\S*\s*(-?[\d.]*\d,\d{2})-?$")
+
+
+def attention_number(text):
+    text = str(text or "").strip()
+    negative = text.startswith("-") or text.endswith("-")
+    value = float(text.strip("-").replace(".", "").replace(",", "."))
+    return -value if negative else value
+
+
+def parse_attention_pdf(pdf_bytes):
+    invoice_number = ""
+    invoice_date = ""
+    order = None
+    lines = []
+    btw = []
+    total = None
+    is_4attention = False
+    with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
+        for page in pdf.pages:
+            text = (page.extract_text() or "").replace("\xad", "-")
+            if re.search(r"4\W?Attention", text, re.IGNORECASE):
+                is_4attention = True
+            for raw in text.splitlines():
+                line = raw.strip()
+                match = ATTENTION_INVOICE_RE.search(line)
+                if match and not invoice_number:
+                    invoice_number = match.group(1)
+                    invoice_date = f"{match.group(4)}-{match.group(3)}-{match.group(2)}"
+                    continue
+                match = ATTENTION_ORDER_RE.match(line)
+                if match:
+                    order = {
+                        "order_date": f"{match.group(3)}-{match.group(2)}-{match.group(1)}",
+                        "order_number": match.group(4),
+                        "klant": match.group(6).strip(),
+                    }
+                    continue
+                match = ATTENTION_BTW_RE.match(line)
+                if match:
+                    btw.append({"rate": match.group(1).replace(",", "."), "base": attention_number(match.group(2)), "vat": attention_number(match.group(3))})
+                    continue
+                match = ATTENTION_TOTAL_RE.match(line)
+                if match:
+                    total = attention_number(match.group(1))
+                    continue
+                match = ATTENTION_LINE_RE.match(line)
+                if match and order:
+                    pieces = int(match.group(4))
+                    price = attention_number(match.group(5))
+                    line_total = attention_number(match.group(6) + match.group(7))
+                    if raw.rstrip().endswith("-") or (line_total < 0 < pieces):
+                        pieces = -abs(pieces)
+                    lines.append({
+                        **order,
+                        "line_no": len(lines) + 1,
+                        "article": match.group(1),
+                        "description": match.group(2).strip(),
+                        "colour": match.group(3),
+                        "pieces": pieces,
+                        "price": abs(price),
+                        "total": line_total,
+                    })
+    lines_total = round(sum(line["total"] for line in lines), 2)
+    base_total = round(sum(item["base"] for item in btw), 2) if btw else None
+    vat_total = round(sum(item["vat"] for item in btw), 2) if btw else None
+    problems = []
+    if not is_4attention:
+        problems.append("This is not a 4-Attention invoice")
+    if not lines:
+        problems.append("No invoice lines found")
+    if base_total is not None and abs(base_total - lines_total) > 0.011:
+        problems.append(f"The lines add up to {lines_total:.2f}, the BTW bases to {base_total:.2f}")
+    if total is not None and base_total is not None and abs(base_total + vat_total - total) > 0.011:
+        problems.append(f"BTW bases + BTW = {base_total + vat_total:.2f}, the Totaal says {total:.2f}")
+    if total is None:
+        problems.append("No Totaal found")
+    wrong = [line for line in lines if abs(line["pieces"] * line["price"] - abs(line["total"])) > 0.011 and abs(abs(line["pieces"]) * line["price"] - abs(line["total"])) > 0.011]
+    if wrong:
+        problems.append(f"{len(wrong)} line(s) where pieces x price is not the line total")
+    return {
+        "supplier": "4-Attention",
+        "invoice_number": invoice_number,
+        "invoice_date": invoice_date,
+        "lines": lines,
+        "btw": btw,
+        "lines_total": lines_total,
+        "base_total": base_total,
+        "vat_total": vat_total,
+        "total": total,
+        "orders": len({line["order_number"] for line in lines}),
+        "problems": problems,
+    }
+
+
 # "Kwekercod" (present on both stamgegevens exports) is FloraHolland's own
 # grower reference, one leading letter (a registration-series marker, e.g.
 # "a"/"f"/"w"/"r"/"v"/"t" -- confirmed real, NOT decorative: two different
@@ -1744,6 +1850,9 @@ def main():
     ai2_pdf_parser = subparsers.add_parser("parse-ai2-pdf")
     ai2_pdf_parser.add_argument("--input", required=True)
 
+    attention_parser = subparsers.add_parser("parse-attention-pdf")
+    attention_parser.add_argument("--input", required=True)
+
     betaalwijze_parser = subparsers.add_parser("parse-betaalwijze")
     betaalwijze_parser.add_argument("--kwekers", required=False, default="")
     betaalwijze_parser.add_argument("--leveranciers", required=False, default="")
@@ -1775,6 +1884,8 @@ def main():
     elif args.command == "parse-ai2-pdf":
         parsed = parse_ai2_productnota(Path(args.input).read_bytes())
         print(json.dumps({"lines": parsed.get("lines", [])}))
+    elif args.command == "parse-attention-pdf":
+        print(json.dumps(parse_attention_pdf(Path(args.input).read_bytes())))
     elif args.command == "parse-betaalwijze":
         # Kwekers first so the leveranciers entry wins on a shared code, same
         # precedence as parse_suppliers.

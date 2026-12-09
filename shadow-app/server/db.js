@@ -1712,6 +1712,91 @@ export async function replaceInkoopSalesDaysFromStage(uploadId, sourceFile = "")
   return { replaced, kept };
 }
 
+// A 4-Attention invoice as read from its PDF: stored again as a whole when
+// it is uploaded again (its lines replaced in one go).
+export async function saveInkoopAttentionInvoice(parsed, fileName = "", userName = "") {
+  if (!pool) throw new Error("Database is not configured");
+  const number = String(parsed?.invoice_number || "").trim();
+  if (!number) throw new Error("No invoice number on the PDF");
+  const lines = Array.isArray(parsed?.lines) ? parsed.lines : [];
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const before = (await client.query("SELECT 1 FROM inkoop_attention_invoices WHERE invoice_number = $1", [number])).rowCount > 0;
+    await client.query(
+      `INSERT INTO inkoop_attention_invoices (invoice_number, invoice_date, lines_total, base_total, vat_total, total, orders, lines, btw, file_name, uploaded_by, uploaded_at)
+       VALUES ($1, $2::date, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, now())
+       ON CONFLICT (invoice_number) DO UPDATE SET invoice_date = EXCLUDED.invoice_date, lines_total = EXCLUDED.lines_total, base_total = EXCLUDED.base_total,
+         vat_total = EXCLUDED.vat_total, total = EXCLUDED.total, orders = EXCLUDED.orders, lines = EXCLUDED.lines, btw = EXCLUDED.btw,
+         file_name = EXCLUDED.file_name, uploaded_by = EXCLUDED.uploaded_by, uploaded_at = now()`,
+      [number, parsed.invoice_date || null, parsed.lines_total ?? null, parsed.base_total ?? null, parsed.vat_total ?? null, parsed.total ?? null,
+        Number(parsed.orders) || 0, lines.length, JSON.stringify(parsed.btw || []), String(fileName || ""), String(userName || "")],
+    );
+    await client.query("DELETE FROM inkoop_attention_lines WHERE invoice_number = $1", [number]);
+    if (lines.length) {
+      await client.query(
+        `INSERT INTO inkoop_attention_lines (invoice_number, line_no, order_date, order_number, klant, article, description, colour, pieces, price, total)
+         SELECT $1, x.line_no, x.order_date::date, x.order_number, x.klant, x.article, x.description, x.colour, x.pieces, x.price, x.total
+           FROM jsonb_to_recordset($2::jsonb) AS x(line_no int, order_date text, order_number text, klant text, article text, description text, colour text, pieces numeric, price numeric, total numeric)`,
+        [number, JSON.stringify(lines.map((line, index) => ({
+          line_no: Number(line.line_no) || index + 1, order_date: /^\d{4}-\d{2}-\d{2}$/.test(line.order_date || "") ? line.order_date : null,
+          order_number: String(line.order_number || ""), klant: String(line.klant || ""), article: String(line.article || ""),
+          description: String(line.description || ""), colour: String(line.colour || ""), pieces: Number(line.pieces), price: Number(line.price), total: Number(line.total),
+        })))],
+      );
+    }
+    await client.query("COMMIT");
+    return { invoice_number: number, lines: lines.length, replaced: before };
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+export async function getInkoopAttentionInvoices() {
+  if (!pool) return [];
+  const result = await pool.query(
+    `SELECT invoice_number, to_char(invoice_date, 'YYYY-MM-DD') AS invoice_date, lines_total::float8 AS lines_total, base_total::float8 AS base_total,
+       vat_total::float8 AS vat_total, total::float8 AS total, orders, lines, file_name, uploaded_by, uploaded_at,
+       (SELECT to_char(min(order_date), 'YYYY-MM-DD') FROM inkoop_attention_lines l WHERE l.invoice_number = i.invoice_number) AS first_date,
+       (SELECT to_char(max(order_date), 'YYYY-MM-DD') FROM inkoop_attention_lines l WHERE l.invoice_number = i.invoice_number) AS last_date
+     FROM inkoop_attention_invoices i ORDER BY invoice_date DESC NULLS LAST, invoice_number DESC`,
+  );
+  return result.rows;
+}
+
+// Every stored 4-Attention line of the orders between these days.
+export async function getInkoopAttentionLines(from, to) {
+  if (!pool) return [];
+  const result = await pool.query(
+    `SELECT l.invoice_number, l.line_no, to_char(l.order_date, 'YYYY-MM-DD') AS order_date, l.order_number, l.klant, l.article, l.description, l.colour,
+       l.pieces::float8 AS pieces, l.price::float8 AS price, l.total::float8 AS total, to_char(i.invoice_date, 'YYYY-MM-DD') AS invoice_date
+     FROM inkoop_attention_lines l JOIN inkoop_attention_invoices i USING (invoice_number)
+     WHERE l.order_date BETWEEN $1::date AND $2::date ORDER BY i.invoice_date, l.invoice_number, l.line_no`,
+    [from, to],
+  );
+  return result.rows;
+}
+
+// Connect's lots of these supplier codes between these days, with what the
+// comparison made of them (list / invoice) -- read only.
+export async function getInkoopConnectLotsOfSuppliers(codes, from, to) {
+  if (!pool || !codes?.length) return [];
+  const result = await pool.query(
+    `SELECT e.lot::text AS lot, to_char(e.erp_date, 'YYYY-MM-DD') AS erp_date, trim(e.suppl) AS suppl, trim(e.transp) AS transp, trim(e.pav) AS pav,
+       trim(e.description) AS description, e.pieces::float8 AS pieces, e.price::float8 AS price, e.t_price::float8 AS t_price, trim(coalesce(e.raw->>'t', '')) AS t,
+       m.list AS match_list, m.invoice_number AS match_invoice
+     FROM inkoop_erp_lines e
+     LEFT JOIN LATERAL (SELECT list, invoice_number FROM inkoop_match_lots ml WHERE ml.lot = e.lot::text ORDER BY match_date DESC LIMIT 1) m ON true
+     WHERE upper(trim(e.suppl)) = ANY($1::text[]) AND e.erp_date BETWEEN $2::date AND $3::date
+     ORDER BY e.erp_date, e.lot`,
+    [codes.map((code) => String(code).trim().toUpperCase()), from, to],
+  );
+  return result.rows;
+}
+
 // Per lot (the lots of these days) what most of its stored lines say.
 export async function refreshInkoopLotSales(days) {
   if (!pool || !days?.length) return 0;
@@ -6551,6 +6636,33 @@ const databaseMigrations = [
       first_date date, last_date date, lines integer NOT NULL DEFAULT 0, stuks numeric,
       updated_at timestamptz NOT NULL DEFAULT now()
     )
+  `,
+  // 4-Attention invoices (PDF, uploaded in Track & Trace): kept as read, one
+  // row per invoice and per line. Checked against Connect's 4TENS lots on
+  // their own screen; the comparison does not read them (yet).
+  `
+    CREATE TABLE IF NOT EXISTS inkoop_attention_invoices (
+      invoice_number text PRIMARY KEY,
+      invoice_date date,
+      lines_total numeric, base_total numeric, vat_total numeric, total numeric,
+      orders integer NOT NULL DEFAULT 0, lines integer NOT NULL DEFAULT 0,
+      btw jsonb NOT NULL DEFAULT '[]'::jsonb,
+      file_name text NOT NULL DEFAULT '', uploaded_by text NOT NULL DEFAULT '',
+      uploaded_at timestamptz NOT NULL DEFAULT now()
+    )
+  `,
+  `
+    CREATE TABLE IF NOT EXISTS inkoop_attention_lines (
+      invoice_number text NOT NULL,
+      line_no integer NOT NULL,
+      order_date date, order_number text NOT NULL DEFAULT '', klant text NOT NULL DEFAULT '',
+      article text NOT NULL DEFAULT '', description text NOT NULL DEFAULT '', colour text NOT NULL DEFAULT '',
+      pieces numeric, price numeric, total numeric,
+      PRIMARY KEY (invoice_number, line_no)
+    )
+  `,
+  `
+    CREATE INDEX IF NOT EXISTS inkoop_attention_lines_date_idx ON inkoop_attention_lines (order_date)
   `,
   `
     ALTER TABLE inkoop_vbn_groups ADD COLUMN IF NOT EXISTS hoofdgroep text NOT NULL DEFAULT ''

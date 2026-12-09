@@ -22752,6 +22752,197 @@ function IkConnectDayLots({ initialDay }) {
   );
 }
 
+// 4-Attention invoices (PDF): uploaded here and checked against Connect's
+// 4TENS lots on this card only -- the comparison and its lists do not use
+// them yet; nothing is linked from here.
+const IK_ATTENTION_HOW = {
+  exact: ["✓", "Same customer, pieces, price, day and name", "ok"],
+  exact_no_name: ["✓", "Same customer, pieces, price and day (name not alike)", "ok"],
+  near_day: ["✓", "Same customer, pieces, price and name, another day (within 4)", "ok"],
+  split: ["✓", "One line spread over several lots (same customer, price and name)", "ok"],
+  price_differs: ["≠", "Same customer, pieces and name -- another price", "warn"],
+  no_customer_code: ["?", "No customer code on the order: a lot with the same pieces, price and name (to check)", "warn"],
+  credit: ["↩", "A credit line", "warn"],
+  open: ["✗", "No Connect lot", "bad"],
+};
+
+function IkAttentionCheck() {
+  const [open, setOpen] = useState(false);
+  const [invoices, setInvoices] = useState([]);
+  const [chosen, setChosen] = useState("");
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  const [filter, setFilter] = useState("all");
+  const [search, setSearch] = useState("");
+  const loadInvoices = () => apiJson("/api/inkoop/attention/invoices")
+    .then((payload) => {
+      setInvoices(payload.invoices || []);
+      setChosen((current) => current || payload.invoices?.[0]?.invoice_number || "");
+    })
+    .catch((loadError) => setError(loadError.message));
+  useEffect(() => { if (open) loadInvoices(); }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!open || !chosen) return undefined;
+    let cancelled = false;
+    setLoading(true);
+    setError("");
+    apiJson(`/api/inkoop/attention/check?invoice=${encodeURIComponent(chosen)}`)
+      .then((payload) => { if (!cancelled) setData(payload); })
+      .catch((loadError) => { if (!cancelled) setError(loadError.message); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [open, chosen]);
+  async function upload(files) {
+    const list = [...(files || [])];
+    if (!list.length) return;
+    setBusy(true);
+    setError("");
+    setMessage("");
+    const done = [];
+    const failed = [];
+    for (const file of list) {
+      try {
+        const payload = await apiJson("/api/inkoop/attention/upload", {
+          method: "POST",
+          body: JSON.stringify({ file: { name: file.name, content_base64: await fileToBase64(file) } }),
+        });
+        done.push(`${payload.invoice_number}: ${payload.lines} lines, ${payload.orders} orders, ${formatInkoopEuro(payload.lines_total)} excl. / ${formatInkoopEuro(payload.total)} incl.${payload.replaced ? " (read again)" : ""}`);
+        setChosen(payload.invoice_number);
+      } catch (uploadError) {
+        failed.push(`${file.name}: ${uploadError.message}`);
+      }
+    }
+    if (done.length) setMessage(`Stored -- ${done.join(" · ")}`);
+    if (failed.length) setError(failed.join(" · "));
+    setData(null);
+    await loadInvoices();
+    setBusy(false);
+  }
+  const lines = data?.invoice?.invoice_number === chosen ? data.lines || [] : [];
+  const isOk = (line) => IK_ATTENTION_HOW[line.how]?.[2] === "ok";
+  const words = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const shown = lines
+    .filter((line) => filter === "all" || (filter === "ok" ? isOk(line) : !isOk(line)))
+    .filter((line) => !words.length || words.every((word) => [line.klant, line.order_number, line.article, line.description, line.colour, ...line.lots].join(" ").toLowerCase().includes(word)));
+  const okCount = lines.filter(isOk).length;
+  const okValue = lines.filter(isOk).reduce((sum, line) => sum + Number(line.total || 0), 0);
+  const invoice = data?.invoice;
+  return (
+    <div className="data-table-card ik-card ik-connect-day">
+      <div className="ik-side-head">
+        <button type="button" className="link-button" onClick={() => setOpen((value) => !value)} aria-expanded={open}>
+          <strong>{open ? "▾" : "▸"} 🧾 4-Attention invoices (check)</strong>
+        </button>
+      </div>
+      {open && (
+        <div>
+          <div className="ik-filterbar" style={{ position: "static" }}>
+            <label className="ik-chip" style={{ cursor: busy ? "wait" : "pointer" }}>
+              {busy ? "Reading…" : "⬆ Upload 4-Attention invoice (PDF)"}
+              <input type="file" accept=".pdf,application/pdf" multiple hidden disabled={busy} onChange={(event) => { upload(event.target.files); event.target.value = ""; }} />
+            </label>
+            {invoices.length > 0 && (
+              <select value={chosen} onChange={(event) => setChosen(event.target.value)} aria-label="Invoice">
+                {invoices.map((item) => (
+                  <option key={item.invoice_number} value={item.invoice_number}>
+                    {item.invoice_number} · {fustOverviewDate(item.invoice_date)} · {item.lines} lines · {formatInkoopEuro(item.lines_total)}
+                  </option>
+                ))}
+              </select>
+            )}
+            <span className="muted">Checked against Connect's {(data?.codes || ["4TENS"]).join(" / ")} lots -- shown only, the comparison is not changed and nothing is linked.</span>
+          </div>
+          {message && <div className="notice success">{message}</div>}
+          {error && <div className="notice danger">{error}</div>}
+          {!invoices.length && !busy && <div className="muted">No 4-Attention invoice uploaded yet.</div>}
+          {loading && !lines.length && chosen && <div className="muted">Checking {chosen}…</div>}
+          {invoice && lines.length > 0 && (
+            <>
+              <div className="ik-filterbar" style={{ position: "static" }}>
+                <span><strong>{invoice.invoice_number}</strong> · {fustOverviewDate(invoice.invoice_date)} · orders {fustOverviewDate(invoice.first_date)} – {fustOverviewDate(invoice.last_date)} · {invoice.orders} orders</span>
+                <span>Lines {formatInkoopEuro(invoice.lines_total)} = BTW bases {formatInkoopEuro(invoice.base_total)} ✓ · Totaal incl. {formatInkoopEuro(invoice.total)}</span>
+                <span><strong>{okCount}</strong> of {lines.length} lines with a Connect lot ({formatInkoopEuro(okValue)})</span>
+                <span className="muted">Connect {data.codes.join("/")} lots on these days: {data.lots_in_range} · {formatInkoopEuro(data.lots_value_in_range)}</span>
+              </div>
+              <div className="ik-filterbar" style={{ position: "static" }}>
+                <div className="ik-filter-group">
+                  <button type="button" className={`ik-chip${filter === "all" ? " on" : ""}`} onClick={() => setFilter("all")}>All {lines.length}</button>
+                  <button type="button" className={`ik-chip${filter === "ok" ? " on" : ""}`} onClick={() => setFilter("ok")}>✓ With a lot {okCount}</button>
+                  <button type="button" className={`ik-chip${filter === "open" ? " on" : ""}`} onClick={() => setFilter("open")}>✗ / ? To check {lines.length - okCount}</button>
+                </div>
+                <div className="ik-filter-group">
+                  {Object.entries(data.by_how || {}).map(([how, item]) => (
+                    <span key={how} className="muted" title={IK_ATTENTION_HOW[how]?.[1] || how}>{IK_ATTENTION_HOW[how]?.[0] || ""} {IK_ATTENTION_HOW[how]?.[1]?.split(" (")[0].split(" --")[0] || how}: {item.lines} · {formatInkoopEuro(item.total)}</span>
+                  ))}
+                </div>
+                <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Customer, order, article, name, lot…" aria-label="Search the invoice lines" style={{ minWidth: 240 }} />
+              </div>
+              <div className="table-wrap ik-connect-day-table">
+                <table className="data-table">
+                  <thead>
+                    <tr><th>Day</th><th>Order</th><th>Customer</th><th>Article</th><th>Name (invoice)</th><th>Col.</th><th>Pieces</th><th>Price</th><th>Total</th><th>Connect lot(s)</th><th>Check</th></tr>
+                  </thead>
+                  <tbody>
+                    {shown.map((line) => {
+                      const how = IK_ATTENTION_HOW[line.how] || IK_ATTENTION_HOW.open;
+                      return (
+                        <tr key={line.line_no} className={isOk(line) ? "" : "ik-connect-day-open"}>
+                          <td>{fustOverviewDate(line.order_date)}</td>
+                          <td>{line.order_number}</td>
+                          <td>{line.klant || <span className="muted">-</span>}</td>
+                          <td>{line.article}</td>
+                          <td>{line.description}</td>
+                          <td>{line.colour}</td>
+                          <td>{line.pieces}</td>
+                          <td>{formatInkoopEuro(line.price)}</td>
+                          <td>{formatInkoopEuro(line.total)}</td>
+                          <td>
+                            {(line.lot_rows || []).map((lot) => (
+                              <div key={lot.lot}>
+                                <strong>{lot.lot}</strong> <span className="muted">{fustOverviewDate(lot.erp_date)} · {lot.transp || "-"} · {lot.description} · {lot.pieces} × {formatInkoopEuro(lot.price)}</span>
+                              </div>
+                            ))}
+                          </td>
+                          <td title={how[1]}><span className={`ik-connect-day-status ${how[2] === "ok" ? "good" : how[2]}`}>{how[0]} {how[1].split(" (")[0].split(" --")[0]}</span></td>
+                        </tr>
+                      );
+                    })}
+                    {!shown.length && <tr><td colSpan="11">Nothing fits.</td></tr>}
+                  </tbody>
+                </table>
+              </div>
+              {[["lots_left", "Connect lots of these days not on this invoice", "Not invoiced (yet), or on another 4-Attention invoice not uploaded"],
+                ["lots_returns", "Returns (negative pieces)", "Never paired with an invoice line"],
+                ["lots_matched_elsewhere", "Already matched in the comparison", "Matched to another invoice by the comparison -- left alone"]].map(([key, title, hint]) => (data[key] || []).length > 0 && (
+                <details key={key} style={{ marginTop: 8 }}>
+                  <summary><strong>{title}</strong>: {data[key].length} · {formatInkoopEuro(data[key].reduce((sum, lot) => sum + Number(lot.t_price || 0), 0))} <span className="muted">-- {hint}</span></summary>
+                  <div className="table-wrap">
+                    <table className="data-table">
+                      <thead><tr><th>Lot</th><th>Day</th><th>Customer (transp)</th><th>Omschrijving</th><th>Pieces</th><th>Price</th><th>Value</th><th>Comparison</th></tr></thead>
+                      <tbody>
+                        {data[key].map((lot) => (
+                          <tr key={lot.lot}>
+                            <td>{lot.lot}</td><td>{fustOverviewDate(lot.erp_date)}</td><td>{lot.transp || "-"}</td><td>{lot.description}</td>
+                            <td>{lot.pieces}</td><td>{formatInkoopEuro(lot.price)}</td><td>{formatInkoopEuro(lot.t_price)}</td>
+                            <td>{lot.match_list || "-"}{lot.match_invoice ? ` · ${lot.match_invoice}` : ""}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </details>
+              ))}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function IkAllSuggestions({ from, to, company, onOpenGrower, onLinked }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -24164,6 +24355,7 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
               overview.reload();
             }} />
           <IkConnectDayLots initialDay={to > todayIso() ? todayIso() : to} />
+          <IkAttentionCheck />
           </>
         ) : (
           <>

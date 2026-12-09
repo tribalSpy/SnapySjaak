@@ -202,6 +202,10 @@ import {
   replaceInkoopSalesDaysFromStage,
   refreshInkoopLotSales,
   getInkoopLotSales,
+  saveInkoopAttentionInvoice,
+  getInkoopAttentionInvoices,
+  getInkoopAttentionLines,
+  getInkoopConnectLotsOfSuppliers,
   getInkoopSalesLinesStatus,
   INKOOP_SALES_LINE_COLUMNS,
   refreshInkoopLotVbn,
@@ -8435,6 +8439,97 @@ async function parseInkoopVeilingUpload(filePayload) {
 // needed just to look one up. Sanitized defensively even though invoice
 // numbers are already safe (digits/dots/dashes) before touching the
 // filesystem.
+// 4-Attention invoices checked against Connect's lots of their code (4TENS):
+// a check of its own -- the comparison, its lists and the hand links are not
+// touched. Each invoice line (our customer code in the order header = the
+// lot's transp) is paired with free lots, best first:
+//   1. same customer, pieces, price per piece, day and a name alike
+//   2. the same without the name
+//   3. same customer, pieces, price and name, within 4 days
+//   4. one line spread over several lots (same customer, price and name,
+//      within 4 days, the lots' pieces adding up to the line's)
+//   5. same customer, pieces, name and day, another price (price differs)
+//   6. a line without a customer code ("", "Richard", "LTD"): any lot with the same
+//      pieces, price and name within 4 days (to check)
+// Lots with negative pieces are returns: never paired, listed apart.
+const INKOOP_ATTENTION_CODES = String(process.env.INKOOP_ATTENTION_CODES || "4TENS").split(",").map((code) => code.trim().toUpperCase()).filter(Boolean);
+const INKOOP_ATTENTION_DAYS = 4;
+
+function inkoopAttentionWords(text) {
+  return String(text || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().split(/\s+/).filter(Boolean);
+}
+
+function inkoopAttentionNameAlike(lineWords, lotWords) {
+  if (!lotWords.length) return false;
+  const have = new Set(lineWords);
+  const hits = lotWords.filter((word) => have.has(word)).length;
+  return hits === lotWords.length || hits / lotWords.length >= 0.6;
+}
+
+function inkoopAttentionDayGap(left, right) {
+  if (!left || !right) return 99;
+  return Math.abs(Math.round((Date.parse(`${left}T00:00:00Z`) - Date.parse(`${right}T00:00:00Z`)) / 86400000));
+}
+
+function matchInkoopAttention(lines, lots) {
+  const code = (value) => String(value || "").toUpperCase().replace(/\s+/g, " ").trim();
+  // Our customer codes carry a digit (5FX102, EC692, 6XB AF); "Richard",
+  // "LTD" or nothing is an order not for a customer.
+  const isCustomer = (value) => /\d/.test(code(value));
+  const samePrice = (left, right) => Math.abs(Number(left) - Number(right)) < 0.005;
+  const free = lots.filter((lot) => Number(lot.pieces) > 0 && !/^matched/.test(lot.match_list || ""))
+    .map((lot) => ({ ...lot, words: inkoopAttentionWords(lot.description), customer: code(lot.transp) }));
+  const used = new Set();
+  const results = lines.map((line) => ({ ...line, words: inkoopAttentionWords(line.description), customer: code(line.klant), lots: [], how: "" }));
+  const pass = (how, test, near = 0) => {
+    for (const line of results) {
+      if (line.how || Number(line.pieces) <= 0) continue;
+      const fits = free.filter((lot) => !used.has(lot.lot) && inkoopAttentionDayGap(lot.erp_date, line.order_date) <= near && test(line, lot))
+        .sort((left, right) => inkoopAttentionDayGap(left.erp_date, line.order_date) - inkoopAttentionDayGap(right.erp_date, line.order_date));
+      if (!fits.length) continue;
+      used.add(fits[0].lot);
+      line.lots = [fits[0].lot];
+      line.how = how;
+    }
+  };
+  const name = (line, lot) => inkoopAttentionNameAlike(line.words, lot.words);
+  const base = (line, lot) => line.customer && line.customer === lot.customer && Number(lot.pieces) === Number(line.pieces) && samePrice(lot.price, line.price);
+  pass("exact", (line, lot) => base(line, lot) && name(line, lot));
+  pass("exact_no_name", base);
+  pass("near_day", (line, lot) => base(line, lot) && name(line, lot), INKOOP_ATTENTION_DAYS);
+  for (const line of results) {
+    if (line.how || !line.customer || Number(line.pieces) <= 1) continue;
+    const candidates = free.filter((lot) => !used.has(lot.lot) && lot.customer === line.customer && samePrice(lot.price, line.price)
+      && Number(lot.pieces) < Number(line.pieces) && name(line, lot) && inkoopAttentionDayGap(lot.erp_date, line.order_date) <= INKOOP_ATTENTION_DAYS)
+      .sort((left, right) => inkoopAttentionDayGap(left.erp_date, line.order_date) - inkoopAttentionDayGap(right.erp_date, line.order_date))
+      .slice(0, 14);
+    const target = Number(line.pieces);
+    let found = null;
+    const walk = (start, sum, picked) => {
+      if (found) return;
+      if (sum === target && picked.length > 1) { found = picked.slice(); return; }
+      for (let index = start; index < candidates.length && !found; index += 1) {
+        const next = sum + Number(candidates[index].pieces);
+        if (next > target) continue;
+        picked.push(candidates[index]);
+        walk(index + 1, next, picked);
+        picked.pop();
+      }
+    };
+    walk(0, 0, []);
+    if (!found) continue;
+    for (const lot of found) used.add(lot.lot);
+    line.lots = found.map((lot) => lot.lot);
+    line.how = "split";
+  }
+  pass("price_differs", (line, lot) => line.customer && line.customer === lot.customer && Number(lot.pieces) === Number(line.pieces) && name(line, lot));
+  pass("no_customer_code", (line, lot) => !isCustomer(line.klant) && Number(lot.pieces) === Number(line.pieces) && samePrice(lot.price, line.price) && name(line, lot), INKOOP_ATTENTION_DAYS);
+  return {
+    lines: results.map(({ words, customer, ...line }) => ({ ...line, how: line.how || (Number(line.pieces) < 0 ? "credit" : "open") })),
+    used,
+  };
+}
+
 function sanitizeInkoopInvoiceNumberForFilename(invoiceNumber) {
   return String(invoiceNumber || "").replace(/[^A-Za-z0-9_.-]+/g, "_");
 }
@@ -31448,6 +31543,99 @@ async function handleApi(req, res, url) {
   // Every Connect lot of one day, matched or not (Track & Trace > All
   // Connect lots of a day): as Uniware's own list, searchable, with the
   // comparison's result per lot.
+  if (url.pathname === "/api/inkoop/attention/upload" && req.method === "POST") {
+    if (!requirePermission(res, requestUser, PERMISSIONS.INKOOP_VIEW)) {
+      return;
+    }
+    if (!isDatabaseEnabled()) {
+      sendJson(res, 503, { error: "Database is not configured" });
+      return;
+    }
+    const body = await readRequestJson(req, 30 * 1024 * 1024);
+    const name = String(body?.file?.name || "");
+    if (!body?.file?.content_base64 || !/\.pdf$/i.test(name)) {
+      sendJson(res, 400, { error: "Choose the 4-Attention invoice (.pdf)." });
+      return;
+    }
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "inkoop-attention-"));
+    try {
+      const pdfPath = path.join(dir, "invoice.pdf");
+      const bytes = Buffer.from(String(body.file.content_base64), "base64");
+      await fs.writeFile(pdfPath, bytes);
+      const parsed = JSON.parse((await runInkoopVeilingWorker(["parse-attention-pdf", "--input", pdfPath])).toString("utf8"));
+      if (parsed.problems?.length) {
+        sendJson(res, 400, { error: `Not stored -- ${parsed.problems.join("; ")}.`, parsed: { ...parsed, lines: undefined, line_count: parsed.lines?.length || 0 } });
+        return;
+      }
+      const saved = await saveInkoopAttentionInvoice(parsed, name, requestUser?.username || "");
+      // The PDF itself kept next to the other invoice PDFs (to read again).
+      await fs.mkdir(inkoopInvoicePdfFilesDir, { recursive: true }).catch(() => {});
+      await fs.writeFile(inkoopInvoicePdfPath(`ATTENTION-${parsed.invoice_number}`), bytes).catch(() => {});
+      sendJson(res, 200, { ok: true, ...saved, invoice_date: parsed.invoice_date, orders: parsed.orders, lines_total: parsed.lines_total, base_total: parsed.base_total, total: parsed.total });
+    } catch (error) {
+      sendJson(res, 500, { error: error instanceof Error ? error.message : String(error) });
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+    }
+    return;
+  }
+
+  if (url.pathname === "/api/inkoop/attention/invoices" && req.method === "GET") {
+    if (!requirePermission(res, requestUser, PERMISSIONS.INKOOP_VIEW)) {
+      return;
+    }
+    try {
+      sendJson(res, 200, { invoices: await getInkoopAttentionInvoices(), codes: INKOOP_ATTENTION_CODES });
+    } catch (error) {
+      sendJson(res, 500, { error: error instanceof Error ? error.message : String(error) });
+    }
+    return;
+  }
+
+  if (url.pathname === "/api/inkoop/attention/check" && req.method === "GET") {
+    if (!requirePermission(res, requestUser, PERMISSIONS.INKOOP_VIEW)) {
+      return;
+    }
+    const number = String(url.searchParams.get("invoice") || "").trim();
+    try {
+      const invoice = (await getInkoopAttentionInvoices()).find((item) => item.invoice_number === number);
+      if (!invoice || !invoice.first_date) {
+        sendJson(res, 404, { error: "No such 4-Attention invoice" });
+        return;
+      }
+      // Every stored invoice's lines around this one are paired together, so
+      // a lot is never given to two invoices; only this one's are shown.
+      const from = addDaysToIsoDate(invoice.first_date, -2 * INKOOP_ATTENTION_DAYS);
+      const to = addDaysToIsoDate(invoice.last_date, 2 * INKOOP_ATTENTION_DAYS);
+      const [lines, lots] = await Promise.all([getInkoopAttentionLines(from, to), getInkoopConnectLotsOfSuppliers(INKOOP_ATTENTION_CODES, from, to)]);
+      const { lines: paired, used } = matchInkoopAttention(lines, lots);
+      const mine = paired.filter((line) => line.invoice_number === number);
+      const lotByNumber = new Map(lots.map((lot) => [lot.lot, lot]));
+      const inRange = (lot) => lot.erp_date >= invoice.first_date && lot.erp_date <= invoice.last_date;
+      const leftLots = lots.filter((lot) => !used.has(lot.lot) && inRange(lot));
+      const byHow = {};
+      for (const line of mine) {
+        byHow[line.how] = byHow[line.how] || { lines: 0, total: 0 };
+        byHow[line.how].lines += 1;
+        byHow[line.how].total = Math.round((byHow[line.how].total + Number(line.total || 0)) * 100) / 100;
+      }
+      sendJson(res, 200, {
+        invoice,
+        codes: INKOOP_ATTENTION_CODES,
+        lines: mine.map((line) => ({ ...line, lot_rows: line.lots.map((lot) => lotByNumber.get(lot)).filter(Boolean) })),
+        by_how: byHow,
+        lots_left: leftLots.filter((lot) => Number(lot.pieces) > 0 && !/^matched/.test(lot.match_list || "")),
+        lots_returns: leftLots.filter((lot) => Number(lot.pieces) <= 0),
+        lots_matched_elsewhere: leftLots.filter((lot) => Number(lot.pieces) > 0 && /^matched/.test(lot.match_list || "")),
+        lots_in_range: lots.filter(inRange).length,
+        lots_value_in_range: Math.round(lots.filter(inRange).reduce((sum, lot) => sum + Number(lot.t_price || 0), 0) * 100) / 100,
+      });
+    } catch (error) {
+      sendJson(res, 500, { error: error instanceof Error ? error.message : String(error) });
+    }
+    return;
+  }
+
   if (url.pathname === "/api/inkoop/connect-day" && req.method === "GET") {
     if (!requirePermission(res, requestUser, PERMISSIONS.INKOOP_VIEW)) {
       return;
