@@ -24670,7 +24670,7 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
                   <button type="button" role="tab" aria-selected={conTab === "others"} className={`ik-chip${conTab === "others" ? " on" : ""}`} onClick={() => chooseConTab("others")}
                     title={`A lot filed under a FloraHolland code or another grower: tick it with this grower's invoice line and Link.${likeLine ? " The ones most like the ticked line come first." : " Tick an invoice line first to see the most alike first."}`}>👥 Other growers <small>{otherLots.length}</small></button>
                   <button type="button" role="tab" aria-selected={conTab === "klok"} className={`ik-chip${conTab === "klok" ? " on" : ""}`} onClick={() => chooseConTab("klok")}
-                    title="Lots left out of the comparison: clock lots (AVC W…) and every lot booked under a BW N code (EC FUD, VIJVER…): bought but booked under a code the comparison leaves out, so they are in no list. Tick one with this grower's invoice line and Link: linked by hand it counts.">⏰ Left out{klokLeftOut?.lots ? <small> {klokLeftOut.lots.filter((lot) => klokShowXpak || !lot.xpak).length}</small> : null}</button>
+                    title="Lots left out of the comparison: clock lots (AVC W…), every lot booked under a BW N code (EC FUD, VIJVER…) and the RETOUR lots (forgotten lines put back in): bought but booked under a code the comparison leaves out, so they are in no list. Tick one with this grower's invoice line and Link: linked by hand it counts.">⏰ Left out{klokLeftOut?.lots ? <small> {klokLeftOut.lots.filter((lot) => klokShowXpak || !lot.xpak).length}</small> : null}</button>
                   {poolKindFilter}
                 </div>
                 {conTab === "own" && (
@@ -24762,6 +24762,7 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
                               <span className="ik-item-top">
                                 <span>✗ {fustOverviewDate(lot.date)}</span>
                                 {lot.xpak ? <span className="ik-xpak-badge">📦 {lot.suppl}</span> : null}
+                                {lot.retour ? <span className="ik-xpak-badge" title="Put back in under RETOUR: a forgotten line -- link it by hand when it is this grower's purchase">↩ {lot.suppl}</span> : null}
                                 <strong>{lot.description}</strong>
                                 <span className="ik-item-money">{lot.price ? `${formatInkoopEuro(lot.price)}/pc · ` : ""}{formatInkoopEuro(lot.total)}</span>
                               </span>

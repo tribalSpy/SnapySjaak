@@ -31355,7 +31355,10 @@ async function handleApi(req, res, url) {
       // The clock lots (AVC W....) and every lot booked under a BW "N" code
       // (EC FUD, VIJVER ...: niet berekenen) -- the ones still counted (CEL /
       // WW clock purchases, a real AVC, an invoiced partij) drop out below.
-      const bwNCodes = Object.entries(state.supplier_bw_map || {}).filter(([, entry]) => entry?.bw === "N").map(([code]) => code);
+      // RETOUR too (also when it is set "not a purchase"): lots put back in
+      // under RETOUR are sometimes a forgotten purchase to link by hand.
+      const bwNCodes = [...new Set([...Object.entries(state.supplier_bw_map || {}).filter(([, entry]) => entry?.bw === "N").map(([code]) => code),
+        ...excludedCodes.filter((code) => /^RETOUR/.test(normalizeInkoopKey(code))), "RETOUR"])];
       const [found, foundBwN] = await Promise.all([
         searchInkoopErpLines({ from, to, avcPattern: "^W[0-9][0-9A-Z]{4}$", limit: 2000 }),
         bwNCodes.length ? searchInkoopErpLines({ from, to, supplierCodes: bwNCodes, limit: 2000 }) : { rows: [], truncated: false },
@@ -31366,8 +31369,10 @@ async function handleApi(req, res, url) {
         .filter((row) => !handLots.has(String(row.lot).trim()) && !(Number(row.pieces) < 0))
         .sort((left, right) => String(right.erp_date).localeCompare(String(left.erp_date)) || String(left.lot).localeCompare(String(right.lot)));
       const counted = new Set(excludeInkoopInternalBunchRows(rows, state.supplier_bw_map, excludedCodes, null, handLots));
-      // RETOUR lots (goods sent back) are never a purchase to link: not listed.
-      const leftOut = rows.filter((row) => !counted.has(row) && !/^RETOUR/.test(normalizeInkoopKey(row.suppl)));
+      // RETOUR lots listed as well (user 09-12: forgotten lines are put back
+      // in under RETOUR and sometimes need a match); a minus lot (a real
+      // return) never, see above.
+      const leftOut = rows.filter((row) => !counted.has(row));
       const stored = await getInkoopStoredLotDays(leftOut.map((row) => ({ lot: String(row.lot), date: row.erp_date })), Object.keys(INKOOP_OVERVIEW_STATUS)).catch(() => new Set());
       const lots = leftOut
         .filter((row) => !stored.has(`${row.lot}|${row.erp_date}`))
@@ -31382,6 +31387,7 @@ async function handleApi(req, res, url) {
             reason: excludedSet.has(suppl) ? `${suppl} is "not a purchase"` : bw ? `${bwCode} is BW "${bw}"` : "left out of the comparison",
             // XPAK (XPAK, XPAK1 ...): our own packing -- marked in the list.
             xpak: /^XPAK/.test(suppl),
+            retour: /^RETOUR/.test(suppl),
           };
         });
       sendJson(res, 200, { from, to, truncated: Boolean(found.truncated || foundBwN.truncated), lots });
