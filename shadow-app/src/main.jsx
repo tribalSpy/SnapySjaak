@@ -22790,6 +22790,10 @@ function IkAttentionCheck() {
   const [pickNote, setPickNote] = useState("");
   const [saving, setSaving] = useState(false);
   const [round, setRound] = useState(0);
+  // Linking by ticking both sides: invoice line(s) here, Connect lot(s) in
+  // "not on this invoice" (or in a line's picker) -- then 🔗 Link.
+  const [tickedLines, setTickedLines] = useState([]);
+  useEffect(() => { setTickedLines([]); setPicked([]); setPicking(null); }, [chosen]);
   const loadInvoices = () => apiJson("/api/inkoop/attention/invoices")
     .then((payload) => {
       setInvoices(payload.invoices || []);
@@ -22823,6 +22827,39 @@ function IkAttentionCheck() {
         body: JSON.stringify({ invoice_number: line.invoice_number, line_no: line.line_no, lots: noLot ? [] : picked, no_lot: noLot, note: pickNote }),
       });
       setPicking(null);
+      setPicked([]);
+      setTickedLines([]);
+      setRound((value) => value + 1);
+    } catch (saveError) {
+      setError(saveError.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+  // The ticked line(s): one line with the ticked lot(s), or every ticked
+  // line marked "no Connect lot".
+  async function linkTicked(noLot = false) {
+    const ticked = (data?.lines || []).filter((line) => tickedLines.includes(line.line_no));
+    if (!ticked.length) return;
+    if (!noLot) {
+      if (ticked.length !== 1) {
+        setError("Tick one invoice line to link with the ticked lot(s).");
+        return;
+      }
+      await saveLink(ticked[0]);
+      return;
+    }
+    setSaving(true);
+    setError("");
+    try {
+      for (const line of ticked) {
+        await apiJson("/api/inkoop/attention/link", {
+          method: "POST",
+          body: JSON.stringify({ invoice_number: line.invoice_number, line_no: line.line_no, lots: [], no_lot: true, note: pickNote }),
+        });
+      }
+      setTickedLines([]);
+      setPicked([]);
       setRound((value) => value + 1);
     } catch (saveError) {
       setError(saveError.message);
@@ -22949,10 +22986,31 @@ function IkAttentionCheck() {
                 </div>
                 <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Customer, order, article, name, lot…" aria-label="Search the invoice lines" style={{ minWidth: 240 }} />
               </div>
+              {(tickedLines.length > 0 || (picked.length > 0 && picking === null)) && (() => {
+                const ticked = lines.filter((line) => tickedLines.includes(line.line_no));
+                const linePieces = ticked.reduce((sum, line) => sum + Number(line.pieces || 0), 0);
+                const lineValue = ticked.reduce((sum, line) => sum + Number(line.total || 0), 0);
+                const lots = (data?.lots_free || []).filter((lot) => picked.includes(lot.lot));
+                const lotPieces = lots.reduce((sum, lot) => sum + Number(lot.pieces || 0), 0);
+                const lotValue = lots.reduce((sum, lot) => sum + Number(lot.t_price || 0), 0);
+                return (
+                  <div className="ik-filterbar" style={{ position: "sticky", top: 0, zIndex: 2 }}>
+                    <span>Invoice: <strong>{ticked.length}</strong> line(s) · {linePieces} pcs · {formatInkoopEuro(lineValue)}</span>
+                    <span>Connect: <strong>{lots.length}</strong> lot(s) · {lotPieces} pcs · {formatInkoopEuro(lotValue)} {ticked.length && lots.length ? (lotPieces === linePieces && Math.abs(lotValue - lineValue) < 0.02 ? "✓" : "≠") : ""}</span>
+                    <button type="button" className="primary" disabled={saving || ticked.length !== 1 || !lots.length} onClick={() => linkTicked(false)}
+                      title={ticked.length !== 1 ? "Tick one invoice line and its lot(s)" : ""}>🔗 Link</button>
+                    <input type="text" value={pickNote} onChange={(event) => setPickNote(event.target.value)} placeholder="Note (e.g. own use Richard)" aria-label="Note" />
+                    <button type="button" disabled={saving || !ticked.length} onClick={() => linkTicked(true)} title="The ticked line(s) have no Connect lot (own use, not in Connect)">⊘ No Connect lot</button>
+                    <button type="button" className="link-button" onClick={() => { setTickedLines([]); setPicked([]); }}>Clear</button>
+                    {!lots.length && <span className="muted">Now tick the lot(s) below in "not on this invoice", or open 🔗 Link on the line.</span>}
+                    {!ticked.length && <span className="muted">Now tick the invoice line.</span>}
+                  </div>
+                );
+              })()}
               <div className="table-wrap ik-connect-day-table">
                 <table className="data-table">
                   <thead>
-                    <tr><th>Day</th><th>Order</th><th>Customer</th><th>Article</th><th>Name (invoice)</th><th>Col.</th><th>Pieces</th><th>Price</th><th>Total</th><th>Connect lot(s)</th><th>Check</th><th></th></tr>
+                    <tr><th></th><th>Day</th><th>Order</th><th>Customer</th><th>Article</th><th>Name (invoice)</th><th>Col.</th><th>Pieces</th><th>Price</th><th>Total</th><th>Connect lot(s)</th><th>Check</th><th></th></tr>
                   </thead>
                   <tbody>
                     {shown.map((line) => {
@@ -22965,6 +23023,10 @@ function IkAttentionCheck() {
                       return (
                         <Fragment key={line.line_no}>
                         <tr className={isOk(line) ? "" : "ik-connect-day-open"}>
+                          <td>{!byHand && !withLot(line) && (
+                            <input type="checkbox" checked={tickedLines.includes(line.line_no)} aria-label={`Invoice line ${line.line_no}`}
+                              onChange={() => setTickedLines((current) => (current.includes(line.line_no) ? current.filter((item) => item !== line.line_no) : [...current, line.line_no]))} />
+                          )}</td>
                           <td>{fustOverviewDate(line.order_date)}</td>
                           <td>{line.order_number}</td>
                           <td>{line.klant || <span className="muted">-</span>}</td>
@@ -22992,7 +23054,7 @@ function IkAttentionCheck() {
                         </tr>
                         {picking === line.line_no && (
                           <tr>
-                            <td colSpan="12">
+                            <td colSpan="13">
                               <div className="ik-filterbar" style={{ position: "static" }}>
                                 <span>Line: <strong>{line.pieces}</strong> pcs × {formatInkoopEuro(line.price)} = {formatInkoopEuro(line.total)}</span>
                                 <span>Ticked: <strong>{pickedPieces}</strong> pcs · {formatInkoopEuro(pickedValue)} {picked.length > 0 && (pickedPieces === Number(line.pieces) ? "✓" : "≠")}</span>
@@ -23026,7 +23088,7 @@ function IkAttentionCheck() {
                         </Fragment>
                       );
                     })}
-                    {!shown.length && <tr><td colSpan="12">Nothing fits.</td></tr>}
+                    {!shown.length && <tr><td colSpan="13">Nothing fits.</td></tr>}
                   </tbody>
                 </table>
               </div>
@@ -23037,10 +23099,14 @@ function IkAttentionCheck() {
                   <summary><strong>{title}</strong>: {data[key].length} · {formatInkoopEuro(data[key].reduce((sum, lot) => sum + Number(lot.t_price || 0), 0))} <span className="muted">-- {hint}</span></summary>
                   <div className="table-wrap">
                     <table className="data-table">
-                      <thead><tr><th>Lot</th><th>Day</th><th>Customer (transp)</th><th>Omschrijving</th><th>Pieces</th><th>Price</th><th>Value</th><th>Comparison</th></tr></thead>
+                      <thead><tr>{key === "lots_left" && <th></th>}<th>Lot</th><th>Day</th><th>Customer (transp)</th><th>Omschrijving</th><th>Pieces</th><th>Price</th><th>Value</th><th>Comparison</th></tr></thead>
                       <tbody>
                         {data[key].map((lot) => (
                           <tr key={lot.lot}>
+                            {key === "lots_left" && (
+                              <td><input type="checkbox" checked={picked.includes(lot.lot)} aria-label={`Lot ${lot.lot}`}
+                                onChange={() => { setPicking(null); setPicked((current) => (current.includes(lot.lot) ? current.filter((item) => item !== lot.lot) : [...current, lot.lot])); }} /></td>
+                            )}
                             <td>{lot.lot}</td><td>{fustOverviewDate(lot.erp_date)}</td><td>{lot.transp || "-"}</td><td>{lot.description}</td>
                             <td>{lot.pieces}</td><td>{formatInkoopEuro(lot.price)}</td><td>{formatInkoopEuro(lot.t_price)}</td>
                             <td>{lot.match_list || "-"}{lot.match_invoice ? ` · ${lot.match_invoice}` : ""}</td>
