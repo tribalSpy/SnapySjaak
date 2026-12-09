@@ -22760,8 +22760,11 @@ const IK_ATTENTION_HOW = {
   exact_no_name: ["✓", "Same customer, pieces, price and day (name not alike)", "ok"],
   near_day: ["✓", "Same customer, pieces, price and name, another day (within 4)", "ok"],
   split: ["✓", "One line spread over several lots (same customer, price and name)", "ok"],
+  other_customer: ["✓", "Same pieces, price and name -- the lot is on another customer", "ok"],
+  other_customer_split: ["✓", "Spread over several lots (same price and name) -- on another customer", "ok"],
+  no_customer_code: ["✓", "No customer code on the order: a lot with the same pieces, price and name", "ok"],
+  no_customer_code_split: ["✓", "No customer code: spread over several lots (same price and name)", "ok"],
   price_differs: ["≠", "Same customer, pieces and name -- another price", "warn"],
-  no_customer_code: ["?", "No customer code on the order: a lot with the same pieces, price and name (to check)", "warn"],
   credit: ["↩", "A credit line", "warn"],
   open: ["✗", "No Connect lot", "bad"],
 };

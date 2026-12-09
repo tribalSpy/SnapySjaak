@@ -8442,15 +8442,14 @@ async function parseInkoopVeilingUpload(filePayload) {
 // 4-Attention invoices checked against Connect's lots of their code (4TENS):
 // a check of its own -- the comparison, its lists and the hand links are not
 // touched. Each invoice line (our customer code in the order header = the
-// lot's transp) is paired with free lots, best first:
-//   1. same customer, pieces, price per piece, day and a name alike
-//   2. the same without the name
-//   3. same customer, pieces, price and name, within 4 days
-//   4. one line spread over several lots (same customer, price and name,
-//      within 4 days, the lots' pieces adding up to the line's)
-//   5. same customer, pieces, name and day, another price (price differs)
-//   6. a line without a customer code ("", "Richard", "LTD"): any lot with the same
-//      pieces, price and name within 4 days (to check)
+// lot's transp) is paired with free lots, best first. The values decide
+// (pieces, price per piece, a name alike); the same customer only goes first:
+//   1. same customer, pieces, price, day and name (then without the name,
+//      then within 4 days)
+//   2. one line spread over several lots of the same customer
+//   3. another (or no) customer: the same pieces, price and name, same day
+//      then within 4 days; then spread over several lots
+//   4. same customer, pieces, name and day, another price (price differs)
 // Lots with negative pieces are returns: never paired, listed apart.
 const INKOOP_ATTENTION_CODES = String(process.env.INKOOP_ATTENTION_CODES || "4TENS").split(",").map((code) => code.trim().toUpperCase()).filter(Boolean);
 const INKOOP_ATTENTION_DAYS = 4;
@@ -8493,37 +8492,60 @@ function matchInkoopAttention(lines, lots) {
     }
   };
   const name = (line, lot) => inkoopAttentionNameAlike(line.words, lot.words);
-  const base = (line, lot) => line.customer && line.customer === lot.customer && Number(lot.pieces) === Number(line.pieces) && samePrice(lot.price, line.price);
-  pass("exact", (line, lot) => base(line, lot) && name(line, lot));
-  pass("exact_no_name", base);
-  pass("near_day", (line, lot) => base(line, lot) && name(line, lot), INKOOP_ATTENTION_DAYS);
-  for (const line of results) {
-    if (line.how || !line.customer || Number(line.pieces) <= 1) continue;
-    const candidates = free.filter((lot) => !used.has(lot.lot) && lot.customer === line.customer && samePrice(lot.price, line.price)
-      && Number(lot.pieces) < Number(line.pieces) && name(line, lot) && inkoopAttentionDayGap(lot.erp_date, line.order_date) <= INKOOP_ATTENTION_DAYS)
-      .sort((left, right) => inkoopAttentionDayGap(left.erp_date, line.order_date) - inkoopAttentionDayGap(right.erp_date, line.order_date))
-      .slice(0, 14);
-    const target = Number(line.pieces);
-    let found = null;
-    const walk = (start, sum, picked) => {
-      if (found) return;
-      if (sum === target && picked.length > 1) { found = picked.slice(); return; }
-      for (let index = start; index < candidates.length && !found; index += 1) {
-        const next = sum + Number(candidates[index].pieces);
-        if (next > target) continue;
-        picked.push(candidates[index]);
-        walk(index + 1, next, picked);
-        picked.pop();
-      }
-    };
-    walk(0, 0, []);
-    if (!found) continue;
-    for (const lot of found) used.add(lot.lot);
-    line.lots = found.map((lot) => lot.lot);
-    line.how = "split";
+  // The values decide (pieces, price per piece, a name alike); the same
+  // customer only goes first -- Connect's transp is not always the order's
+  // customer (Elastiek 60-1.5 of 6CM256 sits on a lot of 7CM420).
+  const values = (line, lot) => Number(lot.pieces) === Number(line.pieces) && samePrice(lot.price, line.price);
+  const sameCustomer = (line, lot) => Boolean(line.customer) && line.customer === lot.customer;
+  const otherHow = (line) => (isCustomer(line.klant) ? "other_customer" : "no_customer_code");
+  const split = (customerOnly) => {
+    for (const line of results) {
+      if (line.how || Number(line.pieces) <= 1) continue;
+      if (customerOnly && !line.customer) continue;
+      const candidates = free.filter((lot) => !used.has(lot.lot) && (!customerOnly || sameCustomer(line, lot)) && samePrice(lot.price, line.price)
+        && Number(lot.pieces) < Number(line.pieces) && name(line, lot) && inkoopAttentionDayGap(lot.erp_date, line.order_date) <= INKOOP_ATTENTION_DAYS)
+        .sort((left, right) => (sameCustomer(line, right) - sameCustomer(line, left))
+          || inkoopAttentionDayGap(left.erp_date, line.order_date) - inkoopAttentionDayGap(right.erp_date, line.order_date))
+        .slice(0, 40);
+      const target = Number(line.pieces);
+      let found = null;
+      let steps = 0;
+      const walk = (start, sum, picked) => {
+        if (found || steps > 20000) return;
+        steps += 1;
+        if (sum === target && picked.length > 1) { found = picked.slice(); return; }
+        for (let index = start; index < candidates.length && !found; index += 1) {
+          const next = sum + Number(candidates[index].pieces);
+          if (next > target) continue;
+          picked.push(candidates[index]);
+          walk(index + 1, next, picked);
+          picked.pop();
+        }
+      };
+      walk(0, 0, []);
+      if (!found) continue;
+      for (const lot of found) used.add(lot.lot);
+      line.lots = found.map((lot) => lot.lot);
+      line.how = customerOnly ? "split" : (found.every((lot) => sameCustomer(line, lot)) ? "split" : `${otherHow(line)}_split`);
+    }
+  };
+  pass("exact", (line, lot) => sameCustomer(line, lot) && values(line, lot) && name(line, lot));
+  pass("exact_no_name", (line, lot) => sameCustomer(line, lot) && values(line, lot));
+  pass("near_day", (line, lot) => sameCustomer(line, lot) && values(line, lot) && name(line, lot), INKOOP_ATTENTION_DAYS);
+  split(true);
+  for (const near of [0, INKOOP_ATTENTION_DAYS]) {
+    for (const line of results) {
+      if (line.how || Number(line.pieces) <= 0) continue;
+      const fits = free.filter((lot) => !used.has(lot.lot) && inkoopAttentionDayGap(lot.erp_date, line.order_date) <= near && values(line, lot) && name(line, lot))
+        .sort((left, right) => inkoopAttentionDayGap(left.erp_date, line.order_date) - inkoopAttentionDayGap(right.erp_date, line.order_date));
+      if (!fits.length) continue;
+      used.add(fits[0].lot);
+      line.lots = [fits[0].lot];
+      line.how = otherHow(line);
+    }
   }
-  pass("price_differs", (line, lot) => line.customer && line.customer === lot.customer && Number(lot.pieces) === Number(line.pieces) && name(line, lot));
-  pass("no_customer_code", (line, lot) => !isCustomer(line.klant) && Number(lot.pieces) === Number(line.pieces) && samePrice(lot.price, line.price) && name(line, lot), INKOOP_ATTENTION_DAYS);
+  split(false);
+  pass("price_differs", (line, lot) => sameCustomer(line, lot) && Number(lot.pieces) === Number(line.pieces) && name(line, lot));
   return {
     lines: results.map(({ words, customer, ...line }) => ({ ...line, how: line.how || (Number(line.pieces) < 0 ? "credit" : "open") })),
     used,
