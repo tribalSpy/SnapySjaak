@@ -1069,6 +1069,84 @@ def parse_sales_groups(input_path: Path):
     return {"lots": lots, "lines": lines, "first_date": first_date, "last_date": last_date}
 
 
+# Every line of the sales list, kept as it is (extra info per lot and the
+# sales per quote code -- never used by the comparison). Written as one
+# JSON array per line to `output` (a year is a million lines: too big for
+# one reply); the reply says how many, the days and the lines per day.
+# Columns by their header name; a missing one is empty.
+SALES_LINE_TEXT = [
+    ("bedrijf", "bedrijf"), ("type", "type"), ("credit", "credit"), ("klant", "klant"), ("asrt", "asrt"),
+    ("artikelgroep", "artikelgroep"), ("productgroep", "productgroep"), ("omschrijving", "omschrijving"),
+    ("potmaat", "potmaat"), ("potsoort", "potsoort"), ("invoice", "invoice"), ("quote_code", "quote_code"),
+    ("intern_code", "kl_interne_code"), ("fustcode", "fustcode"), ("kweker", "kweker"), ("kweker_gln", "kwekergln"),
+    ("gr_article_code", "gr_article_code"),
+]
+SALES_LINE_NUMBERS = [
+    ("hoogte", "hoogte"), ("aantal", "aantal"), ("per_unit", "a_e"), ("stuks", "stuks"),
+    ("inkoop", "inkoop"), ("itotaal", "itotaal"), ("ink_incl", "ink_incl"), ("iitotaal", "iitotaal"),
+    ("start_basis", "startbasis"), ("start_btotaal", "startbtotaal"), ("basis", "basis"), ("btotaal", "btotaal"),
+    ("verkoop", "verkoop"), ("vtotaal", "vtotaal"),
+]
+SALES_LINE_COLUMNS = ["sale_date", "lot"] + [name for name, _ in SALES_LINE_TEXT] + [name for name, _ in SALES_LINE_NUMBERS]
+
+
+def sales_number(value):
+    if value is None or value == "":
+        return None
+    if isinstance(value, (int, float)):
+        return value
+    text = clean_text(value).replace(" ", "")
+    if "," in text and "." in text:
+        text = text.replace(".", "").replace(",", ".")
+    else:
+        text = text.replace(",", ".")
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+def parse_sales_lines(input_path: Path, output_path: Path):
+    rows = iter_sales_rows(input_path)
+    headers = None
+    for row in rows:
+        normalized = [normalize_header(value) for value in row]
+        if "partij" in normalized and "productgroep" in normalized:
+            headers = normalized
+            break
+    if headers is None:
+        return {"lines": 0, "error": "Could not find a header row with Partij and Productgroep in this file"}
+    idx = {name: i for i, name in enumerate(headers)}
+
+    def raw(row, key):
+        col = idx.get(key)
+        return row[col] if col is not None and col < len(row) else None
+
+    per_day = {}
+    lines = 0
+    with open(output_path, "w", encoding="utf-8") as handle:
+        for row in rows:
+            raw_date = raw(row, "date")
+            date = normalize_erp_date(raw_date)[:10] if raw_date not in (None, "") else ""
+            # The totals line ("Totalen", 00-00-3800) and empty rows: no day.
+            if not (len(date) == 10 and date[:2] == "20"):
+                continue
+            lot = clean_text(raw(row, "partij"))
+            lot = int(lot) if lot.isdigit() and lot != "0" else None
+            line = [date, lot]
+            line += [clean_text(raw(row, key)) for _, key in SALES_LINE_TEXT]
+            line += [sales_number(raw(row, key)) for _, key in SALES_LINE_NUMBERS]
+            handle.write(json.dumps(line, ensure_ascii=False) + "\n")
+            lines += 1
+            per_day[date] = per_day.get(date, 0) + 1
+    days = sorted(per_day)
+    return {
+        "lines": lines, "columns": SALES_LINE_COLUMNS, "per_day": per_day,
+        "first_date": days[0] if days else "", "last_date": days[-1] if days else "",
+        "found": sorted(key for _, key in SALES_LINE_TEXT + SALES_LINE_NUMBERS if key in idx),
+    }
+
+
 # Our own product list ("table_export_data_...xlsx"): each product with its
 # sales group (Rose, Chr t, Phal ...) and its last sale. The description is
 # the sales group and the Connect product name ("Chr g Topspin" -- the lot
@@ -1652,6 +1730,10 @@ def main():
     sales_parser = subparsers.add_parser("parse-sales-groups")
     sales_parser.add_argument("--input", required=True)
 
+    sales_lines_parser = subparsers.add_parser("parse-sales-lines")
+    sales_lines_parser.add_argument("--input", required=True)
+    sales_lines_parser.add_argument("--output", required=True)
+
     product_parser = subparsers.add_parser("parse-product-export")
     product_parser.add_argument("--input", required=True)
 
@@ -1684,6 +1766,8 @@ def main():
         print(json.dumps(parse_hoofdgroep_mapping(Path(args.input))))
     elif args.command == "parse-sales-groups":
         print(json.dumps(parse_sales_groups(Path(args.input))))
+    elif args.command == "parse-sales-lines":
+        print(json.dumps(parse_sales_lines(Path(args.input), Path(args.output))))
     elif args.command == "parse-product-export":
         print(json.dumps(parse_product_export(Path(args.input))))
     elif args.command == "parse-lot-table":

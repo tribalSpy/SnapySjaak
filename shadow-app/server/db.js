@@ -1644,6 +1644,130 @@ const INKOOP_LOT_GROUP_SELECT = `
 `;
 const INKOOP_DISPATCH_PIECES = "CASE WHEN (d->>'pieces') ~ '^-?[0-9]+(\\.[0-9]+)?$' THEN (d->>'pieces')::numeric ELSE 0 END";
 
+// ---- Sales list lines (extra info; never read by the comparison) ----------
+export const INKOOP_SALES_LINE_COLUMNS = ["sale_date", "lot", "bedrijf", "type", "credit", "klant", "asrt", "artikelgroep", "productgroep", "omschrijving",
+  "potmaat", "potsoort", "invoice", "quote_code", "intern_code", "fustcode", "kweker", "kweker_gln", "gr_article_code",
+  "hoogte", "aantal", "per_unit", "stuks", "inkoop", "itotaal", "ink_incl", "iitotaal", "start_basis", "start_btotaal", "basis", "btotaal", "verkoop", "vtotaal"];
+const INKOOP_SALES_NUMBER_COLUMNS = new Set(["hoogte", "aantal", "per_unit", "stuks", "inkoop", "itotaal", "ink_incl", "iitotaal", "start_basis", "start_btotaal", "basis", "btotaal", "verkoop", "vtotaal"]);
+
+// An upload's lines (arrays in INKOOP_SALES_LINE_COLUMNS order) parked.
+export async function stageInkoopSalesLines(uploadId, lines) {
+  if (!pool || !lines?.length) return 0;
+  await pool.query(
+    "INSERT INTO inkoop_sales_lines_stage (upload_id, line) SELECT $1, x FROM unnest($2::jsonb[]) AS x",
+    [uploadId, lines.map((line) => JSON.stringify(line))],
+  );
+  return lines.length;
+}
+
+export async function clearInkoopSalesStage(uploadId) {
+  if (!pool) return;
+  await pool.query("DELETE FROM inkoop_sales_lines_stage WHERE upload_id = $1", [uploadId]);
+}
+
+// The parked lines moved in, day by day: a day's stored lines are replaced
+// by the file's -- unless the file has fewer than half of them (a part of a
+// day: kept, reported). Other days are never touched.
+export async function replaceInkoopSalesDaysFromStage(uploadId, sourceFile = "") {
+  if (!pool) return { replaced: [], kept: [] };
+  const days = (await pool.query(
+    `SELECT line->>0 AS day, count(*)::int AS lines FROM inkoop_sales_lines_stage WHERE upload_id = $1 GROUP BY 1 ORDER BY 1`,
+    [uploadId],
+  )).rows;
+  const replaced = [];
+  const kept = [];
+  const select = INKOOP_SALES_LINE_COLUMNS.map((column, index) => {
+    const value = `line->${index}`;
+    if (column === "sale_date") return `(line->>${index})::date`;
+    if (column === "lot") return `CASE WHEN jsonb_typeof(${value}) = 'number' THEN (line->>${index})::bigint ELSE NULL END`;
+    if (INKOOP_SALES_NUMBER_COLUMNS.has(column)) return `CASE WHEN jsonb_typeof(${value}) = 'number' THEN (line->>${index})::numeric ELSE NULL END`;
+    return `COALESCE(line->>${index}, '')`;
+  }).join(", ");
+  for (const { day, lines } of days) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day || "")) continue;
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const stored = (await client.query("SELECT count(*)::int AS n FROM inkoop_sales_lines WHERE sale_date = $1::date", [day])).rows[0]?.n || 0;
+      if (stored && lines < stored * 0.5) {
+        await client.query("ROLLBACK");
+        kept.push({ day, file: lines, stored });
+        continue;
+      }
+      await client.query("DELETE FROM inkoop_sales_lines WHERE sale_date = $1::date", [day]);
+      await client.query(
+        `INSERT INTO inkoop_sales_lines (${INKOOP_SALES_LINE_COLUMNS.join(", ")}, source_file)
+         SELECT ${select}, $3 FROM inkoop_sales_lines_stage WHERE upload_id = $1 AND line->>0 = $2`,
+        [uploadId, day, sourceFile],
+      );
+      await client.query("COMMIT");
+      replaced.push({ day, file: lines, stored });
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+  return { replaced, kept };
+}
+
+// Per lot (the lots of these days) what most of its stored lines say.
+export async function refreshInkoopLotSales(days) {
+  if (!pool || !days?.length) return 0;
+  const result = await pool.query(
+    `
+      WITH lots AS (SELECT DISTINCT lot FROM inkoop_sales_lines WHERE sale_date = ANY($1::date[]) AND lot IS NOT NULL)
+      INSERT INTO inkoop_lot_sales (lot, kweker, kweker_gln, omschrijving, productgroep, artikelgroep, asrt, hoogte, potmaat, fustcode,
+        quote_codes, gr_article_code, first_date, last_date, lines, stuks, updated_at)
+      SELECT s.lot,
+        COALESCE(mode() WITHIN GROUP (ORDER BY s.kweker) FILTER (WHERE s.kweker <> ''), ''),
+        COALESCE(mode() WITHIN GROUP (ORDER BY s.kweker_gln) FILTER (WHERE s.kweker_gln <> ''), ''),
+        COALESCE(mode() WITHIN GROUP (ORDER BY s.omschrijving) FILTER (WHERE s.omschrijving <> ''), ''),
+        COALESCE(mode() WITHIN GROUP (ORDER BY s.productgroep) FILTER (WHERE s.productgroep <> ''), ''),
+        COALESCE(mode() WITHIN GROUP (ORDER BY s.artikelgroep) FILTER (WHERE s.artikelgroep <> ''), ''),
+        COALESCE(mode() WITHIN GROUP (ORDER BY s.asrt) FILTER (WHERE s.asrt <> ''), ''),
+        mode() WITHIN GROUP (ORDER BY s.hoogte) FILTER (WHERE s.hoogte IS NOT NULL),
+        COALESCE(mode() WITHIN GROUP (ORDER BY s.potmaat) FILTER (WHERE s.potmaat <> ''), ''),
+        COALESCE(mode() WITHIN GROUP (ORDER BY s.fustcode) FILTER (WHERE s.fustcode <> ''), ''),
+        COALESCE(array_agg(DISTINCT s.quote_code) FILTER (WHERE s.quote_code <> ''), '{}'),
+        COALESCE(mode() WITHIN GROUP (ORDER BY s.gr_article_code) FILTER (WHERE s.gr_article_code <> ''), ''),
+        min(s.sale_date), max(s.sale_date), count(*)::int, sum(s.stuks), now()
+      FROM inkoop_sales_lines s JOIN lots USING (lot)
+      GROUP BY s.lot
+      ON CONFLICT (lot) DO UPDATE SET kweker = EXCLUDED.kweker, kweker_gln = EXCLUDED.kweker_gln, omschrijving = EXCLUDED.omschrijving,
+        productgroep = EXCLUDED.productgroep, artikelgroep = EXCLUDED.artikelgroep, asrt = EXCLUDED.asrt, hoogte = EXCLUDED.hoogte,
+        potmaat = EXCLUDED.potmaat, fustcode = EXCLUDED.fustcode, quote_codes = EXCLUDED.quote_codes, gr_article_code = EXCLUDED.gr_article_code,
+        first_date = EXCLUDED.first_date, last_date = EXCLUDED.last_date, lines = EXCLUDED.lines, stuks = EXCLUDED.stuks, updated_at = now()
+    `,
+    [days],
+  );
+  return result.rowCount;
+}
+
+// The sales list's info of these lots (display only).
+export async function getInkoopLotSales(lots) {
+  const list = [...new Set((lots || []).map((lot) => String(lot || "").trim()).filter((lot) => /^\d{1,18}$/.test(lot)))];
+  if (!pool || !list.length) return [];
+  const result = await pool.query(
+    `SELECT lot::text AS lot, kweker, kweker_gln, omschrijving, productgroep, artikelgroep, asrt, hoogte::float8 AS hoogte, potmaat, fustcode,
+       quote_codes, gr_article_code, to_char(first_date, 'YYYY-MM-DD') AS first_date, to_char(last_date, 'YYYY-MM-DD') AS last_date, lines, stuks::float8 AS stuks
+     FROM inkoop_lot_sales WHERE lot = ANY($1::bigint[])`,
+    [list],
+  );
+  return result.rows;
+}
+
+export async function getInkoopSalesLinesStatus() {
+  if (!pool) return null;
+  const result = await pool.query(
+    `SELECT count(*)::int AS lines, to_char(min(sale_date), 'YYYY-MM-DD') AS first_date, to_char(max(sale_date), 'YYYY-MM-DD') AS last_date,
+       (SELECT count(*)::int FROM inkoop_lot_sales) AS lots
+     FROM inkoop_sales_lines`,
+  );
+  return result.rows[0] || null;
+}
+
 // The sales list's lots (Partij -> Productgroep, Asrt), merged in.
 export async function saveInkoopLotGroups(lots) {
   if (!pool || !lots?.length) return 0;
@@ -6379,6 +6503,55 @@ const databaseMigrations = [
   `
     ALTER TABLE inkoop_lot_groups ADD COLUMN IF NOT EXISTS hoofdgroep text NOT NULL DEFAULT ''
   `,
+  // Every line of the sales list as it is (one per sale: day, Bedrijf,
+  // Klant, the lot, quote code, Kweker, prices ...): extra info per lot and
+  // the sales per quote code. Never read by the comparison. An upload
+  // replaces the days it holds (never fewer than half the lines of a day).
+  `
+    CREATE TABLE IF NOT EXISTS inkoop_sales_lines (
+      id bigserial PRIMARY KEY,
+      sale_date date NOT NULL,
+      lot bigint,
+      bedrijf text NOT NULL DEFAULT '', type text NOT NULL DEFAULT '', credit text NOT NULL DEFAULT '', klant text NOT NULL DEFAULT '',
+      asrt text NOT NULL DEFAULT '', artikelgroep text NOT NULL DEFAULT '', productgroep text NOT NULL DEFAULT '', omschrijving text NOT NULL DEFAULT '',
+      potmaat text NOT NULL DEFAULT '', potsoort text NOT NULL DEFAULT '', invoice text NOT NULL DEFAULT '', quote_code text NOT NULL DEFAULT '',
+      intern_code text NOT NULL DEFAULT '', fustcode text NOT NULL DEFAULT '', kweker text NOT NULL DEFAULT '', kweker_gln text NOT NULL DEFAULT '',
+      gr_article_code text NOT NULL DEFAULT '',
+      hoogte numeric, aantal numeric, per_unit numeric, stuks numeric,
+      inkoop numeric, itotaal numeric, ink_incl numeric, iitotaal numeric, start_basis numeric, start_btotaal numeric,
+      basis numeric, btotaal numeric, verkoop numeric, vtotaal numeric,
+      source_file text NOT NULL DEFAULT '',
+      imported_at timestamptz NOT NULL DEFAULT now()
+    )
+  `,
+  "CREATE INDEX IF NOT EXISTS inkoop_sales_lines_date_idx ON inkoop_sales_lines (sale_date)",
+  "CREATE INDEX IF NOT EXISTS inkoop_sales_lines_lot_idx ON inkoop_sales_lines (lot) WHERE lot IS NOT NULL",
+  "CREATE INDEX IF NOT EXISTS inkoop_sales_lines_quote_idx ON inkoop_sales_lines (quote_code, sale_date)",
+  "CREATE INDEX IF NOT EXISTS inkoop_sales_lines_klant_idx ON inkoop_sales_lines (klant, sale_date)",
+  // An upload's lines while it is read (by upload id), then moved day by
+  // day into inkoop_sales_lines -- emptied afterwards; not in the backup.
+  `
+    CREATE TABLE IF NOT EXISTS inkoop_sales_lines_stage (
+      upload_id text NOT NULL,
+      line jsonb NOT NULL
+    )
+  `,
+  "CREATE INDEX IF NOT EXISTS inkoop_sales_lines_stage_idx ON inkoop_sales_lines_stage (upload_id)",
+  // Per lot what the sales list says about it (the value most of its lines
+  // have): the real grower (Kweker; the GLN as info only), the full name,
+  // group, height / pot, quote codes. Extra info only -- the comparison
+  // never reads it.
+  `
+    CREATE TABLE IF NOT EXISTS inkoop_lot_sales (
+      lot bigint PRIMARY KEY,
+      kweker text NOT NULL DEFAULT '', kweker_gln text NOT NULL DEFAULT '', omschrijving text NOT NULL DEFAULT '',
+      productgroep text NOT NULL DEFAULT '', artikelgroep text NOT NULL DEFAULT '', asrt text NOT NULL DEFAULT '',
+      hoogte numeric, potmaat text NOT NULL DEFAULT '', fustcode text NOT NULL DEFAULT '',
+      quote_codes text[] NOT NULL DEFAULT '{}', gr_article_code text NOT NULL DEFAULT '',
+      first_date date, last_date date, lines integer NOT NULL DEFAULT 0, stuks numeric,
+      updated_at timestamptz NOT NULL DEFAULT now()
+    )
+  `,
   `
     ALTER TABLE inkoop_vbn_groups ADD COLUMN IF NOT EXISTS hoofdgroep text NOT NULL DEFAULT ''
   `,
@@ -7159,7 +7332,7 @@ const quoteIdent = (name) => `"${String(name).replace(/"/g, '""')}"`;
 // inkoop_day_issues / inkoop_day_summaries: written with each compared day
 // (Track & Trace lines, Calendar figures) -- derived the same way; the
 // issues table made the standby's copy so big it took Render down (26-11).
-const SNAPSHOT_DERIVED_TABLES = new Set(["inkoop_match_days", "inkoop_match_rows", "inkoop_match_lots", "inkoop_invoice_totals", "inkoop_day_issues", "inkoop_day_summaries"]);
+const SNAPSHOT_DERIVED_TABLES = new Set(["inkoop_match_days", "inkoop_match_rows", "inkoop_match_lots", "inkoop_invoice_totals", "inkoop_day_issues", "inkoop_day_summaries", "inkoop_sales_lines_stage"]);
 
 // Rows read per step: a state-file copy is several MB (its bytes as hex
 // text), 200 at once was hundreds of MB in one read -- one at a time.

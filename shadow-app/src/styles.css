@@ -5903,3 +5903,7 @@ table.data-table.balance-table.ik-table.ik-inv-invoices td:nth-child(n+7), table
 
 /* Track & Trace: a lot's invoice-side name (Levering BB / Uniware) next to Connect's */
 .ik-lot-other-name { margin-left: 8px; font-size: 1.08em; color: #9fd3c7; }
+
+/* Track & Trace: the grower our sales list names for a lot (shown only) */
+.ik-sales-grower { margin-left: 8px; padding: 0 6px; border-radius: 10px; font-size: 0.82em; background: rgba(95, 191, 133, 0.15); color: #8fd6a8; white-space: nowrap; }
+.ik-sales-grower.own { background: rgba(95, 191, 133, 0.35); color: #c9f2d6; font-weight: 600; }

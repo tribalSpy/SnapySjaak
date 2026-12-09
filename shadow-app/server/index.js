@@ -197,6 +197,13 @@ import {
   getInkoopCustomerLots,
   getInkoopSalesGroupTotals,
   saveInkoopLotGroups,
+  stageInkoopSalesLines,
+  clearInkoopSalesStage,
+  replaceInkoopSalesDaysFromStage,
+  refreshInkoopLotSales,
+  getInkoopLotSales,
+  getInkoopSalesLinesStatus,
+  INKOOP_SALES_LINE_COLUMNS,
   refreshInkoopLotVbn,
   getInkoopLotGroupCounts,
   saveInkoopHoofdgroepTerms,
@@ -14622,10 +14629,44 @@ async function runInkoopCustomerRebuildAll() {
 // parts of a few MB, appended to a temp file; after the last part it is read
 // in the background: each lot (Partij) with its Productgroep, then the VBN
 // codes and the months worked out again.
-const inkoopSalesFileJob = { running: false, phase: "", name: "", started_at: "", finished_at: "", lines: 0, lots: 0, first_date: "", last_date: "", error: "" };
+const inkoopSalesFileJob = { running: false, phase: "", name: "", started_at: "", finished_at: "", lines: 0, lots: 0, first_date: "", last_date: "", error: "", sales_lines: null };
+
+// Every line of the sales list kept as it is (extra info per lot, sales per
+// quote code -- never read by the comparison): the worker writes them to a
+// file, parked in a stage table 5000 at a time, then moved in day by day
+// (a day is never replaced by a file with fewer than half its lines).
+async function importInkoopSalesLines(filePath, name) {
+  const outPath = path.join(path.dirname(filePath), "sales-lines.ndjson");
+  const summary = JSON.parse((await runInkoopVeilingWorker(["parse-sales-lines", "--input", filePath, "--output", outPath])).toString("utf8"));
+  if (summary?.error) throw new Error(summary.error);
+  if (JSON.stringify(summary.columns || []) !== JSON.stringify(INKOOP_SALES_LINE_COLUMNS)) throw new Error("The worker's sales columns differ from the table's");
+  const uploadId = crypto.randomUUID();
+  let staged = 0;
+  try {
+    const lines = readline.createInterface({ input: createReadStream(outPath, { encoding: "utf8" }), crlfDelay: Infinity });
+    let batch = [];
+    for await (const text of lines) {
+      if (!text.trim()) continue;
+      batch.push(JSON.parse(text));
+      if (batch.length >= 5000) {
+        staged += await stageInkoopSalesLines(uploadId, batch);
+        batch = [];
+        inkoopSalesFileJob.phase = `Sales lines: ${staged} of ${summary.lines} read`;
+      }
+    }
+    if (batch.length) staged += await stageInkoopSalesLines(uploadId, batch);
+    inkoopSalesFileJob.phase = "Sales lines: saving per day";
+    const { replaced, kept } = await replaceInkoopSalesDaysFromStage(uploadId, name);
+    inkoopSalesFileJob.phase = "Sales lines: the lots' info";
+    const lots = await refreshInkoopLotSales(replaced.map((day) => day.day));
+    return { lines: summary.lines, staged, replaced, kept, lots, first_date: summary.first_date, last_date: summary.last_date, missing_columns: INKOOP_SALES_LINE_COLUMNS.length - 2 - (summary.found || []).length };
+  } finally {
+    await clearInkoopSalesStage(uploadId).catch(() => {});
+  }
+}
 const inkoopSalesUploads = new Map();
 async function runInkoopSalesFileImport(filePath, name) {
-  Object.assign(inkoopSalesFileJob, { running: true, phase: "Reading the sales list", name, started_at: new Date().toISOString(), finished_at: "", lines: 0, lots: 0, first_date: "", last_date: "", error: "" });
+  Object.assign(inkoopSalesFileJob, { running: true, phase: "Reading the sales list", name, started_at: new Date().toISOString(), finished_at: "", lines: 0, lots: 0, first_date: "", last_date: "", error: "", sales_lines: null });
   try {
     const output = await runInkoopVeilingWorker(["parse-sales-groups", "--input", filePath]);
     const payload = JSON.parse(output.toString("utf8"));
@@ -14635,6 +14676,13 @@ async function runInkoopSalesFileImport(filePath, name) {
     await saveInkoopLotGroups(lots);
     inkoopSalesFileJob.phase = "Hoofdgroepen";
     await refreshInkoopLotHoofdgroepen();
+    // Every line kept too (its own step: a failure here leaves the groups).
+    try {
+      inkoopSalesFileJob.sales_lines = await importInkoopSalesLines(filePath, name);
+    } catch (linesError) {
+      inkoopSalesFileJob.sales_lines = { error: linesError instanceof Error ? linesError.message : String(linesError) };
+      console.error("Sales list lines import failed:", inkoopSalesFileJob.sales_lines.error);
+    }
     inkoopSalesFileJob.phase = "Working out the months";
     await runInkoopCustomerRebuildAll();
     inkoopSalesFileJob.phase = "Done";
@@ -31414,6 +31462,8 @@ async function handleApi(req, res, url) {
       // invoice weeks away (Deco4 Nature / DUTCHE: AI2 lines with lots of
       // 12, 19 and 26-11).
       const rows = await getInkoopConnectDayLots(date);
+      // The sales list's info per lot (shown only).
+      const salesByLot = new Map((await getInkoopLotSales(rows.map((row) => row.lot)).catch(() => [])).map((row) => [row.lot, row]));
       const rank = { matched_ok: 0, matched_mismatch: 1, ambiguous_matches: 2, supplier_not_linked: 3, only_in_erp: 4 };
       const lots = rows.map((row) => {
         const matches = (Array.isArray(row.matches) ? row.matches : []).sort((left, right) => (rank[left.list] ?? 9) - (rank[right.list] ?? 9));
@@ -31423,6 +31473,7 @@ async function handleApi(req, res, url) {
           items: Number(row.items) || 0, cont: Number(row.cont) || 0, pieces: Number(row.pieces) || 0, price: Number(row.price) || 0,
           value: Math.round((Number(row.t_price) || 0) * 100) / 100,
           status: matches[0]?.list || "not_compared",
+          sales: salesByLot.get(String(row.lot)) || null,
           matches: matches.filter((match) => match.list !== "only_in_erp").map((match) => ({ ...match, invoice_number: normalizeUkdocsText(match.invoice_number) })),
         };
       });
@@ -33030,6 +33081,18 @@ async function handleApi(req, res, url) {
       });
       const filtered = showResolved ? merged : merged.filter((issue) => issue.status !== "resolved");
       filtered.sort((left, right) => right.value - left.value);
+      // The sales list's info of each lot (real grower, full name, group,
+      // height / pot, quote codes) -- shown only, read here; nothing stored
+      // changes and the comparison never sees it.
+      const salesLots = filtered.map((issue) => issue.erp_row?.lot).filter(Boolean);
+      const salesInfo = isDatabaseEnabled() && salesLots.length ? await getInkoopLotSales(salesLots).catch(() => []) : [];
+      if (salesInfo.length) {
+        const salesByLot = new Map(salesInfo.map((row) => [row.lot, row]));
+        for (let index = 0; index < filtered.length; index += 1) {
+          const sales = salesByLot.get(String(filtered[index].erp_row?.lot ?? "").trim());
+          if (sales) filtered[index] = { ...filtered[index], erp_row: { ...filtered[index].erp_row, sales } };
+        }
+      }
       sendJson(res, 200, { issues: filtered, grower_totals: [...growerTotals.values()], from: range.from, to: range.to, pending_days: pendingDays });
     } catch (error) {
       sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
@@ -33766,7 +33829,8 @@ async function handleApi(req, res, url) {
     }
     const [products, places, months, lotGroups] = await Promise.all([getInkoopProductCount().catch(() => null), getInkoopCustomerPlaces().catch(() => []), getInkoopDispatchMonths().catch(() => []),
       getInkoopLotGroupCounts().catch(() => null)]);
-    sendJson(res, 200, { products, lot_groups: lotGroups, places: places.length, places_fr: places.filter((row) => row.departement).length, dispatch_months: months, job: inkoopCustomerJob, sales_job: inkoopSalesFileJob });
+    const salesLines = await getInkoopSalesLinesStatus().catch(() => null);
+    sendJson(res, 200, { products, lot_groups: lotGroups, places: places.length, places_fr: places.filter((row) => row.departement).length, dispatch_months: months, job: inkoopCustomerJob, sales_job: inkoopSalesFileJob, sales_lines: salesLines });
     return;
   }
 

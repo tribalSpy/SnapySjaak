@@ -18705,6 +18705,10 @@ function inkoopLotOtherName(erpRow) {
   const own = String(erpRow.description || "").trim().toUpperCase();
   const levering = String(erpRow.levering_description || "").trim();
   if (levering && levering.toUpperCase() !== own) return { key: "levering", text: levering, title: `Levering BB${erpRow.levering_vbn ? ` · VBN ${erpRow.levering_vbn}` : ""}` };
+  // Our sales list's name ("Amaryllis Gemengd 2 Knop" for Connect's
+  // "Gemengd 2 Knop") -- shown only.
+  const sales = String(erpRow.sales?.omschrijving || "").trim();
+  if (sales && sales.toUpperCase() !== own) return { key: "sales", text: sales, title: `Sales list${erpRow.sales?.productgroep ? ` · ${erpRow.sales.productgroep}` : ""}` };
   const uniware = String(erpRow.uniware_description || "").trim();
   if (uniware && uniware.toUpperCase() !== own) return { key: "uniware", text: uniware, title: `Uniware${erpRow.uniware_vbn ? ` · VBN ${erpRow.uniware_vbn}` : ""}` };
   return null;
@@ -18713,7 +18717,27 @@ function inkoopLotOtherName(erpRow) {
 function inkoopLotWithoutOtherName(erpRow) {
   const other = inkoopLotOtherName(erpRow);
   if (!other) return erpRow;
-  return other.key === "levering" ? { ...erpRow, levering_description: "" } : { ...erpRow, uniware_description: "" };
+  return other.key === "levering" ? { ...erpRow, levering_description: "" } : other.key === "sales" ? erpRow : { ...erpRow, uniware_description: "" };
+}
+
+// The grower our sales list names for a lot (its Kweker), when it is not the
+// code Connect booked it under (a pool: WEST, VBA, KVV PL ...). Shown only --
+// the GLN is info, never used to decide.
+function inkoopLotSalesGrower(erpRow) {
+  const kweker = String(erpRow?.sales?.kweker || "").trim();
+  if (!kweker) return null;
+  if (kweker.toUpperCase() === String(erpRow?.suppl || "").trim().toUpperCase()) return null;
+  const sales = erpRow.sales;
+  const title = [
+    `Grower in our sales list: ${kweker}`,
+    `Connect booked it under ${String(erpRow.suppl || "-").trim()}`,
+    sales.omschrijving ? `Name: ${sales.omschrijving}` : "",
+    sales.productgroep ? `Productgroep: ${sales.productgroep}` : "",
+    sales.hoogte ? `Height ${sales.hoogte} cm` : "", sales.potmaat ? `Pot ${sales.potmaat}` : "",
+    sales.quote_codes?.length ? `Quote code ${sales.quote_codes.join(", ")}` : "",
+    sales.kweker_gln ? `GLN ${sales.kweker_gln} (info only)` : "",
+  ].filter(Boolean).join("\n");
+  return { kweker, title };
 }
 
 // A lot's other names and codes (Fust, Avc, Uniware, Levering BB, Aanv.).
@@ -18725,6 +18749,9 @@ function inkoopErpExtras(erpRow) {
     erpRow.uniware_description ? `Uniware: ${erpRow.uniware_vbn ? `${erpRow.uniware_vbn} ` : ""}${erpRow.uniware_description}` : "",
     erpRow.levering_description && erpRow.levering_description !== erpRow.uniware_description ? `Levering BB: ${erpRow.levering_vbn ? `${erpRow.levering_vbn} ` : ""}${erpRow.levering_description}` : "",
     erpRow.uniware_aanv ? `Aanv. ${erpRow.uniware_aanv}` : "",
+    // Our sales list (shown only): group, height / pot, quote code.
+    erpRow.sales ? [erpRow.sales.productgroep, erpRow.sales.hoogte ? `${erpRow.sales.hoogte} cm` : "", erpRow.sales.potmaat ? `pot ${erpRow.sales.potmaat}` : "",
+      erpRow.sales.quote_codes?.length ? `quote ${erpRow.sales.quote_codes.join("/")}` : ""].filter(Boolean).join(" · ") : "",
   ].filter(Boolean);
 }
 
@@ -22330,7 +22357,7 @@ function InkoopTraceWorkspace({ bar, setBar, overview, company, onOpenTrackTrace
 // Worked out here from the lists already loaded: instant, nothing linked
 // until Save.
 const IK_TOP_PAIR_GENERAL_WORDS = new Set(["GEM", "GEMENGD", "MIX", "MIXED", "SRT", "DIV", "DIVERSE", "ASS", "ASSORTI", "OVERIG", "OVERIGE", "BOS", "PER", "STEM", "STEMS", "CM"]);
-function inkoopTopPairs(lines, lots, grower) {
+function inkoopTopPairs(lines, lots, grower, ownCodes = new Set()) {
   const words = (text) => new Set(String(text || "").toUpperCase().split(/[^A-Z0-9]+/).filter((word) => word.length >= 3 && !/^\d+$/.test(word) && !IK_TOP_PAIR_GENERAL_WORDS.has(word)));
   const dayNumber = (day) => (day ? Date.parse(`${day}T00:00:00Z`) / 86400000 : NaN);
   const lotKey = (pieces, price) => `${Math.round(pieces * 1000) / 1000}|${Math.round(price * 100)}`;
@@ -22342,7 +22369,7 @@ function inkoopTopPairs(lines, lots, grower) {
     if (!(pieces > 0) || !(price > 0) || !row.lot) continue;
     const key = lotKey(pieces, price);
     if (!byKey.has(key)) byKey.set(key, []);
-    byKey.get(key).push({ issue, row, pieces, price, day: inkoopIssueInvoiceDay(issue), words: words(`${issue.description || ""} ${row.description || ""} ${row.levering_description || ""} ${row.uniware_description || ""}`) });
+    byKey.get(key).push({ issue, row, pieces, price, day: inkoopIssueInvoiceDay(issue), words: words(`${issue.description || ""} ${row.description || ""} ${row.levering_description || ""} ${row.uniware_description || ""} ${row.sales?.omschrijving || ""}`) });
   }
   const candidates = [];
   for (const issue of lines) {
@@ -22359,7 +22386,7 @@ function inkoopTopPairs(lines, lots, grower) {
       if (!(apart <= 7)) continue;
       // A word alike: the same, or one the start of the other (ARR ~ ARRANGEMENT).
       const shared = [...lineWords].filter((word) => lot.words.has(word) || [...lot.words].some((other) => (other.startsWith(word) || word.startsWith(other))));
-      const own = inkoopSameGrower(lot.issue.grower, grower);
+      const own = inkoopSameGrower(lot.issue.grower, grower) || ownCodes.has(String(lot.row.sales?.kweker || "").trim().toUpperCase());
       candidates.push({ issue, line, lot, pieces, price, day, apart, shared, own, score: shared.length * 10 + (apart === 0 ? 5 : 4 - apart / 2) + (own ? 1 : 0) });
     }
   }
@@ -22629,7 +22656,8 @@ function IkConnectDayLots({ initialDay }) {
     .filter((lot) => filter === "all" || (filter === "matched" ? isMatched(lot) : !isMatched(lot)))
     .filter((lot) => {
       if (!words.length) return true;
-      const hay = [lot.lot, lot.pav, lot.description, lot.suppl, lot.avc, lot.t, ...lot.matches.flatMap((match) => [match.invoice_number, match.supplier_name, match.description])].join(" ").toLowerCase();
+      const hay = [lot.lot, lot.pav, lot.description, lot.suppl, lot.avc, lot.t, ...lot.matches.flatMap((match) => [match.invoice_number, match.supplier_name, match.description]),
+        lot.sales?.omschrijving, lot.sales?.productgroep, lot.sales?.kweker, ...(lot.sales?.quote_codes || [])].join(" ").toLowerCase();
       return words.every((word) => hay.includes(word));
     });
   const matchedCount = ofKind.filter(isMatched).length;
@@ -22671,7 +22699,7 @@ function IkConnectDayLots({ initialDay }) {
                 })}
               </div>
               <div className="ik-filter-group">
-                <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Lot, partij, product, grower code, AVC, invoice…" aria-label="Search the Connect lots" style={{ minWidth: 280 }} />
+                <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Lot, partij, product, grower, AVC, invoice, quote code…" aria-label="Search the Connect lots" style={{ minWidth: 280 }} />
               </div>
               <span className="muted">{shown.length} lot(s) · {formatInkoopEuro(value)}</span>
             </div>
@@ -22680,7 +22708,7 @@ function IkConnectDayLots({ initialDay }) {
               <div className="table-wrap ik-connect-day-table">
                 <table className="data-table">
                   <thead>
-                    <tr><th>Lot</th><th>Partij</th><th>Omschrijving</th><th>Colli</th><th>Pieces</th><th>Price</th><th>Value</th><th>Kind</th><th>AVC</th><th>Kweker</th><th>Comparison</th></tr>
+                    <tr><th>Lot</th><th>Partij</th><th>Omschrijving</th><th title="Our sales list (shown only)">Sales name</th><th title="Our sales list (shown only)">Productgroep</th><th>Colli</th><th>Pieces</th><th>Price</th><th>Value</th><th>Kind</th><th>AVC</th><th>Kweker</th><th title="The grower our sales list names, when not Connect's code">🌱 Sales kweker</th><th title="Connect's article code, from the sales list">Quote code</th><th>Comparison</th></tr>
                   </thead>
                   <tbody>
                     {shown.map((lot) => {
@@ -22690,6 +22718,8 @@ function IkConnectDayLots({ initialDay }) {
                           <td>{lot.lot}</td>
                           <td>{lot.pav || "-"}</td>
                           <td>{lot.description}</td>
+                          <td>{lot.sales?.omschrijving || ""}</td>
+                          <td>{lot.sales?.productgroep || ""}</td>
                           <td>{lot.items && lot.cont ? `${lot.items} x ${lot.cont}` : "-"}</td>
                           <td>{lot.pieces}</td>
                           <td>{formatInkoopEuro(lot.price)}</td>
@@ -22697,6 +22727,8 @@ function IkConnectDayLots({ initialDay }) {
                           <td>{IK_LOT_KIND[kindOf(lot)] ? <span title={IK_LOT_KIND[kindOf(lot)][1]}>{IK_LOT_KIND[kindOf(lot)][0]}</span> : lot.t || "-"}</td>
                           <td>{lot.avc || "-"}</td>
                           <td>{lot.suppl || "-"}</td>
+                          <td title={lot.sales?.kweker_gln ? `GLN ${lot.sales.kweker_gln} (info only)` : ""}>{lot.sales?.kweker && lot.sales.kweker.toUpperCase() !== String(lot.suppl || "").toUpperCase() ? `🌱 ${lot.sales.kweker}` : ""}</td>
+                          <td>{(lot.sales?.quote_codes || []).join(", ")}</td>
                           <td title={lot.status === "not_compared" ? "In no stored comparison result: left out (BW N / B, not a purchase), or its day not compared yet (right after an update the older days are filled in the background for a few minutes)" : ""}>
                             <span className={`ik-connect-day-status ${status.tone}`}>{status.icon} {status.label}</span>
                             {lot.matches.slice(0, 3).map((match, index) => (
@@ -22708,7 +22740,7 @@ function IkConnectDayLots({ initialDay }) {
                         </tr>
                       );
                     })}
-                    {!shown.length && <tr><td colSpan="11">{lots.length ? "Nothing fits the search." : "No Connect lots on this day (is the Connect export of this day uploaded?)."}</td></tr>}
+                    {!shown.length && <tr><td colSpan="15">{lots.length ? "Nothing fits the search." : "No Connect lots on this day (is the Connect export of this day uploaded?)."}</td></tr>}
                   </tbody>
                 </table>
               </div>
@@ -23258,6 +23290,15 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
     && (!bar.flows?.length || bar.flows.includes(flowOfIssue(issue)))
     && (() => { const day = inkoopIssueInvoiceDay(issue); return day >= dayFrom && day <= dayTo; })());
   const priceOf = (issue) => Number(issue.detail?.unit_price ?? issue.erp_row?.price ?? issue.detail?.price) || 0;
+  // This grower's Connect codes (its own lots), and a lot of a pool / another
+  // grower whose sales list Kweker is one of them: marked and sorted first in
+  // those tabs -- display only, it stays where it is.
+  const ownCodes = new Set((issues || []).filter((issue) => chosen && inkoopSameGrower(issue.grower, chosen))
+    .map((issue) => String(issue.erp_row?.suppl || "").trim().toUpperCase()).filter(Boolean));
+  const salesOwn = (issue) => {
+    const kweker = String(issue?.erp_row?.sales?.kweker || "").trim().toUpperCase();
+    return Boolean(kweker) && ownCodes.has(kweker) && !ownCodes.has(String(issue.erp_row?.suppl || "").trim().toUpperCase());
+  };
   const sorter = (key) => (left, right) => {
     if (key === "price") return priceOf(left) - priceOf(right) || inkoopIssueInvoiceDay(left).localeCompare(inkoopIssueInvoiceDay(right));
     if (key === "value") return (Number(right.value) || 0) - (Number(left.value) || 0);
@@ -23385,11 +23426,11 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
   // first); at most 150 of the pools.
   const poolShown = poolLots.filter((issue) => poolKindHit(issue) && searchHit(issue, searches.right))
     .map((issue) => ({ issue, like: likenessTo(likeLine)(issue) }))
-    .sort((left, right) => right.like.score - left.like.score || sorter(sorts.right)(left.issue, right.issue));
+    .sort((left, right) => Number(salesOwn(right.issue)) - Number(salesOwn(left.issue)) || right.like.score - left.like.score || sorter(sorts.right)(left.issue, right.issue));
   const poolLike = new Map(poolShown.map(({ issue, like }) => [issue, like]));
   const poolTabShown = conTab !== "pools" ? [] : poolLotsAll.filter((issue) => poolKindHit(issue) && (!poolOnly || (issue.grower || "-") === poolOnly) && searchHit(issue, searches.right))
     .map((issue) => ({ issue, like: likenessTo(likeLine)(issue) }))
-    .sort((left, right) => right.like.score - left.like.score || sorter(sorts.right)(left.issue, right.issue));
+    .sort((left, right) => Number(salesOwn(right.issue)) - Number(salesOwn(left.issue)) || right.like.score - left.like.score || sorter(sorts.right)(left.issue, right.issue));
   const chooseConTab = (tab) => {
     setConTab(tab);
     setShowOthers(tab === "others");
@@ -23421,7 +23462,7 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
   const rightIssues = [...rightOwn.filter((issue) => searchHit(issue, searches.right)).sort(sorter(sorts.right)), ...poolShown.slice(0, 150).map(({ issue }) => issue)];
   const otherShown = !showOthers ? [] : otherLots.filter((issue) => (!otherGrower || (issue.grower || "-") === otherGrower) && poolKindHit(issue) && searchHit(issue, otherSearch))
     .map((issue) => ({ issue, like: likenessTo(likeLine)(issue) }))
-    .sort((left, right) => right.like.score - left.like.score || sorter(sorts.right)(left.issue, right.issue));
+    .sort((left, right) => Number(salesOwn(right.issue)) - Number(salesOwn(left.issue)) || right.like.score - left.like.score || sorter(sorts.right)(left.issue, right.issue));
   // The growers opened in the pools (picked in the list, or what the search
   // finds): Find pairs searches their lines and lots along.
   // And the growers of every ★ top match: a lot (or line) of another grower
@@ -23801,6 +23842,11 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
             {issue.issue_type === "gap_erp" && <IkLotKind t={issue.erp_row?.t} />}
             <strong>{issue.description}</strong>
             {issue.issue_type === "gap_erp" && inkoopLotOtherName(issue.erp_row) && <strong className="ik-lot-other-name" title={inkoopLotOtherName(issue.erp_row).title}>{inkoopLotOtherName(issue.erp_row).text}</strong>}
+            {issue.issue_type === "gap_erp" && inkoopLotSalesGrower(issue.erp_row) && (
+              <span className={`ik-sales-grower${salesOwn(issue) ? " own" : ""}`} title={inkoopLotSalesGrower(issue.erp_row).title}>
+                🌱 {inkoopLotSalesGrower(issue.erp_row).kweker}{salesOwn(issue) ? " · this grower (sales list)" : ""}
+              </span>
+            )}
             {issue.issue_type !== "gap_erp" && issue.detail?.description_extra && <em className="ik-desc-extra" title="Omschrijving aanvullend (the invoice's extra description)">{issue.detail.description_extra}</em>}
             {topMatch && <span className="ik-top-match-badge" title={`Top match: ${matchLike.why.join(" · ")} -- Tab jumps here, Space ticks it, + adds the link`}>★ Top match{matchLike.why.includes("same day") ? " · same day" : ""}</span>}
             <span className="ik-item-money">{priceOf(issue) ? `${formatInkoopEuro(priceOf(issue))}/pc · ` : ""}{formatInkoopEuro(issue.value)}</span>
@@ -24164,7 +24210,7 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
                 lines and lots only in those extra days is suggested too.
                 Kept mounted while folded: accepted pairs aren't lost. */}
             {(
-              <IkSuggestions hidden={!pairsShown} topPairs={pairsShown ? inkoopTopPairs(leftAll, [...rightOwn, ...otherLots], chosen) : null} from={dayFrom} to={dayTo} company={company} grower={chosen} also={poolGrowers} autoRun={pairsAutoRun} onClose={() => setPairsShown(false)} onLinked={(linked) => {
+              <IkSuggestions hidden={!pairsShown} topPairs={pairsShown ? inkoopTopPairs(leftAll, [...rightOwn, ...otherLots], chosen, ownCodes) : null} from={dayFrom} to={dayTo} company={company} grower={chosen} also={poolGrowers} autoRun={pairsAutoRun} onClose={() => setPairsShown(false)} onLinked={(linked) => {
                 if (linked) {
                   setHiddenKeys((current) => ({
                     ...current,
@@ -32032,6 +32078,19 @@ function InkoopCustomerDataCard() {
         )
       )}
       {status?.sales_job?.error && <div className="notice danger">Sales list: {status.sales_job.error}</div>}
+      {status?.sales_lines && (
+        <div className="muted" title="Every sales line kept as it is (Kweker, Omschrijving, quote code, Bedrijf, Klant, prices) -- extra info per lot, shown in Track & Trace; never used by the comparison">
+          Sales lines kept: {ikPieces(status.sales_lines.lines || 0)}{status.sales_lines.first_date ? ` (${fustOverviewDate(status.sales_lines.first_date)} – ${fustOverviewDate(status.sales_lines.last_date)})` : ""} · {ikPieces(status.sales_lines.lots || 0)} lot(s) with their sales info
+          {status.sales_job?.sales_lines && !status.sales_job.running && !status.sales_job.sales_lines.error
+            ? ` · last upload: ${status.sales_job.sales_lines.replaced?.length || 0} day(s) saved, ${ikPieces(status.sales_job.sales_lines.lots || 0)} lot(s) updated` : ""}
+        </div>
+      )}
+      {status?.sales_job?.sales_lines?.error && <div className="notice danger">Sales lines: {status.sales_job.sales_lines.error} (the groups above were saved)</div>}
+      {!!status?.sales_job?.sales_lines?.kept?.length && !status.sales_job.running && (
+        <div className="notice info">
+          Not replaced -- the file has fewer than half the lines already kept for: {status.sales_job.sales_lines.kept.map((day) => `${fustOverviewDate(day.day)} (${ikPieces(day.file)} in the file vs ${ikPieces(day.stored)} kept)`).join(", ")}. Upload the whole day to replace it.
+        </div>
+      )}
       {status && (
         <div className="muted">
           Product export: {status.products?.products || 0} product(s) in {status.products?.groups || 0} sales group(s){status.products?.updated_at ? `, last upload ${formatTimestamp(status.products.updated_at)}` : ""} ·
