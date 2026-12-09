@@ -22324,8 +22324,9 @@ function InkoopTraceWorkspace({ bar, setBar, overview, company, onOpenTrackTrace
 // them and Save. "Ask the AI" sends this grower's leftovers to the poller.
 // "★ Top match" in a loop: every open invoice line of the grower with a
 // free Connect lot (its own, a pool's or another grower's) that has the
-// same pieces, the same € / piece and a product word alike, within 4 days
-// -- one lot per line, the best first (same grower, same day, more words).
+// same pieces and the same € / piece (as the ★ badge), within 7 days -- one
+// lot per line; more than one fits: the best name first (words alike, ARR
+// ~ ARRANGEMENT too), then the nearest day, then the grower's own.
 // Worked out here from the lists already loaded: instant, nothing linked
 // until Save.
 const IK_TOP_PAIR_GENERAL_WORDS = new Set(["GEM", "GEMENGD", "MIX", "MIXED", "SRT", "DIV", "DIVERSE", "ASS", "ASSORTI", "OVERIG", "OVERIGE", "BOS", "PER", "STEM", "STEMS", "CM"]);
@@ -22355,11 +22356,11 @@ function inkoopTopPairs(lines, lots, grower) {
     for (const lot of byKey.get(lotKey(pieces, price)) || []) {
       if (Math.abs(lot.price - price) >= 0.006) continue;
       const apart = Math.abs(dayNumber(lot.day) - dayNumber(day));
-      if (!(apart <= 4)) continue;
-      const shared = [...lineWords].filter((word) => lot.words.has(word));
-      if (!shared.length) continue;
+      if (!(apart <= 7)) continue;
+      // A word alike: the same, or one the start of the other (ARR ~ ARRANGEMENT).
+      const shared = [...lineWords].filter((word) => lot.words.has(word) || [...lot.words].some((other) => (other.startsWith(word) || word.startsWith(other))));
       const own = inkoopSameGrower(lot.issue.grower, grower);
-      candidates.push({ issue, line, lot, pieces, price, day, apart, shared, own, score: (own ? 4 : 0) + (apart === 0 ? 3 : 2 - apart / 2) + shared.length });
+      candidates.push({ issue, line, lot, pieces, price, day, apart, shared, own, score: shared.length * 10 + (apart === 0 ? 5 : 4 - apart / 2) + (own ? 1 : 0) });
     }
   }
   candidates.sort((left, right) => right.score - left.score || left.apart - right.apart || String(left.lot.row.lot).localeCompare(String(right.lot.row.lot)));
@@ -22378,7 +22379,7 @@ function inkoopTopPairs(lines, lots, grower) {
     const connectValue = Math.round((Number(candidate.lot.row.t_price) || candidate.lot.pieces * candidate.lot.price) * 100) / 100;
     items.push({
       kind: "top match", line_ids: [lineId], lots: [lotNumber], span_days: candidate.apart,
-      reason: `★ top match: same pieces, same € / pc, "${candidate.shared.slice(0, 3).join(" ")}" alike${candidate.own ? "" : ` · lot of ${candidate.lot.issue.grower || "another grower"}`}`,
+      reason: `★ top match: same pieces, same € / pc${candidate.shared.length ? `, "${candidate.shared.slice(0, 3).join(" ")}" alike` : ""}${candidate.own ? "" : ` · lot of ${candidate.lot.issue.grower || "another grower"}`}`,
       invoice_pieces: candidate.pieces, invoice_value: invoiceValue, connect_pieces: candidate.lot.pieces, connect_value: connectValue,
       difference: Math.round((invoiceValue - connectValue) * 100) / 100,
     });
@@ -22405,7 +22406,11 @@ function IkSuggestions({ from, to, company, grower, also = [], onLinked, hidden 
   const timer = useRef(null);
   useEffect(() => () => window.clearTimeout(timer.current), []);
   useEffect(() => { setData(null); setAccepted({}); setAi(null); setError(""); window.clearTimeout(timer.current); }, [from, to, company, grower]);
-  const group = (data?.growers || []).find((entry) => inkoopSameGrower(entry.grower, grower)) || null;
+  const groupFound = (data?.growers || []).find((entry) => inkoopSameGrower(entry.grower, grower)) || null;
+  // The rules' groups without the lines and lots a ★ top match pairs 1 to 1.
+  const topLineIds = new Set((topPairs?.items || []).flatMap((item) => item.line_ids.map(String)));
+  const topLots = new Set((topPairs?.items || []).flatMap((item) => item.lots.map(String)));
+  const group = groupFound ? { ...groupFound, suggestions: groupFound.suggestions.filter((item) => !item.line_ids.some((id) => topLineIds.has(String(id))) && !item.lots.some((lot) => topLots.has(String(lot)))) } : null;
   function search() {
     setLoading(true);
     setError("");
@@ -22552,8 +22557,8 @@ function IkSuggestions({ from, to, company, grower, also = [], onLinked, hidden 
       {topPairs?.items?.length > 0 && (
         <>
           <div className="ik-side-head">
-            <strong title="Every open invoice line with a free Connect lot of the same pieces and € / piece and a product word alike, within 4 days -- as the ★ Top match when you tick a line, for all of them at once">★ Top matches {openOf(topPairs.items).length}</strong>
-            <span className="muted">same pieces · same € / pc · a word alike · one lot per line</span>
+            <strong title="Every open invoice line with a free Connect lot of the same pieces and € / piece, within 7 days -- the ★ Top match of a ticked line, for all of them at once; more than one fits: the best name, then the nearest day">★ Top matches {openOf(topPairs.items).length}</strong>
+            <span className="muted">same pieces · same € / pc · the best name first · one lot per line</span>
             {openOf(topPairs.items).length > 1 && (
               <button type="button" onClick={() => acceptAll(topPairs.items, topPairs.lines, topPairs.lots, "top match: ")} title="Accept every top match at once -- then Save accepted">Accept all {openOf(topPairs.items).length}</button>
             )}
