@@ -6001,3 +6001,7 @@ td.ik-grower-cheap { background: rgba(0, 158, 115, 0.16); color: #3ddc97; font-w
 .radio-fold[open] > summary { margin-bottom: 8px; }
 .radio-fold-inline > summary { cursor: pointer; font-size: 0.9em; }
 @media (max-width: 700px) { .radio-status { padding-right: 16px; } .radio-emergency { position: static; } }
+/* Grower check top: group rows, their lines indented. */
+.ik-grower-top-group > td { border-top: 1px solid rgba(127, 127, 127, 0.35); }
+.ik-grower-top-line > td { background: rgba(127, 127, 127, 0.05); font-size: 0.95em; }
+.ik-grower-top-line > td.ik-grower-top-name { padding-left: 24px; }
