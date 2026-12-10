@@ -291,7 +291,7 @@ function pageHeading(page) {
     case "radio":
       return {
         title: "Radio & Alarm",
-        caption: "The warehouse laptop's radio, weekly timer, alarms and emergency -- sent to the laptop at once; its alarms.db stays the source of truth.",
+        caption: "",
       };
     case "shelfcount":
       return {

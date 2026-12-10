@@ -225,6 +225,7 @@ export default function RadioPage({ apiJson }) {
   const [editSlot, setEditSlot] = useState(null);
   const [presetForm, setPresetForm] = useState({ name: "", url: "" });
   const [manualUrl, setManualUrl] = useState("");
+  const [showUrl, setShowUrl] = useState(false);
   const [volume, setVolume] = useState(null);
 
   const load = useCallback(async () => {
@@ -316,6 +317,7 @@ export default function RadioPage({ apiJson }) {
             onKeyUp={() => { if (volume !== null) send("volume", { set: volume }).finally(() => setVolume(null)); }} />
           <span className="radio-volume">{shownVolume}</span>
           <button type="button" disabled={!online || busy} onClick={() => send("volume", "+5")} title="Volume +5">🔊 +</button>
+          <button type="button" className={`link-button${showUrl ? " on" : ""}`} title="Play a manual stream URL" onClick={() => setShowUrl((value) => !value)}>🔗 URL</button>
         </div>
         <div className="radio-stations">
           {presets.map((preset) => (
@@ -338,13 +340,12 @@ export default function RadioPage({ apiJson }) {
             </div>
           </div>
         )}
-        <details className="radio-fold-inline">
-          <summary className="muted">Manual stream URL</summary>
+        {showUrl && (
         <div className="radio-controls">
           <input className="radio-url" value={manualUrl} placeholder="Manual stream URL (https://…)" onChange={(e) => setManualUrl(e.target.value)} />
           <button type="button" disabled={!online || busy || !/^https?:\/\//i.test(manualUrl.trim())} onClick={() => send("play", { url: manualUrl.trim() })}>▶ Play this URL</button>
         </div>
-        </details>
+        )}
       </div>
 
       <RadioSchedule schedule={snap.schedule || []} presets={presets} online={online} busy={busy} send={send} />
