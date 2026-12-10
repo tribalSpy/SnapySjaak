@@ -3312,7 +3312,8 @@ export async function getInkoopGrowerVbnLines({ from, to, grower, cut }) {
     `
       WITH lines AS (
         SELECT l.*, COALESCE(NULLIF(btrim(l.supplier_fh_number), ''), btrim(l.supplier_name)) AS grower_key,
-          NULLIF(btrim(l.raw->>'vbn_code'), '') AS vbn, ${INKOOP_LINE_KIND_SQL} AS kind
+          NULLIF(btrim(l.raw->>'vbn_code'), '') AS vbn, ${INKOOP_LINE_KIND_SQL} AS kind,
+          CASE COALESCE(btrim(l.raw->>'account_id'), '') WHEN '001' THEN '1' WHEN '002' THEN '2' WHEN '003' THEN '3' ELSE '' END AS level1
         FROM inkoop_invoice_lines l
         WHERE l.invoice_date BETWEEN $1::date AND $2::date AND NULLIF(btrim(l.raw->>'vbn_code'), '') IS NOT NULL
       ),
@@ -3340,13 +3341,13 @@ export async function getInkoopGrowerVbnLines({ from, to, grower, cut }) {
         to_char(x.invoice_date, 'YYYY-MM-DD') AS day, (x.invoice_date >= $4::date) AS after,
         x.pot_raw AS pot, bool_or(x.pot_from_vbn) AS pot_from_vbn,
         mode() WITHIN GROUP (ORDER BY btrim(x.description)) AS description,
-        max(g.product_group) AS product_group,
+        max(g.product_group) AS product_group, max(g.asrt) AS asrt, x.level1,
         count(*)::int AS lines, sum(x.quantity)::float8 AS pieces, sum(x.total)::float8 AS value,
         min(x.unit_price)::float8 AS min_price, max(x.unit_price)::float8 AS max_price,
         max(x.invoice_type) AS invoice_type
       FROM picked x
       LEFT JOIN inkoop_vbn_groups g ON g.vbn = x.vbn
-      GROUP BY x.vbn, x.grower_key, 4, 5, x.pot_raw
+      GROUP BY x.vbn, x.grower_key, 4, 5, x.pot_raw, x.level1
     `,
     [from, to, grower, cut],
   );

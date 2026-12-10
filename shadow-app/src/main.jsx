@@ -31726,12 +31726,14 @@ function IkGrowerCheck() {
   const [topAll, setTopAll] = useState(false);
   const [topBase, setTopBase] = useState("cheapest");
   const [topOpen, setTopOpen] = useState([]);
+  // Plants / flowers / accessories never compared with each other.
+  const [kind, setKind] = useState("plants");
   const requestRef = useRef(0);
   useEffect(() => {
     const request = requestRef.current + 1;
     requestRef.current = request;
     setLoading(true);
-    const params = new URLSearchParams({ from: period.from, to: period.to, cut: period.cut, grower });
+    const params = new URLSearchParams({ from: period.from, to: period.to, cut: period.cut, grower, kind });
     apiJson(`/api/inkoop/customers/grower-check?${params}`)
       .then((payload) => {
         if (requestRef.current !== request) return;
@@ -31745,7 +31747,7 @@ function IkGrowerCheck() {
       })
       .catch((loadError) => { if (requestRef.current === request) setError(loadError.message); })
       .finally(() => { if (requestRef.current === request) setLoading(false); });
-  }, [period.from, period.to, period.cut, grower]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [period.from, period.to, period.cut, grower, kind]); // eslint-disable-line react-hooks/exhaustive-deps
   const check = data?.check;
   const growers = data?.growers || [];
   const words = search.toLowerCase().split(/\s+/).filter(Boolean);
@@ -31849,7 +31851,7 @@ function IkGrowerCheck() {
       const rate = ownPrice / basePrice - 1;
       if (Math.abs(rate) <= 0.02) return;
       priceLines.push({
-        key: `${product.vbn}|${pot}`, product, pot, basis, ownPieces, ownPrice, othersPieces, othersPrice, basePrice, rate,
+        key: `${product.key}|${pot}`, product, pot, basis, ownPieces, ownPrice, othersPieces, othersPrice, basePrice, rate,
         euro: ownPieces * (basePrice - ownPrice), cheapest, count: others.length,
       });
     };
@@ -31892,6 +31894,18 @@ function IkGrowerCheck() {
               {!growers.some((entry) => entry.key === grower) && grower && <option value={grower}>{grower}</option>}
               {growers.map((entry) => <option key={entry.key} value={entry.key}>{entry.name}{entry.fh_number ? ` (${entry.fh_number})` : ""} · {formatInkoopEuro(entry.value)}</option>)}
             </select>
+          </div>
+          <div className="ik-filter-group" role="group" aria-label="Kind">
+            {[["plants", "🪴 Plants"], ["flowers", "💐 Flowers"], ["acc", "🏺 Deco / acc"], ["other", "Other"], ["all", "All (each kind apart)"]].map(([key, label]) => {
+              const value = key === "all" ? null : check?.kinds?.[key];
+              if (key === "other" && !value && kind !== "other") return null;
+              return (
+                <button key={key} type="button" className={`ik-chip${kind === key ? " on" : ""}`} aria-pressed={kind === key} onClick={() => { setKind(key); setPgroup(""); setOpenVbn(""); setTopOpen([]); }}
+                  title={key === "all" ? "Every kind, but a plant is still only compared with plants, a flower with flowers" : "Only these lines, on both sides"}>
+                  {label}{value ? <span className="muted"> {formatInkoopEuro(value)}</span> : ""}
+                </button>
+              );
+            })}
           </div>
           <div className="ik-filter-group" role="group" aria-label="Period">
             <span className="muted">Invoices</span>
@@ -31977,10 +31991,10 @@ function IkGrowerCheck() {
                       {open && group.lines.map((entry, index) => {
                   const tone = ikGrowerTone(entry.rate);
                   return (
-                    <tr key={entry.key} className="clickable-row ik-grower-top-line" onClick={() => { setOpenVbn(entry.product.vbn); setSearch(entry.product.vbn); setVerdict(""); }} title="Click: show this product in the list below">
+                    <tr key={entry.key} className="clickable-row ik-grower-top-line" onClick={() => { setOpenVbn(entry.product.key); setSearch(entry.product.vbn); setVerdict(""); }} title="Click: show this product in the list below">
                       <td className="num muted">{groupIndex + 1}.{index + 1}</td>
                       <td>{entry.product.vbn}</td>
-                      <td className="ik-grower-top-name"><strong>{entry.product.description}</strong></td>
+                      <td className="ik-grower-top-name"><strong>{entry.product.description}</strong>{kind === "all" && <small className="muted"> · {entry.product.kind}</small>}</td>
                       <td>{entry.pot ? (/^\d/.test(entry.pot) ? `P${entry.pot}` : entry.pot) : <span className="muted" title="Pot size not known on both sides: compared on the VBN code">pot ?</span>}</td>
                       <td className="num">{ikPieces(entry.ownPieces)}</td>
                       <td className={`num ${tone}`}>{formatInkoopEuro(entry.ownPrice)}</td>
@@ -32127,13 +32141,13 @@ function IkGrowerCheck() {
               </thead>
               <tbody>
                 {products.slice(0, 500).map((product) => {
-                  const open = openVbn === product.vbn;
+                  const open = openVbn === product.key;
                   const cheapest = product.growers.filter((entry) => entry.price !== null).sort((left, right) => left.price - right.price)[0];
                   return (
-                    <Fragment key={product.vbn}>
-                      <tr className={`clickable-row${open ? " selected" : ""}`} onClick={() => setOpenVbn(open ? "" : product.vbn)} aria-expanded={open}>
+                    <Fragment key={product.key}>
+                      <tr className={`clickable-row${open ? " selected" : ""}`} onClick={() => setOpenVbn(open ? "" : product.key)} aria-expanded={open}>
                         <td>{product.vbn}</td>
-                        <td><strong>{product.description}</strong>{product.generic && <small className="ik-cust-flag"> generic code</small>}</td>
+                        <td><strong>{product.description}</strong>{product.generic && <small className="ik-cust-flag"> generic code</small>}{kind === "all" && <small className="muted"> · {product.kind}</small>}</td>
                         <td>{product.pots.length ? product.pots.map((pot) => (/^\d/.test(pot) ? `P${pot}` : pot)).join(", ") : <span className="muted">–</span>}</td>
                         <td className="num">{ikPieces(product.own.pieces)}</td>
                         <td className="num">{formatInkoopEuro(product.own.value)}</td>

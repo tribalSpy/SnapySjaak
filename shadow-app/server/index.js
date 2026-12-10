@@ -15225,8 +15225,31 @@ function inkoopPotSize(value) {
   return Number.isFinite(number) && number > 0 ? String(number) : "";
 }
 
-async function buildInkoopGrowerCheck({ from, to, grower, cut }) {
-  const rows = await getInkoopGrowerVbnLines({ from, to, grower, cut });
+// A Grower check line's kind (plants / flowers / acc / other): its VBN code's
+// group in the sales list, its Asrt and the line's FH account (001 cut
+// flowers, 002 / 003 plants) -- the same rules as Klant inzicht's groups.
+// The comparison never crosses kinds: a product is its VBN code AND kind.
+const INKOOP_GROWER_KINDS = ["plants", "flowers", "acc", "other"];
+function inkoopGrowerLineKind(row, handMap) {
+  const kind = inkoopCustomerKind(inkoopCustomerMainGroup(row.product_group, row.asrt, handMap, row.level1), row.asrt, row.level1);
+  // Decoration stays decoration (VBN 1 10 / 3 16); else the line's own FH
+  // account decides: 002 / 003 plants, 001 cut flowers.
+  if (kind === "acc") return kind;
+  if (row.level1 === "2" || row.level1 === "3") return "plants";
+  if (row.level1 === "1") return "flowers";
+  return kind;
+}
+
+async function buildInkoopGrowerCheck({ from, to, grower, cut, kind = "plants" }) {
+  const [allRows, handRows] = await Promise.all([getInkoopGrowerVbnLines({ from, to, grower, cut }), getInkoopSalesGroupMap().catch(() => [])]);
+  const handMap = new Map(handRows.map((row) => [row.sales_group, row.main_group]));
+  const kindCounts = {};
+  const kinded = allRows.map((row) => {
+    const lineKind = inkoopGrowerLineKind(row, handMap);
+    if (row.grower_key === grower) kindCounts[lineKind] = (kindCounts[lineKind] || 0) + (Number(row.value) || 0);
+    return { ...row, kind: lineKind };
+  });
+  const rows = kind === "all" ? kinded : kinded.filter((row) => row.kind === kind);
   const dayCount = (start, end) => Math.max(1, Math.round((Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86400000) + 1);
   const end = to < localDateIso() ? to : localDateIso();
   const beforeWeeks = dayCount(from, addDaysToIsoDate(cut, -1)) / 7;
@@ -15237,8 +15260,9 @@ async function buildInkoopGrowerCheck({ from, to, grower, cut }) {
   for (const row of rows) {
     const own = row.grower_key === grower;
     if (own && row.supplier_name) growerName = row.supplier_name;
-    const product = products.get(row.vbn) || {
-      vbn: row.vbn, description: "", pots: new Set(), potBuckets: new Map(), own: { pieces: 0, value: 0, min: null, max: null, before: 0, after: 0, lines: 0 },
+    const productKey = `${row.vbn}|${row.kind}`;
+    const product = products.get(productKey) || {
+      key: productKey, vbn: row.vbn, kind: row.kind, description: "", pots: new Set(), potBuckets: new Map(), own: { pieces: 0, value: 0, min: null, max: null, before: 0, after: 0, lines: 0 },
       others: { pieces: 0, value: 0, min: null, max: null, before: 0, after: 0, lines: 0 }, growers: new Map(),
     };
     if (own || !product.description) product.description = row.description || product.description;
@@ -15278,7 +15302,7 @@ async function buildInkoopGrowerCheck({ from, to, grower, cut }) {
     const productGroup = String(row.product_group || "").trim()
       || (String(product.description || row.description || "").trim().split(/\s+/)[0] || "?").toLowerCase().replace(/^./, (letter) => letter.toUpperCase());
     product.group = product.group || productGroup;
-    products.set(row.vbn, product);
+    products.set(productKey, product);
     const day = days.get(row.day) || { day: row.day, groups: {} };
     const cell = day.groups[product.group] || (day.groups[product.group] = { own: 0, others: 0, own_value: 0, others_value: 0 });
     cell[own ? "own" : "others"] += row.pieces;
@@ -15345,7 +15369,7 @@ async function buildInkoopGrowerCheck({ from, to, grower, cut }) {
       else verdict = "less";
     }
     return {
-      vbn: product.vbn, description: product.description, group: product.group || "", generic, pots: [...product.pots].sort((left, right) => Number(left) - Number(right)),
+      key: product.key, vbn: product.vbn, kind: product.kind, description: product.description, group: product.group || "", generic, pots: [...product.pots].sort((left, right) => Number(left) - Number(right)),
       own: { ...product.own, value: round(product.own.value), price: round(ownPrice, 3) },
       others: { ...product.others, value: round(product.others.value), price: round(othersPrice, 3) },
       basis,
@@ -15359,7 +15383,9 @@ async function buildInkoopGrowerCheck({ from, to, grower, cut }) {
     };
   }).filter((product) => product.own.pieces > 0).sort((left, right) => right.own.value - left.own.value);
   return {
-    from, to, cut, grower, grower_name: growerName,
+    from, to, cut, grower, grower_name: growerName, kind,
+    // The grower's € per kind (for the kind switch).
+    kinds: Object.fromEntries(Object.entries(kindCounts).map(([key, value]) => [key, round(value)])),
     before_weeks: round(beforeWeeks, 1), after_weeks: round(afterWeeks, 1),
     totals: {
       own_value: round(ownValue), compared_value: round(compared), compared_pot_value: round(comparedPot), compared_pieces: comparedPieces, generic_value: round(genericValue), alone_value: round(aloneValue),
@@ -34485,13 +34511,15 @@ async function handleApi(req, res, url) {
     const to = inkoopIsoDate(url.searchParams.get("to"));
     const cut = inkoopIsoDate(url.searchParams.get("cut")) || to;
     const grower = normalizeUkdocsText(url.searchParams.get("grower"));
+    const kindParam = String(url.searchParams.get("kind") || "plants");
+    const kind = kindParam === "all" || INKOOP_GROWER_KINDS.includes(kindParam) ? kindParam : "plants";
     if (!from || !to || from > to || from < addDaysToIsoDate(to, -800)) {
       sendJson(res, 400, { error: "from / to: YYYY-MM-DD, at most about two years" });
       return;
     }
     try {
       const growers = await getInkoopPlantGrowers({ from, to });
-      sendJson(res, 200, { growers, check: grower ? await buildInkoopGrowerCheck({ from, to, grower, cut: cut < from ? from : cut }) : null });
+      sendJson(res, 200, { growers, check: grower ? await buildInkoopGrowerCheck({ from, to, grower, cut: cut < from ? from : cut, kind }) : null });
     } catch (error) {
       sendJson(res, 500, { error: error instanceof Error ? error.message : String(error) });
     }
