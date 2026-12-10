@@ -31712,6 +31712,9 @@ function IkGrowerCheck() {
   const [onlyCompared, setOnlyCompared] = useState(false);
   const [sort, setSort] = useState({ key: "value", dir: -1 });
   const [openVbn, setOpenVbn] = useState("");
+  const [measure, setMeasure] = useState("pieces");
+  const [step, setStep] = useState("day");
+  const [pgroup, setPgroup] = useState("");
   const requestRef = useRef(0);
   useEffect(() => {
     const request = requestRef.current + 1;
@@ -31742,6 +31745,7 @@ function IkGrowerCheck() {
   })[sort.key];
   const products = (check?.products || [])
     .filter((product) => !verdict || product.verdict === verdict)
+    .filter((product) => !pgroup || product.group === pgroup)
     .filter((product) => !onlyCompared || (!product.generic && product.others.pieces > 0))
     .filter((product) => words.every((word) => `${product.vbn} ${product.description} ${product.growers.map((entry) => entry.name).join(" ")}`.toLowerCase().includes(word)))
     .sort((left, right) => {
@@ -31759,15 +31763,67 @@ function IkGrowerCheck() {
     </th>
   );
   const totals = check?.totals;
-  const shift = check?.shift;
+  const name = check?.grower_name || growers.find((entry) => entry.key === grower)?.name || grower;
+  // The volume: per day and product group from the server; summed here into
+  // days or weeks, one product group or all, pieces or €.
+  const valueIndex = measure === "value" ? 2 : 0;
+  const fmt = (value) => (measure === "value" ? formatInkoopEuro(value) : `${ikPieces(value)} pcs`);
+  const short = (value) => ikKindShort(value, measure === "value" ? "value" : "pieces");
+  const dayCells = new Map((check?.days || []).map((day) => {
+    let own = 0;
+    let others = 0;
+    for (const [key, cell] of Object.entries(day.groups)) {
+      if (pgroup && key !== pgroup) continue;
+      own += cell[valueIndex] || 0;
+      others += cell[valueIndex + 1] || 0;
+    }
+    return [day.day, [own, others]];
+  }));
+  const mondayOf = (day) => {
+    const date = new Date(`${day}T00:00:00Z`);
+    date.setUTCDate(date.getUTCDate() - ((date.getUTCDay() + 6) % 7));
+    return date.toISOString().slice(0, 10);
+  };
+  const lastDay = check ? (check.to < today ? check.to : today) : today;
+  const bars = [];
+  if (check) {
+    for (let day = check.from; day <= lastDay && bars.length < 900; day = addDaysToIso(day, 1)) {
+      const [own, others] = dayCells.get(day) || [0, 0];
+      const key = step === "week" ? mondayOf(day) : day;
+      const last = bars[bars.length - 1];
+      if (last && last.key === key) { last.own += own; last.others += others; last.to = day; }
+      else bars.push({ key, from: day, to: day, own, others });
+    }
+  }
+  const barMax = Math.max(1, ...bars.map((bar) => Math.max(bar.own, bar.others)));
+  const labelEvery = Math.max(1, Math.ceil(bars.length / 32));
+  // Before / after the stop day, per week.
+  const sums = { own_before: 0, own_after: 0, others_before: 0, others_after: 0 };
+  const groupSums = new Map();
+  for (const day of check?.days || []) {
+    const side = day.day >= (check?.cut || "") ? "after" : "before";
+    for (const [key, cell] of Object.entries(day.groups)) {
+      const entry = groupSums.get(key) || { group: key, own_before: 0, own_after: 0, others_before: 0, others_after: 0 };
+      entry[`own_${side}`] += cell[valueIndex] || 0;
+      entry[`others_${side}`] += cell[valueIndex + 1] || 0;
+      groupSums.set(key, entry);
+      if (pgroup && key !== pgroup) continue;
+      sums[`own_${side}`] += cell[valueIndex] || 0;
+      sums[`others_${side}`] += cell[valueIndex + 1] || 0;
+    }
+  }
+  const perWeek = (entry) => ({
+    own_before: check?.before_weeks ? entry.own_before / check.before_weeks : 0, own_after: check?.after_weeks ? entry.own_after / check.after_weeks : 0,
+    others_before: check?.before_weeks ? entry.others_before / check.before_weeks : 0, others_after: check?.after_weeks ? entry.others_after / check.after_weeks : 0,
+  });
+  const shift = check ? perWeek(sums) : null;
   const drop = shift ? shift.own_before - shift.own_after : 0;
   const gained = shift ? shift.others_after - shift.others_before : 0;
   const totalBefore = shift ? shift.own_before + shift.others_before : 0;
   const totalAfter = shift ? shift.own_after + shift.others_after : 0;
-  const weeks = check?.weeks || [];
-  const weekMax = Math.max(1, ...weeks.map((week) => week.own + week.others));
-  const cutWeek = check ? weeks.findIndex((week) => addDaysToIso(week.week, 6) >= check.cut) : -1;
-  const name = check?.grower_name || growers.find((entry) => entry.key === grower)?.name || grower;
+  const groupRows = [...groupSums.values()].map((entry) => ({ group: entry.group, ...perWeek(entry) }))
+    .filter((entry) => entry.own_before + entry.own_after > 0)
+    .sort((left, right) => (right.own_before - right.own_after) - (left.own_before - left.own_after));
   return (
     <>
       <div className="data-table-card ik-card">
@@ -31813,37 +31869,86 @@ function IkGrowerCheck() {
       {check && (
         <div className="data-table-card ik-card">
           <div className="ik-card-head">
-            <strong>Volume before and after {fustOverviewDate(check.cut)}</strong>
-            <span className="muted">pieces per week of {name}'s products ({check.before_weeks} weeks before, {check.after_weeks} after)</span>
+            <strong>Volume before and after {fustOverviewDate(check.cut)}{pgroup ? ` · ${pgroup}` : ""}</strong>
+            <span className="row-actions">
+              <span className="ik-filter-group" role="group" aria-label="Measure">
+                <button type="button" className={`ik-chip${measure === "pieces" ? " on" : ""}`} aria-pressed={measure === "pieces"} onClick={() => setMeasure("pieces")}>Pieces</button>
+                <button type="button" className={`ik-chip${measure === "value" ? " on" : ""}`} aria-pressed={measure === "value"} onClick={() => setMeasure("value")}>€ purchase value</button>
+              </span>
+              <span className="ik-filter-group" role="group" aria-label="Bars per">
+                <button type="button" className={`ik-chip${step === "day" ? " on" : ""}`} aria-pressed={step === "day"} onClick={() => setStep("day")}>Per day</button>
+                <button type="button" className={`ik-chip${step === "week" ? " on" : ""}`} aria-pressed={step === "week"} onClick={() => setStep("week")}>Per week</button>
+              </span>
+              <select value={pgroup} onChange={(event) => setPgroup(event.target.value)} aria-label="Product group">
+                <option value="">All product groups</option>
+                {groupRows.map((entry) => <option key={entry.group} value={entry.group}>{entry.group}</option>)}
+                {pgroup && !groupRows.some((entry) => entry.group === pgroup) && <option value={pgroup}>{pgroup}</option>}
+              </select>
+            </span>
           </div>
+          <div className="muted">{name}'s products only (its VBN codes) -- the other growers on those same products · {check.before_weeks} weeks before, {check.after_weeks} after</div>
           {shift && check.after_weeks > 0 ? (
             <div className="ik-kpis">
-              <div className="ik-kpi"><span className="ik-kpi-label">{name}</span><strong>{ikPieces(shift.own_before)} → {ikPieces(shift.own_after)}</strong><small>pcs / week · {ikPercent(shift.own_before ? shift.own_after / shift.own_before - 1 : null)}</small></div>
-              <div className="ik-kpi"><span className="ik-kpi-label">Other growers</span><strong>{ikPieces(shift.others_before)} → {ikPieces(shift.others_after)}</strong><small>pcs / week · {ikPercent(shift.others_before ? shift.others_after / shift.others_before - 1 : null)}</small></div>
-              <div className="ik-kpi"><span className="ik-kpi-label">Total</span><strong>{ikPieces(totalBefore)} → {ikPieces(totalAfter)}</strong><small>pcs / week · {ikPercent(totalBefore ? totalAfter / totalBefore - 1 : null)}</small></div>
-              <div className="ik-kpi" title="The others' gain against the grower's fall (pieces per week)">
+              <div className="ik-kpi"><span className="ik-kpi-label">{name}</span><strong>{short(shift.own_before)} → {short(shift.own_after)}</strong><small>per week · {ikPercent(shift.own_before ? shift.own_after / shift.own_before - 1 : null)}</small></div>
+              <div className="ik-kpi"><span className="ik-kpi-label">Other growers</span><strong>{short(shift.others_before)} → {short(shift.others_after)}</strong><small>per week · {ikPercent(shift.others_before ? shift.others_after / shift.others_before - 1 : null)}</small></div>
+              <div className="ik-kpi"><span className="ik-kpi-label">Total</span><strong>{short(totalBefore)} → {short(totalAfter)}</strong><small>per week · {ikPercent(totalBefore ? totalAfter / totalBefore - 1 : null)}</small></div>
+              <div className="ik-kpi" title="The others' gain against the grower's fall (per week). Above 100%: the others grew by more than the grower lost (season, more demand).">
                 <span className="ik-kpi-label">Taken over by others</span>
                 <strong>{drop > 0 ? `${Math.max(0, Math.round((gained / drop) * 100))}%` : "–"}</strong>
-                <small>{drop > 0 ? `of the ${ikPieces(drop)} pcs / week ${name} lost` : `${name} did not go down`}</small>
+                <small>{drop > 0 ? `of the ${short(drop)} / week ${name} lost` : `${name} did not go down`}</small>
               </div>
             </div>
-          ) : <div className="notice">No weeks after the stop day in this period.</div>}
-          <div className="ik-grower-weeks" role="img" aria-label={`Pieces per week: ${weeks.map((week) => `${fustOverviewDate(week.week)} ${name} ${ikPieces(week.own)}, others ${ikPieces(week.others)}`).join("; ")}`}>
-            {weeks.map((week, index) => (
-              <div key={week.week} className={`ik-kind-col${index === cutWeek ? " ik-grower-cut" : ""}`} title={`Week of ${fustOverviewDate(week.week)}\n${name}: ${ikPieces(week.own)} pcs (${formatInkoopEuro(week.own_value)})\nOther growers: ${ikPieces(week.others)} pcs (${formatInkoopEuro(week.others_value)})`}>
-                <span className="ik-grower-stack" style={{ height: `${((week.own + week.others) / weekMax) * 100}%` }}>
-                  <span style={{ flexGrow: week.others, background: IK_GROWER_OTHERS }} />
-                  <span style={{ flexGrow: week.own, background: IK_GROWER_OWN }} />
-                </span>
-                <span className="ik-kind-month">{week.week.slice(8, 10)}-{week.week.slice(5, 7)}</span>
-              </div>
-            ))}
+          ) : <div className="notice">No days after the stop day in this period.</div>}
+          <div className="ik-grower-weeks" role="img" aria-label={`${measure === "value" ? "Euro" : "Pieces"} per ${step}: ${bars.map((bar) => `${fustOverviewDate(bar.key)} ${name} ${short(bar.own)}, others ${short(bar.others)}`).join("; ")}`}>
+            {bars.map((bar, index) => {
+              const cut = bar.from <= check.cut && bar.to >= check.cut && check.cut > check.from;
+              const label = step === "week" ? `week of ${fustOverviewDate(bar.key)}` : new Date(`${bar.key}T00:00:00`).toLocaleDateString("en-GB", { weekday: "short", day: "2-digit", month: "2-digit" });
+              return (
+                <div key={bar.key} className={`ik-kind-col${cut ? " ik-grower-cut" : ""}`} title={`${label}\n${name}: ${fmt(bar.own)}\nOther growers: ${fmt(bar.others)}`}>
+                  <span className="ik-grower-pair">
+                    <span style={{ height: `${(bar.own / barMax) * 100}%`, background: IK_GROWER_OWN }} />
+                    <span style={{ height: `${(bar.others / barMax) * 100}%`, background: IK_GROWER_OTHERS }} />
+                  </span>
+                  <span className="ik-kind-month">{index % labelEvery === 0 ? `${bar.key.slice(8, 10)}-${bar.key.slice(5, 7)}` : "\u00a0"}</span>
+                </div>
+              );
+            })}
           </div>
           <div className="ik-legend">
             <span><i style={{ background: IK_GROWER_OWN }} />{name}</span>
             <span><i style={{ background: IK_GROWER_OTHERS }} />Other growers, same products</span>
-            <span className="muted">dashed line: the week of the stop day · weeks start on Monday</span>
+            <span className="muted">dashed line: the stop day{step === "week" ? "'s week · weeks start on Monday" : ""} · point at a bar for its figures</span>
           </div>
+          {groupRows.length > 0 && (
+            <div className="ik-cust-scroll">
+              <table className="data-table ik-table">
+                <thead>
+                  <tr>
+                    <th>Product group</th><th className="num">{name} / week before → after</th><th className="num">Others / week before → after</th>
+                    <th className="num">Total</th><th className="num">Taken over</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {groupRows.map((entry) => {
+                    const groupDrop = entry.own_before - entry.own_after;
+                    const groupGain = entry.others_after - entry.others_before;
+                    const before = entry.own_before + entry.others_before;
+                    const after = entry.own_after + entry.others_after;
+                    return (
+                      <tr key={entry.group} className={`clickable-row${pgroup === entry.group ? " selected" : ""}`} onClick={() => setPgroup(pgroup === entry.group ? "" : entry.group)} aria-selected={pgroup === entry.group}>
+                        <td><strong>{entry.group}</strong></td>
+                        <td className="num">{short(entry.own_before)} → {short(entry.own_after)}</td>
+                        <td className="num">{short(entry.others_before)} → {short(entry.others_after)}</td>
+                        <td className="num"><span className={before && after < before * 0.85 ? "ik-kind-down" : before && after > before * 1.15 ? "ik-kind-up" : ""}>{ikPercent(before ? after / before - 1 : null)}</span></td>
+                        <td className="num">{groupDrop > 0 ? `${Math.max(0, Math.round((groupGain / groupDrop) * 100))}%` : <span className="muted">not down</span>}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+              <div className="muted">Sorted by what {name} lost most · click a group to show only it (chart, figures and products).</div>
+            </div>
+          )}
         </div>
       )}
       {check && (

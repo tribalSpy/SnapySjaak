@@ -15232,7 +15232,7 @@ async function buildInkoopGrowerCheck({ from, to, grower, cut }) {
   const beforeWeeks = dayCount(from, addDaysToIsoDate(cut, -1)) / 7;
   const afterWeeks = cut <= end ? dayCount(cut, end) / 7 : 0;
   const products = new Map();
-  const weeks = new Map();
+  const days = new Map();
   let growerName = "";
   for (const row of rows) {
     const own = row.grower_key === grower;
@@ -15273,11 +15273,17 @@ async function buildInkoopGrowerCheck({ from, to, grower, cut }) {
       other.max = other.max === null ? row.max_price : Math.max(other.max, row.max_price);
       product.growers.set(row.grower_key, other);
     }
+    // The product group: the sales list's Productgroep of the VBN code, else
+    // the first word of its name.
+    const productGroup = String(row.product_group || "").trim()
+      || (String(product.description || row.description || "").trim().split(/\s+/)[0] || "?").toLowerCase().replace(/^./, (letter) => letter.toUpperCase());
+    product.group = product.group || productGroup;
     products.set(row.vbn, product);
-    const week = weeks.get(row.week) || { week: row.week, own: 0, others: 0, own_value: 0, others_value: 0 };
-    week[own ? "own" : "others"] += row.pieces;
-    week[own ? "own_value" : "others_value"] += row.value;
-    weeks.set(row.week, week);
+    const day = days.get(row.day) || { day: row.day, groups: {} };
+    const cell = day.groups[product.group] || (day.groups[product.group] = { own: 0, others: 0, own_value: 0, others_value: 0 });
+    cell[own ? "own" : "others"] += row.pieces;
+    cell[own ? "own_value" : "others_value"] += row.value;
+    days.set(row.day, day);
   }
   const round = (value, digits = 2) => (value === null || !Number.isFinite(value) ? null : Math.round(value * 10 ** digits) / 10 ** digits);
   const perWeek = (pieces, count) => (count > 0 ? pieces / count : null);
@@ -15339,7 +15345,7 @@ async function buildInkoopGrowerCheck({ from, to, grower, cut }) {
       else verdict = "less";
     }
     return {
-      vbn: product.vbn, description: product.description, generic, pots: [...product.pots].sort((left, right) => Number(left) - Number(right)),
+      vbn: product.vbn, description: product.description, group: product.group || "", generic, pots: [...product.pots].sort((left, right) => Number(left) - Number(right)),
       own: { ...product.own, value: round(product.own.value), price: round(ownPrice, 3) },
       others: { ...product.others, value: round(product.others.value), price: round(othersPrice, 3) },
       basis,
@@ -15360,7 +15366,12 @@ async function buildInkoopGrowerCheck({ from, to, grower, cut }) {
       at_others_value: round(atOthers), index: atOthers ? round((compared / atOthers) * 100, 1) : null,
     },
     shift: Object.fromEntries(Object.entries(shift).map(([key, value]) => [key, round(value, 1)])),
-    weeks: [...weeks.values()].sort((left, right) => left.week.localeCompare(right.week)).map((week) => ({ ...week, own_value: round(week.own_value), others_value: round(week.others_value) })),
+    // Per day and product group, pieces and value (the page sums days into
+    // weeks, a group, pieces or €).
+    days: [...days.values()].sort((left, right) => left.day.localeCompare(right.day)).map((day) => ({
+      day: day.day,
+      groups: Object.fromEntries(Object.entries(day.groups).map(([key, cell]) => [key, [round(cell.own, 1), round(cell.others, 1), round(cell.own_value), round(cell.others_value)]])),
+    })),
     products: list,
   };
 }
