@@ -24626,10 +24626,15 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
                 onLineMenu={(event, line) => {
                   event.preventDefault();
                   const hand = line.hand_pair;
+                  // Paired by the 4-Attention invoice check: changed on its card.
+                  const attention = String(line.invoice_number || "").startsWith("4-Attention ");
                   setMenu({
                     x: event.clientX, y: event.clientY, title: line.description, items: [ikClaimFromPairLine(line, chosen)], claimOnly: true,
                     note: "A matched line: a claim on it stays in the follow-up until the credit is in.",
-                    ...(hand ? {
+                    ...(attention ? {
+                      warning: "Paired by the 4-Attention invoice check. Wrong lot? Link it by hand on the 🧾 4-Attention invoices (check) card -- the comparison follows.",
+                      actions: [],
+                    } : hand ? {
                       actions: [
                         { label: `🔗 Unlink (linked by hand${hand.by ? ` by ${hand.by}` : ""})`, onClick: () => unlinkMatched(line) },
                         { label: "➕ Add another invoice line or Connect lot to this link…", onClick: () => addLotToMatched(line) },

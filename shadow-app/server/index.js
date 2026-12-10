@@ -8572,6 +8572,127 @@ function matchInkoopAttention(lines, lots, links = []) {
   };
 }
 
+// The 4-Attention pairs count in the comparison (approved 10-12-2026): a
+// 4TENS lot left without invoice that the check pairs with a line of a
+// 4-Attention invoice moves to the matched lines, as that invoice's line
+// ("4-Attention <number>": no six-digit prefix, never one of our accounts).
+// The rules of the other invoices are not touched -- only lots they left
+// open are taken, and a line whose lots are not all open here is skipped.
+const INKOOP_ATTENTION_INVOICE_PREFIX = "4-Attention ";
+
+// A lot paired by a 4-Attention invoice in a stored comparison is the same
+// pairing: free again for the check (else it would block itself).
+function freeInkoopAttentionLots(lots) {
+  for (const lot of lots || []) {
+    if (String(lot?.match_invoice || "").startsWith(INKOOP_ATTENTION_INVOICE_PREFIX)) lot.match_list = null;
+  }
+  return lots || [];
+}
+
+async function addInkoopAttentionPairs(result, { from, to }) {
+  const codes = new Set(INKOOP_ATTENTION_CODES);
+  const open = new Map();
+  for (const row of result?.only_in_erp || []) {
+    const lot = String(row?.lot ?? "").trim();
+    if (lot && !lot.includes("+") && !row?.paired_on_other_day && codes.has(normalizeInkoopKey(row?.suppl))) open.set(lot, row);
+  }
+  if (!open.size) return result;
+  try {
+    const wideFrom = addDaysToIsoDate(from, -2 * INKOOP_ATTENTION_DAYS);
+    const wideTo = addDaysToIsoDate(to, 2 * INKOOP_ATTENTION_DAYS);
+    const [lines, lots, links] = await Promise.all([
+      getInkoopAttentionLines(wideFrom, wideTo),
+      getInkoopConnectLotsOfSuppliers(INKOOP_ATTENTION_CODES, wideFrom, wideTo).then(freeInkoopAttentionLots),
+      getInkoopAttentionLinks(),
+    ]);
+    if (!lines.length) return result;
+    // This window's own lots as the comparison left them (fresher than the
+    // stored days).
+    for (const lot of lots) if (open.has(String(lot.lot))) lot.match_list = null;
+    const { lines: paired } = matchInkoopAttention(lines, lots, links);
+    const taken = new Set();
+    const ok = [];
+    const mismatch = [];
+    for (const line of paired) {
+      if (!line.lots?.length || ["open", "credit", "no_lot"].includes(line.how)) continue;
+      const rows = line.lots.map((lot) => open.get(String(lot)));
+      if (rows.some((row) => !row || taken.has(String(row.lot)))) continue;
+      for (const row of rows) taken.add(String(row.lot));
+      const sorted = [...rows].sort((left, right) => Number(left.lot) - Number(right.lot));
+      const split = sorted.length > 1;
+      const erpRow = split
+        ? { ...sorted[0], lot: sorted.map((row) => row.lot).join("+"), pieces: sorted.reduce((sum, row) => sum + (Number(row.pieces) || 0), 0), t_price: Math.round(sorted.reduce((sum, row) => sum + (parseFloat(row.t_price) || 0), 0) * 100) / 100 }
+        : sorted[0];
+      const pair = {
+        id: `attention:${line.invoice_number}#${line.line_no}`,
+        invoice_number: `${INKOOP_ATTENTION_INVOICE_PREFIX}${line.invoice_number}`,
+        invoice_type: "4-Attention",
+        invoice_date: line.order_date || "",
+        description: line.description || "",
+        quantity: Number(line.pieces),
+        unit_price: Number(line.price),
+        total: Number(line.total),
+        reference_bt: "",
+        supplier_name: "4-Attention",
+        company_number: "",
+        order_number: line.order_number || "",
+        supplier_code: normalizeInkoopKey(sorted[0].suppl),
+        supplier_match_type: `4-Attention invoice ${line.invoice_number} line ${line.line_no} (${line.how}${line.klant ? `, order of ${line.klant}` : ""})`,
+        attention: { invoice_number: line.invoice_number, line_no: line.line_no, how: line.how, klant: line.klant || "" },
+        erp_row: erpRow,
+        ...(split ? { matched_as_split_delivery: true, split_lots: sorted.map((row) => row.lot) } : {}),
+      };
+      const priceDiffers = inkoopValuesDiffer(parseFloat(erpRow.price), Number(line.price));
+      const piecesDiffer = inkoopValuesDiffer(erpRow.pieces, Number(line.pieces));
+      if (priceDiffers || piecesDiffer) {
+        const diffs = [];
+        if (piecesDiffer) diffs.push({ field: "quantity", erp: erpRow.pieces, invoice: Number(line.pieces) });
+        if (priceDiffers) diffs.push({ field: "unit_price", erp: parseFloat(erpRow.price), invoice: Number(line.price) });
+        if (inkoopValuesDiffer(parseFloat(erpRow.t_price), Number(line.total))) diffs.push({ field: "total", erp: parseFloat(erpRow.t_price), invoice: Number(line.total) });
+        mismatch.push({ ...pair, diffs });
+      } else {
+        ok.push(pair);
+      }
+    }
+    if (!taken.size) return result;
+    return {
+      ...result,
+      matched_ok: [...(result.matched_ok || []), ...ok],
+      matched_mismatch: [...(result.matched_mismatch || []), ...mismatch],
+      only_in_erp: (result.only_in_erp || []).filter((row) => !taken.has(String(row?.lot ?? "").trim())),
+    };
+  } catch (error) {
+    // Never the comparison's failure: the lots stay without invoice.
+    console.warn(`Inkoop ${from} – ${to}: the 4-Attention pairs failed:`, error instanceof Error ? error.message : error);
+    return result;
+  }
+}
+
+// An invoice's days compared again (upload, hand link): its pairs count.
+async function requeueInkoopAttentionDays(invoiceNumber, why) {
+  try {
+    const invoice = (await getInkoopAttentionInvoices()).find((item) => item.invoice_number === invoiceNumber);
+    if (!invoice?.first_date) return;
+    const days = inkoopDatesBetween(addDaysToIsoDate(invoice.first_date, -INKOOP_ATTENTION_DAYS), addDaysToIsoDate(invoice.last_date, INKOOP_ATTENTION_DAYS)).filter((day) => day <= localDateIso());
+    bumpInkoopMatchVersion();
+    const existing = await existingInkoopMatchDates(days);
+    if (existing.length) {
+      await markInkoopMatchDaysPending(existing, { why: `${why} (4-Attention ${invoiceNumber})` });
+      kickInkoopMatchWorker();
+    }
+  } catch (error) {
+    console.warn(`Re-comparing the days of 4-Attention ${invoiceNumber} failed:`, error instanceof Error ? error.message : error);
+  }
+}
+
+// Once: the invoices stored before the pairs counted.
+async function requeueStoredInkoopAttentionInvoices() {
+  if (!(await claimOneTimeStep("inkoop-attention-in-comparison-v1"))) return;
+  const invoices = await getInkoopAttentionInvoices();
+  for (const invoice of invoices) await requeueInkoopAttentionDays(invoice.invoice_number, "4-Attention pairs now count in the comparison");
+  console.log(`Inkoop: ${invoices.length} 4-Attention invoice(s) -- their days are compared again so their pairs count.`);
+}
+
 // One 4-Attention PDF read and stored (the upload on the check card and the
 // daily invoice-email import alike). Not stored when it does not add up
 // (its problems are returned); the PDF is kept next to the invoice PDFs.
@@ -8585,6 +8706,7 @@ async function importInkoopAttentionPdf(bytes, name = "", userName = "") {
     const saved = await saveInkoopAttentionInvoice(parsed, name, userName);
     await fs.mkdir(inkoopInvoicePdfFilesDir, { recursive: true }).catch(() => {});
     await fs.writeFile(inkoopInvoicePdfPath(`ATTENTION-${parsed.invoice_number}`), bytes).catch(() => {});
+    requeueInkoopAttentionDays(parsed.invoice_number, "A 4-Attention invoice was stored").catch(() => {});
     return { ...saved, invoice_date: parsed.invoice_date, orders: parsed.orders, lines_total: parsed.lines_total, base_total: parsed.base_total, total: parsed.total, problems: [] };
   } finally {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
@@ -14643,7 +14765,8 @@ async function computeInkoopLiveMatchFresh(state, { from, to }) {
   const { allErpRows, erpRows } = inputs;
   inkoopNonGrowerCodes = new Set(inputs.skipCodes);
   const result = matchInkoopVeilingLines(erpRows, inputs.invoices, inputs.supplierMap, inputs.supplierNameMap, inputs.manualLinks, inputs.supplierFhMap, inputs.transactionCosts, inputs.afgemeldMessages, inputs.manualPairs, inputs.processors);
-  const withReturns = await reclassifyInkoopConfirmedReturns(result, state.customer_map);
+  // The 4TENS lots a 4-Attention invoice pairs (after every other rule).
+  const withReturns = await addInkoopAttentionPairs(await reclassifyInkoopConfirmedReturns(result, state.customer_map), { from, to });
   // Tagged in place (fresh rows from this request's own query) so every
   // view showing an only-in-ERP gap can say what kind of party it is --
   // e.g. a D (direct) or N (niet berekenen) code explains a gap no auction
@@ -31669,6 +31792,7 @@ async function handleApi(req, res, url) {
         note: normalizeUkdocsText(body?.note).slice(0, 300),
         userName: requestUser?.username || "",
       });
+      requeueInkoopAttentionDays(saved.invoice_number, "A 4-Attention line was linked by hand").catch(() => {});
       sendJson(res, 200, { ok: true, ...saved });
     } catch (error) {
       sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
@@ -31682,7 +31806,10 @@ async function handleApi(req, res, url) {
     }
     const body = await readRequestJson(req, 1024 * 1024);
     try {
-      sendJson(res, 200, { ok: true, removed: await deleteInkoopAttentionLink(String(body?.invoice_number || "").trim(), Number(body?.line_no)) });
+      const invoiceNumber = String(body?.invoice_number || "").trim();
+      const removed = await deleteInkoopAttentionLink(invoiceNumber, Number(body?.line_no));
+      if (removed) requeueInkoopAttentionDays(invoiceNumber, "A 4-Attention hand link was taken off").catch(() => {});
+      sendJson(res, 200, { ok: true, removed });
     } catch (error) {
       sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
     }
@@ -31743,10 +31870,10 @@ async function handleApi(req, res, url) {
       // a lot is never given to two invoices; only this one's are shown.
       const from = addDaysToIsoDate(invoice.first_date, -2 * INKOOP_ATTENTION_DAYS);
       const to = addDaysToIsoDate(invoice.last_date, 2 * INKOOP_ATTENTION_DAYS);
-      const [lines, lots, links] = await Promise.all([getInkoopAttentionLines(from, to), getInkoopConnectLotsOfSuppliers(INKOOP_ATTENTION_CODES, from, to), getInkoopAttentionLinks()]);
+      const [lines, lots, links] = await Promise.all([getInkoopAttentionLines(from, to), getInkoopConnectLotsOfSuppliers(INKOOP_ATTENTION_CODES, from, to).then(freeInkoopAttentionLots), getInkoopAttentionLinks()]);
       // A lot linked by hand outside the window still shows on its line.
       const handLots = links.flatMap((link) => link.lots || []).filter((lot) => !lots.some((item) => item.lot === String(lot)));
-      if (handLots.length) lots.push(...await getInkoopConnectLotsOfSuppliers(INKOOP_ATTENTION_CODES, addDaysToIsoDate(from, -60), addDaysToIsoDate(to, 60)).then((rows) => rows.filter((row) => handLots.includes(row.lot))));
+      if (handLots.length) lots.push(...await getInkoopConnectLotsOfSuppliers(INKOOP_ATTENTION_CODES, addDaysToIsoDate(from, -60), addDaysToIsoDate(to, 60)).then(freeInkoopAttentionLots).then((rows) => rows.filter((row) => handLots.includes(row.lot))));
       const { lines: paired, used } = matchInkoopAttention(lines, lots, links);
       const mine = paired.filter((line) => line.invoice_number === number);
       const lotByNumber = new Map(lots.map((lot) => [lot.lot, lot]));
@@ -36604,6 +36731,7 @@ async function startServer() {
     // (Database not there yet: retryDatabaseUntilReady does this later.)
     if (isDatabaseEnabled() && databaseStarted) {
       startInkoopMatchChild();
+      requeueStoredInkoopAttentionInvoices().catch((error) => console.error("Re-comparing the days of the 4-Attention invoices failed:", error instanceof Error ? error.message : error));
       requeueWideInkoopHandPairs().catch((error) => console.error("Re-comparing the days of wide hand links failed:", error instanceof Error ? error.message : error));
       repairInkoopGroupsFollowLinks().catch((error) => console.error("Bringing the count-together groups in step failed:", error instanceof Error ? error.message : error));
       ensureBackgroundIndexes()
