@@ -4588,6 +4588,25 @@ table.data-table.balance-table.ik-table.ik-inv-invoices td:nth-child(n+7), table
 .ik-cust-share { display: inline-block; vertical-align: middle; width: 60px; height: 6px; margin-right: 8px; border-radius: 3px; background: var(--ik-border); overflow: hidden; }
 .ik-cust-share span { display: block; height: 100%; border-radius: 3px; background: var(--ik-accent); }
 
+/* Klant inzicht, Flowers · Plants · Acc: one bar chart per kind, each on
+   its own scale; the current month lighter (not complete). */
+.ik-kind-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; margin: 8px 0; }
+.ik-kind-chart { border: 1px solid var(--ik-border); border-radius: 8px; padding: 10px 12px; }
+.ik-kind-chart-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
+.ik-kind-chart-head > span:first-child { margin-right: auto; }
+.ik-kind-bars { display: flex; align-items: stretch; gap: 2px; height: 170px; }
+.ik-kind-col { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; cursor: default; }
+.ik-kind-col:hover .ik-kind-bar { filter: brightness(1.15); }
+.ik-kind-bar { display: block; width: 72%; max-width: 34px; min-height: 0; border-radius: 4px 4px 0 0; }
+.ik-kind-bar.partial { opacity: 0.45; }
+.ik-kind-value { font-size: 10px; opacity: 0.75; white-space: nowrap; line-height: 1.4; }
+.ik-kind-month { font-size: 10px; opacity: 0.7; white-space: nowrap; margin-top: 3px; border-top: 1px solid var(--ik-border); width: 100%; text-align: center; padding-top: 2px; }
+.ik-kind-down { color: #e5534b; font-weight: 600; white-space: nowrap; }
+.ik-kind-up { color: #3fb950; font-weight: 600; white-space: nowrap; }
+.ik-kind-spark { display: inline-flex; align-items: flex-end; gap: 2px; height: 22px; vertical-align: middle; }
+.ik-kind-spark i { display: block; width: 6px; border-radius: 2px 2px 0 0; background: #009e73; }
+.ik-kind-spark i.partial { opacity: 0.45; }
+
 /* Methode B screen (/methode-b): the hall TV, white with black lines and big
    text like the old Streamlit screen; 4 rows fill the height. */
 .mb-screen {

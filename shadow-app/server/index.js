@@ -15206,6 +15206,19 @@ async function inkoopCustomerNaming() {
   return { handMap, customerOf, matcher: buildInkoopHoofdgroepMatcher(terms) };
 }
 
+// Flowers / plants / accessories of a main group (Klant inzicht's "Flowers ·
+// Plants · Acc" view): plants and garden plants are plants, decoration is
+// accessories, orchids are plants when the lot is a plant (T P / VBN 2);
+// a lot without a group by Connect's T.
+function inkoopCustomerKind(group, t, level1 = "") {
+  const kind = String(t || "").toUpperCase();
+  if (group === "plants" || group === "garden") return "plants";
+  if (group === "deco") return "acc";
+  if (group === "orchids") return kind === "P" || String(level1) === "2" ? "plants" : "flowers";
+  if (group === "none") return kind === "P" ? "plants" : kind === "A" ? "acc" : kind === "B" ? "flowers" : "other";
+  return "flowers";
+}
+
 // The overview of a period: per customer its pieces, value and main-group
 // split; per month the groups (the season); the groups' totals.
 async function buildInkoopCustomerOverview(range) {
@@ -15230,7 +15243,7 @@ async function buildInkoopCustomerOverview(range) {
     totalPieces += pieces;
     if (row.sales_group) namedPieces += pieces;
     bySource[row.src || "t"] = (bySource[row.src || "t"] || 0) + pieces;
-    if (!customers.has(row.customer_code)) customers.set(row.customer_code, { ...naming.customerOf(row.customer_code), pieces: 0, value: 0, lots: 0, groups: {}, hgroups: {}, months: {} });
+    if (!customers.has(row.customer_code)) customers.set(row.customer_code, { ...naming.customerOf(row.customer_code), pieces: 0, value: 0, lots: 0, groups: {}, hgroups: {}, kinds: {}, months: {} });
     const customer = customers.get(row.customer_code);
     customer.pieces += pieces;
     customer.value += value;
@@ -15240,6 +15253,11 @@ async function buildInkoopCustomerOverview(range) {
     const customerMonth = customer.months[row.month];
     customerMonth.groups = customerMonth.groups || {};
     customerMonth.groups[group] = (customerMonth.groups[group] || 0) + pieces;
+    // Flowers / plants / accessories, pieces and value.
+    const kind = inkoopCustomerKind(group, row.t, row.level1);
+    bump(customer.kinds, kind, pieces, value);
+    customerMonth.kinds = customerMonth.kinds || {};
+    bump(customerMonth.kinds, kind, pieces, value);
     // The Hoofdgroep ("" = none yet) beside the compressed main group.
     const found = inkoopCustomerHoofdgroep(row, naming.matcher);
     if (found) hoofdPieces += pieces;

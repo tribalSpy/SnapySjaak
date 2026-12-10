@@ -31465,6 +31465,217 @@ function IkFranceMap({ byDepartement, mode, selected, onSelect, labelOf }) {
   );
 }
 
+// Flowers / plants / accessories (Klant inzicht's third view): per month one
+// small bar chart each (its own scale, so a fall in plants shows), per
+// country and per customer with the trend: the last complete months against
+// the same number of months before (the current month is not complete).
+const IK_KINDS = [
+  ["flowers", "Flowers", "#cc79a7"],
+  ["plants", "Plants", "#009e73"],
+  ["acc", "Accessories", "#8c6d4f"],
+  ["other", "Unknown", "#9aa4ae"],
+];
+
+function ikKindShort(value, measure) {
+  const number = Number(value) || 0;
+  const prefix = measure === "value" ? "€" : "";
+  if (Math.abs(number) >= 1e6) return `${prefix}${(number / 1e6).toFixed(1)}M`;
+  if (Math.abs(number) >= 1e4) return `${prefix}${Math.round(number / 1e3)}k`;
+  return measure === "value" ? `€${Math.round(number).toLocaleString("nl-NL")}` : ikPieces(number);
+}
+
+// The change of the last n complete months against the n before (null: too
+// few months, or nothing before).
+function ikKindTrend(perMonth, completeMonths) {
+  const n = Math.min(3, Math.floor(completeMonths.length / 2));
+  if (!n) return null;
+  const last = completeMonths.slice(-n).reduce((sum, month) => sum + (perMonth[month] || 0), 0);
+  const before = completeMonths.slice(-2 * n, -n).reduce((sum, month) => sum + (perMonth[month] || 0), 0);
+  if (!before) return null;
+  return { change: (last - before) / before, n };
+}
+
+function IkKindTrend({ trend }) {
+  if (!trend) return <span className="muted">–</span>;
+  const percent = Math.round(trend.change * 100);
+  const down = percent <= -5;
+  const up = percent >= 5;
+  return (
+    <span className={down ? "ik-kind-down" : up ? "ik-kind-up" : "muted"} title={`Last ${trend.n} complete month(s) against the ${trend.n} before`}>
+      {down ? "▼" : up ? "▲" : "●"} {percent > 0 ? "+" : ""}{percent}%
+    </span>
+  );
+}
+
+function IkKindView({ customers, country, setCountry, months, thisMonth, onOpen }) {
+  const [measure, setMeasure] = useState("value");
+  const [sort, setSort] = useState({ key: "plants", dir: -1 });
+  const amount = (entry) => (measure === "value" ? Number(entry?.value) || 0 : Number(entry?.pieces) || 0);
+  const format = (value) => (measure === "value" ? formatInkoopEuro(value) : ikPieces(value));
+  const complete = months.filter((month) => month < thisMonth);
+  const shown = customers.filter((customer) => !country || (customer.land || "?") === country);
+  // Per customer: per kind its total and its months.
+  const measured = (list) => list.map((customer) => {
+    const totals = {};
+    const perMonth = {};
+    for (const [key] of IK_KINDS) {
+      totals[key] = amount(customer.kinds?.[key]);
+      perMonth[key] = {};
+    }
+    for (const [month, entry] of Object.entries(customer.months || {})) {
+      for (const [key] of IK_KINDS) perMonth[key][month] = amount(entry.kinds?.[key]);
+    }
+    return { customer, totals, perMonth, total: IK_KINDS.reduce((sum, [key]) => sum + totals[key], 0) };
+  });
+  const rows = measured(shown);
+  const allRows = measured(customers);
+  const kindsShown = IK_KINDS.filter(([key]) => key !== "other" || rows.some((row) => row.totals.other > 0));
+  // The months of the customers shown.
+  const monthTotals = Object.fromEntries(IK_KINDS.map(([key]) => [key, Object.fromEntries(months.map((month) => [month, 0]))]));
+  for (const row of rows) for (const [key] of IK_KINDS) for (const month of months) monthTotals[key][month] += row.perMonth[key][month] || 0;
+  // Per country (every country listed, the pick only marks one).
+  const countries = new Map();
+  for (const row of allRows) {
+    const land = row.customer.land || "?";
+    const entry = countries.get(land) || { land, customers: 0, totals: {}, perMonth: {} };
+    entry.customers += 1;
+    for (const [key] of IK_KINDS) {
+      entry.totals[key] = (entry.totals[key] || 0) + row.totals[key];
+      entry.perMonth[key] = entry.perMonth[key] || {};
+      for (const [month, value] of Object.entries(row.perMonth[key])) entry.perMonth[key][month] = (entry.perMonth[key][month] || 0) + value;
+    }
+    countries.set(land, entry);
+  }
+  const countryRows = [...countries.values()].map((entry) => ({ ...entry, total: IK_KINDS.reduce((sum, [key]) => sum + (entry.totals[key] || 0), 0) }))
+    .filter((entry) => entry.total > 0).sort((left, right) => right.total - left.total);
+  const sortValue = (row) => {
+    if (sort.key === "name") return (row.customer.name || row.customer.code).toLowerCase();
+    if (sort.key === "land") return `${row.customer.land || "zz"}`.toLowerCase();
+    if (sort.key === "total") return row.total;
+    if (sort.key === "trend") return ikKindTrend(row.perMonth.plants, complete)?.change ?? Infinity;
+    return row.totals[sort.key] || 0;
+  };
+  const sorted = rows.filter((row) => row.total > 0).sort((left, right) => {
+    const a = sortValue(left);
+    const b = sortValue(right);
+    return (a < b ? -1 : a > b ? 1 : 0) * sort.dir;
+  });
+  const head = (key, label, extra = "") => (
+    <th className={extra} aria-sort={sort.key === key ? (sort.dir < 0 ? "descending" : "ascending") : "none"}>
+      <button type="button" className="link-button" onClick={() => setSort((current) => ({ key, dir: current.key === key ? -current.dir : key === "name" || key === "land" || key === "trend" ? 1 : -1 }))}>
+        {label}{sort.key === key ? (sort.dir < 0 ? " ▾" : " ▴") : ""}
+      </button>
+    </th>
+  );
+  const grand = rows.reduce((sum, row) => sum + row.total, 0);
+  return (
+    <>
+      <div className="data-table-card ik-card">
+        <div className="ik-card-head">
+          <strong>Per month{country ? ` · ${country}` : ""}</strong>
+          <span className="row-actions">
+            <span className="ik-filter-group" role="group" aria-label="Measure">
+              <button type="button" className={`ik-chip${measure === "value" ? " on" : ""}`} aria-pressed={measure === "value"} onClick={() => setMeasure("value")}>€ purchase value</button>
+              <button type="button" className={`ik-chip${measure === "pieces" ? " on" : ""}`} aria-pressed={measure === "pieces"} onClick={() => setMeasure("pieces")}>Pieces</button>
+            </span>
+            {country && <button type="button" className="ik-chip" onClick={() => setCountry("")}>{country} ✕</button>}
+          </span>
+        </div>
+        <div className="ik-kind-charts">
+          {kindsShown.map(([key, label, color]) => {
+            const values = months.map((month) => monthTotals[key][month] || 0);
+            const max = Math.max(1, ...values);
+            const total = values.reduce((sum, value) => sum + value, 0);
+            return (
+              <div key={key} className="ik-kind-chart">
+                <div className="ik-kind-chart-head">
+                  <span><i className="ik-cust-dot" style={{ background: color }} /><strong>{label}</strong></span>
+                  <span className="muted">{format(total)}{grand ? ` · ${Math.round((total / grand) * 100)}%` : ""}</span>
+                  <IkKindTrend trend={ikKindTrend(monthTotals[key], complete)} />
+                </div>
+                <div className="ik-kind-bars" role="img" aria-label={`${label} per month: ${months.map((month, index) => `${ikMonthLabel(month)} ${format(values[index])}`).join(", ")}`}>
+                  {months.map((month, index) => (
+                    <div key={month} className="ik-kind-col" title={`${label} ${ikMonthLabel(month)}: ${format(values[index])}${month >= thisMonth ? " (month not complete)" : ""}`}>
+                      <span className="ik-kind-value">{values[index] ? ikKindShort(values[index], measure) : ""}</span>
+                      <span className={`ik-kind-bar${month >= thisMonth ? " partial" : ""}`} style={{ height: `${(values[index] / max) * 100}%`, background: color }} />
+                      <span className="ik-kind-month">{ikMonthLabel(month)}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+        <div className="muted">Each chart on its own scale · the current month is lighter (not complete) · ▼ / ▲: the last {Math.min(3, Math.floor(complete.length / 2)) || "–"} complete month(s) against the same number before · value: what we paid (the sales price is not in the data yet).</div>
+      </div>
+      <div className="data-table-card ik-card">
+        <div className="ik-card-head"><strong>Per country</strong><span className="muted">click one to show only that country</span></div>
+        <div className="ik-cust-scroll">
+          <table className="data-table ik-table">
+            <thead>
+              <tr>
+                <th>Country</th><th className="num">Customers</th>
+                {kindsShown.map(([key, label]) => <th key={key} className="num">{label}</th>)}
+                <th className="num">Plants share</th><th className="num">Plants trend</th><th className="num">Flowers trend</th>
+              </tr>
+            </thead>
+            <tbody>
+              {countryRows.map((entry) => (
+                <tr key={entry.land} className={`clickable-row${country === entry.land ? " selected" : ""}`} onClick={() => setCountry(country === entry.land ? "" : entry.land)} aria-selected={country === entry.land}>
+                  <td><strong>{entry.land}</strong></td>
+                  <td className="num">{entry.customers}</td>
+                  {kindsShown.map(([key]) => <td key={key} className="num">{entry.totals[key] ? format(entry.totals[key]) : <span className="muted">–</span>}</td>)}
+                  <td className="num">{entry.total ? `${Math.round(((entry.totals.plants || 0) / entry.total) * 100)}%` : "–"}</td>
+                  <td className="num"><IkKindTrend trend={ikKindTrend(entry.perMonth.plants || {}, complete)} /></td>
+                  <td className="num"><IkKindTrend trend={ikKindTrend(entry.perMonth.flowers || {}, complete)} /></td>
+                </tr>
+              ))}
+              {!countryRows.length && <tr><td colSpan={8} className="muted">No customers in this period.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div className="data-table-card ik-card">
+        <div className="ik-card-head"><strong>Customers</strong><span className="muted">{sorted.length} · click one for its months, products and lots</span></div>
+        <div className="table-wrap">
+          <table className="data-table ik-table">
+            <thead>
+              <tr>
+                {head("name", "Customer")}{head("land", "Country")}
+                {kindsShown.map(([key, label]) => <React.Fragment key={key}>{head(key, label, "num")}</React.Fragment>)}
+                {head("total", "Total", "num")}{head("trend", "Plants trend", "num")}
+                <th>Plants per month</th>
+              </tr>
+            </thead>
+            <tbody>
+              {sorted.slice(0, 400).map((row) => {
+                const plantMax = Math.max(1, ...months.map((month) => row.perMonth.plants[month] || 0));
+                return (
+                  <tr key={row.customer.code} className="clickable-row" onClick={() => onOpen(row.customer.code)}>
+                    <td><strong>{row.customer.name || row.customer.code}</strong>{row.customer.name && <small className="muted"> {row.customer.code}</small>}</td>
+                    <td>{row.customer.land || "?"}</td>
+                    {kindsShown.map(([key]) => <td key={key} className="num">{row.totals[key] ? format(row.totals[key]) : <span className="muted">–</span>}</td>)}
+                    <td className="num">{format(row.total)}</td>
+                    <td className="num"><IkKindTrend trend={ikKindTrend(row.perMonth.plants, complete)} /></td>
+                    <td>
+                      <span className="ik-kind-spark" title={months.map((month) => `${ikMonthLabel(month)}: ${format(row.perMonth.plants[month] || 0)}`).join("\n")}>
+                        {months.map((month) => (
+                          <i key={month} className={month >= thisMonth ? "partial" : ""} style={{ height: `${Math.max(row.perMonth.plants[month] ? 8 : 0, ((row.perMonth.plants[month] || 0) / plantMax) * 100)}%` }} />
+                        ))}
+                      </span>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+        {sorted.length > 400 && <div className="muted">… {sorted.length - 400} more -- narrow it with the search or the country.</div>}
+      </div>
+    </>
+  );
+}
+
 function InkoopCustomersTab() {
   const thisMonth = localDateIso().slice(0, 7);
   const [range, setRange] = useState({ from: ikMonthShift(thisMonth, -11), to: thisMonth });
@@ -31477,7 +31688,7 @@ function InkoopCustomersTab() {
   // "main": the compressed main groups; "hoofd": our Hoofdgroepen (the
   // selling groups of the mapping). Kept per browser.
   const [view, setViewState] = useState(() => {
-    try { return window.localStorage.getItem("ik-cust-view") === "hoofd" ? "hoofd" : "main"; } catch { return "main"; }
+    try { const kept = window.localStorage.getItem("ik-cust-view"); return kept === "hoofd" || kept === "kind" ? kept : "main"; } catch { return "main"; }
   });
   const setView = (next) => {
     setViewState(next);
@@ -31485,6 +31696,7 @@ function InkoopCustomersTab() {
     try { window.localStorage.setItem("ik-cust-view", next); } catch { /* not kept */ }
   };
   const hoofd = view === "hoofd";
+  const kindView = view === "kind";
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState({ key: "pieces", dir: -1 });
   const [openCode, setOpenCode] = useState("");
@@ -31614,8 +31826,9 @@ function InkoopCustomersTab() {
             <input className="ik-side-search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Customer, city, country…" />
           </div>
           <div className="ik-filter-group" role="group" aria-label="Groups">
-            <button type="button" className={`ik-chip${hoofd ? "" : " on"}`} aria-pressed={!hoofd} onClick={() => setView("main")} title="The compressed main groups (Chrysanten, Rozen, Overige snijbloemen ...)">Main groups</button>
+            <button type="button" className={`ik-chip${view === "main" ? " on" : ""}`} aria-pressed={view === "main"} onClick={() => setView("main")} title="The compressed main groups (Chrysanten, Rozen, Overige snijbloemen ...)">Main groups</button>
             <button type="button" className={`ik-chip${hoofd ? " on" : ""}`} aria-pressed={hoofd} onClick={() => setView("hoofd")} title="Our Hoofdgroepen (Chr t, Chr g, Lilium, Fillers B, Green per Bunch ...) from the mapping in Settings; plants Planten, accessories Deco">Hoofdgroep</button>
+            <button type="button" className={`ik-chip${kindView ? " on" : ""}`} aria-pressed={kindView} onClick={() => setView("kind")} title="Flowers, plants and accessories: € and pieces per month, per country and per customer, with the trend">Flowers · Plants · Acc</button>
             <button type="button" className="ik-chip" onClick={() => setManaging(true)} title="See what is in each Hoofdgroep, move zoektermen, rename groups, and link what has no Hoofdgroep yet">⚙ Manage Hoofdgroepen</button>
           </div>
           <span className="ik-info" title={"Every dispatch of the Connect export (\"Dispatched to\") counted for its customer, on the lot's date. The group: the lot's product name in our product list (Settings › Klant inzicht data: \"Chr g Topspin\" is the lot \"Topspin\", sales group Chr g), its sales group in one of the main groups (VBN 1 04 chrysanthemums, 1 07 greenery ...); without a sales group, by Connect's T (B flowers, P plants, A accessoires).\n\nValue and € / pc: what we paid for those pieces (the lot's price) -- the sales price is not in the data yet."}>ⓘ</span>
@@ -31640,7 +31853,7 @@ function InkoopCustomersTab() {
               )}
             </div>
             {!data?.customers?.length && <div className="notice">No dispatches in this period yet -- they come with the Connect export (Upload &amp; compare), and Settings › Klant inzicht data works them out.</div>}
-            <div className="ik-cust-groups" role="group" aria-label="Main groups">
+            {!kindView && <div className="ik-cust-groups" role="group" aria-label="Main groups">
               <button type="button" className={`ik-chip${group === "" ? " on" : ""}`} onClick={() => setGroup("")}>All groups</button>
               {chipKeys.map((key) => (
                 <button key={key || "-"} type="button" className={`ik-chip${group === key ? " on" : ""}`} onClick={() => setGroup(group === key ? "" : key)} aria-pressed={group === key}
@@ -31648,11 +31861,14 @@ function InkoopCustomersTab() {
                   <i className="ik-cust-dot" style={{ background: colorOf(key) }} />{labelOf(key)} <span className="muted">{Math.round((groupTotals[key].pieces / Math.max(1, allGroupPieces)) * 100)}%</span>
                 </button>
               ))}
-            </div>
+            </div>}
           </div>
         )}
       </div>
-      {data && (
+      {data && kindView && (
+        <IkKindView customers={measuredAll} country={country} setCountry={setCountry} months={months} thisMonth={thisMonth} onOpen={setOpenCode} />
+      )}
+      {data && !kindView && (
         <div className="ik-cust-grid">
           {hoofd ? (
           <div className="data-table-card ik-card">
@@ -31741,7 +31957,7 @@ function InkoopCustomersTab() {
           </div>
         </div>
       )}
-      {data && (
+      {data && !kindView && (
         <div className="data-table-card ik-card">
           <div className="ik-card-head"><strong>Customers</strong><span className="muted">{sorted.length} · click one for its months, products and lots</span></div>
           <div className="table-wrap">
