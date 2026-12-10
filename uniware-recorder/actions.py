@@ -241,6 +241,10 @@ def menu_path(layout: list) -> list[str]:
     return [levels[index]["items"][levels[index]["selected"]] if levels[index]["selected"] is not None else "" for index in range(active + 1)]
 
 
+_PRG_LOOKALIKES = str.maketrans({"O": "0", "o": "0", "C": "0", "c": "0", "D": "0", "Q": "0", "U": "0", "Û": "0", "Ø": "0",
+                                  "I": "1", "i": "1", "l": "1", "|": "1", "!": "1", "S": "5", "s": "5", "B": "8", "Z": "2", "z": "2"})
+
+
 def _screen_number(screen_id: str):
     match = re.fullmatch(r"(prg|scr)-(\d+)", screen_id or "")
     return (match.group(1), match.group(2)) if match else None
@@ -254,9 +258,22 @@ def same_screen(expected_id: str, expected_title: str, seen_id: str, seen_title:
     screen. Different numbers otherwise never are (Prg. 000 vs 420)."""
     if expected_id == seen_id:
         return True
-    letters = lambda text: re.sub(r"[^a-z]+", "", re.sub(r"\[[^\]]*\]?|prg\.?\s*\S+", "", (text or "").lower()))
+    # A [bracket] part goes out -- up to its "]", or a ")" / "|" when the
+    # "]" was misread ("[donderdag) | Track Trace Purchase [153)" took the
+    # whole rest of the title away, 10-12).
+    letters = lambda text: re.sub(r"[^a-z]+", "", re.sub(r"\[[^\])|]*[\])]?|prg\.?\s*\S+", "", (text or "").lower()))
     similar = difflib.SequenceMatcher(None, letters(expected_title), letters(seen_title)).ratio() >= 0.85
     expected_number, seen_number = _screen_number(expected_id), _screen_number(seen_id)
+    # The program number misread with letters the reader can't turn into
+    # digits ("Prg. 5ICI" for Prg. 510, 10-12): look-alikes read as digits,
+    # the expected number -- or it with one digit more (the edge read as a
+    # letter) -- is the same program.
+    if expected_number and expected_number[0] == "prg" and not seen_number:
+        token = re.search(r"Prg\s*\.?\s*\[?\s*([0-9A-Za-zÛØ|!]{2,5})", seen_title or "", re.IGNORECASE)
+        if token:
+            digits = token.group(1).translate(_PRG_LOOKALIKES)
+            if digits.isdigit() and digits.startswith(expected_number[1]) and len(digits) - len(expected_number[1]) <= 1:
+                return True
     if expected_number and seen_number:
         if expected_number[0] != seen_number[0]:
             return False
@@ -1420,7 +1437,12 @@ class ActionRun:
             if _window_process(front) == _window_process(hwnd):
                 title = screen_reader.window_title(front)
                 raise RuntimeError(f"Uniware opened another window ('{title}' -- a message or question?) -- stopped for safety.")
-            raise RuntimeError("Uniware lost focus (another window was clicked) -- stopped for safety.")
+            # Which window took it (a pop-up, a notification, another program).
+            try:
+                other = screen_reader.window_title(front) or "(no title)"
+            except Exception:  # noqa: BLE001
+                other = "?"
+            raise RuntimeError(f"Uniware lost focus (another window came in front: '{other}') -- stopped for safety.")
 
     def _read(self, hwnd, timeout: float = 3.0):
         image = screen_reader.capture_when_settled(hwnd, timeout=timeout)

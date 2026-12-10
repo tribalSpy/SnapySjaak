@@ -467,7 +467,9 @@ def _prg_number(text: str) -> str | None:
         if digits.isdigit():
             return digits
     return None
-SCREEN_NUMBER_RE = re.compile(r"^(.*?)\s*\[?(\d{1,4})\]?$")
+# "Track Trace Purchase [153]" -- also with the bracket read as a round one
+# ("[153)", 10-12: every Track & Trace run stopped on it).
+SCREEN_NUMBER_RE = re.compile(r"^(.*?)\s*[\[(]?(\d{1,4})[\])]?$")
 
 
 def screen_identity(lines: list[dict], image_height: int, image_width: int = 0) -> tuple[str, str]:
