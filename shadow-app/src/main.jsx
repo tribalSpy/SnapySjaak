@@ -31891,7 +31891,7 @@ function IkGrowerCheck() {
         <div className="ik-filterbar ik-cust-bar-row">
           <div className="ik-filter-group">
             <select value={grower} onChange={(event) => setGrower(event.target.value)} aria-label="Grower">
-              {!growers.some((entry) => entry.key === grower) && grower && <option value={grower}>{grower}</option>}
+              {!growers.some((entry) => entry.key === grower) && grower && <option value={grower}>{check?.grower_name || grower} -- no lines of this kind</option>}
               {growers.map((entry) => <option key={entry.key} value={entry.key}>{entry.name}{entry.fh_number ? ` (${entry.fh_number})` : ""} · {formatInkoopEuro(entry.value)}</option>)}
             </select>
           </div>

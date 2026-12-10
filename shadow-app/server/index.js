@@ -204,7 +204,7 @@ import {
   getInkoopLotSales,
   saveInkoopAttentionInvoice,
   getInkoopAttentionInvoices,
-  getInkoopPlantGrowers,
+  getInkoopGrowerKindRows,
   getInkoopGrowerVbnLines,
   getInkoopAttentionLines,
   getInkoopConnectLotsOfSuppliers,
@@ -15238,6 +15238,25 @@ function inkoopGrowerLineKind(row, handMap) {
   if (row.level1 === "2" || row.level1 === "3") return "plants";
   if (row.level1 === "1") return "flowers";
   return kind;
+}
+
+// The grower list of the Grower check for one kind: only growers that
+// invoiced lines of that kind (plants for plants, flowers for flowers ...),
+// by their spend in that kind; "all" = every grower.
+async function listInkoopGrowersOfKind({ from, to, kind }) {
+  const [rows, handRows] = await Promise.all([getInkoopGrowerKindRows({ from, to }), getInkoopSalesGroupMap().catch(() => [])]);
+  const handMap = new Map(handRows.map((row) => [row.sales_group, row.main_group]));
+  const growers = new Map();
+  for (const row of rows) {
+    if (kind !== "all" && inkoopGrowerLineKind(row, handMap) !== kind) continue;
+    const entry = growers.get(row.key) || { key: row.key, name: row.name || row.key, fh_number: row.fh_number || "", lines: 0, value: 0 };
+    entry.lines += Number(row.lines) || 0;
+    entry.value += Number(row.value) || 0;
+    if (!entry.fh_number && row.fh_number) entry.fh_number = row.fh_number;
+    growers.set(row.key, entry);
+  }
+  return [...growers.values()].map((entry) => ({ ...entry, value: Math.round(entry.value * 100) / 100 }))
+    .sort((left, right) => right.value - left.value).slice(0, 400);
 }
 
 async function buildInkoopGrowerCheck({ from, to, grower, cut, kind = "plants" }) {
@@ -34518,7 +34537,7 @@ async function handleApi(req, res, url) {
       return;
     }
     try {
-      const growers = await getInkoopPlantGrowers({ from, to });
+      const growers = await listInkoopGrowersOfKind({ from, to, kind });
       sendJson(res, 200, { growers, check: grower ? await buildInkoopGrowerCheck({ from, to, grower, cut: cut < from ? from : cut, kind }) : null });
     } catch (error) {
       sendJson(res, 500, { error: error instanceof Error ? error.message : String(error) });
