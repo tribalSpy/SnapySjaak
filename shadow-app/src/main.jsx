@@ -31721,6 +31721,9 @@ function IkGrowerCheck() {
   const [measure, setMeasure] = useState("pieces");
   const [step, setStep] = useState("day");
   const [pgroup, setPgroup] = useState("");
+  const [topSide, setTopSide] = useState("cheaper");
+  const [topSort, setTopSort] = useState("euro");
+  const [topAll, setTopAll] = useState(false);
   const requestRef = useRef(0);
   useEffect(() => {
     const request = requestRef.current + 1;
@@ -31830,6 +31833,35 @@ function IkGrowerCheck() {
   const groupRows = [...groupSums.values()].map((entry) => ({ group: entry.group, ...perWeek(entry) }))
     .filter((entry) => entry.own_before + entry.own_after > 0)
     .sort((left, right) => (right.own_before - right.own_after) - (left.own_before - left.own_after));
+  // The top: every compared line of the grower (product + pot size where both
+  // sides have it, else the VBN code), cheaper or dearer than the others by
+  // more than 2%; € = the grower's pieces × the price gap.
+  const priceLines = [];
+  for (const product of check?.products || []) {
+    if (product.generic || (pgroup && product.group !== pgroup)) continue;
+    const add = (pot, ownPieces, ownPrice, othersPieces, othersPrice, others, basis) => {
+      if (!ownPieces || ownPrice === null || !othersPrice) return;
+      const rate = ownPrice / othersPrice - 1;
+      if (Math.abs(rate) <= 0.02) return;
+      const cheapest = others.filter((entry) => entry.price !== null).sort((left, right) => left.price - right.price)[0];
+      priceLines.push({
+        key: `${product.vbn}|${pot}`, product, pot, basis, ownPieces, ownPrice, othersPieces, othersPrice, rate,
+        euro: ownPieces * (othersPrice - ownPrice), cheapest, count: others.length,
+      });
+    };
+    if (product.basis === "pot") {
+      for (const entry of product.pot_prices) {
+        if (entry.pot && entry.own_pieces > 0 && entry.others_pieces > 0) add(entry.pot, entry.own_pieces, entry.own_price, entry.others_pieces, entry.others_price, entry.growers, "pot");
+      }
+    } else if (product.basis === "vbn") {
+      add("", product.own.pieces, product.own.price, product.others.pieces, product.others.price, product.growers, "vbn");
+    }
+  }
+  const cheaperLines = priceLines.filter((entry) => entry.rate < 0);
+  const dearerLines = priceLines.filter((entry) => entry.rate > 0);
+  const topLines = (topSide === "cheaper" ? cheaperLines : dearerLines)
+    .sort((left, right) => (topSort === "rate" ? Math.abs(right.rate) - Math.abs(left.rate) : Math.abs(right.euro) - Math.abs(left.euro)));
+  const lineSum = (list) => list.reduce((sum, entry) => sum + Math.abs(entry.euro), 0);
   return (
     <>
       <div className="data-table-card ik-card">
@@ -31872,6 +31904,61 @@ function IkGrowerCheck() {
           </div>
         )}
       </div>
+      {check && (
+        <div className="data-table-card ik-card">
+          <div className="ik-card-head">
+            <strong>Top: where {name} is {topSide}{pgroup ? ` · ${pgroup}` : ""}</strong>
+            <span className="row-actions">
+              <span className="ik-filter-group" role="group" aria-label="Cheaper or dearer">
+                <button type="button" className={`ik-chip${topSide === "cheaper" ? " on" : ""}`} aria-pressed={topSide === "cheaper"} onClick={() => setTopSide("cheaper")}>
+                  Cheaper <span className="muted">{cheaperLines.length} · {formatInkoopEuro(lineSum(cheaperLines))}</span>
+                </button>
+                <button type="button" className={`ik-chip${topSide === "dearer" ? " on" : ""}`} aria-pressed={topSide === "dearer"} onClick={() => setTopSide("dearer")}>
+                  Dearer <span className="muted">{dearerLines.length} · {formatInkoopEuro(lineSum(dearerLines))}</span>
+                </button>
+              </span>
+              <span className="ik-filter-group" role="group" aria-label="Sort by">
+                <button type="button" className={`ik-chip${topSort === "euro" ? " on" : ""}`} aria-pressed={topSort === "euro"} onClick={() => setTopSort("euro")}>by €</button>
+                <button type="button" className={`ik-chip${topSort === "rate" ? " on" : ""}`} aria-pressed={topSort === "rate"} onClick={() => setTopSort("rate")}>by %</button>
+              </span>
+            </span>
+          </div>
+          <div className="table-wrap">
+            <table className="data-table ik-table">
+              <thead>
+                <tr>
+                  <th className="num">#</th><th>VBN</th><th>Product</th><th>Pot</th><th className="num">{name} pcs</th><th className="num">{name} € / pc</th>
+                  <th className="num">Others € / pc</th><th className="num">Difference</th><th className="num">{topSide === "cheaper" ? "Saved" : "Paid more"}</th><th>Cheapest other grower</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(topAll ? topLines : topLines.slice(0, 20)).map((entry, index) => {
+                  const tone = ikGrowerTone(entry.rate);
+                  return (
+                    <tr key={entry.key} className="clickable-row" onClick={() => { setOpenVbn(entry.product.vbn); setSearch(entry.product.vbn); setVerdict(""); }} title="Click: show this product in the list below">
+                      <td className="num muted">{index + 1}</td>
+                      <td>{entry.product.vbn}</td>
+                      <td><strong>{entry.product.description}</strong> <small className="muted">{entry.product.group}</small></td>
+                      <td>{entry.pot ? (/^\d/.test(entry.pot) ? `P${entry.pot}` : entry.pot) : <span className="muted" title="Pot size not known on both sides: compared on the VBN code">pot ?</span>}</td>
+                      <td className="num">{ikPieces(entry.ownPieces)}</td>
+                      <td className={`num ${tone}`}>{formatInkoopEuro(entry.ownPrice)}</td>
+                      <td className="num" title={`${ikPieces(entry.othersPieces)} pcs from ${entry.count} grower${entry.count === 1 ? "" : "s"}`}>{formatInkoopEuro(entry.othersPrice)}</td>
+                      <td className={`num ${tone}`}>{ikPercent(entry.rate)}</td>
+                      <td className={`num ${tone}`}>{formatInkoopEuro(Math.abs(entry.euro))}</td>
+                      <td>{entry.cheapest ? `${entry.cheapest.name} ${formatInkoopEuro(entry.cheapest.price)}` : <span className="muted">–</span>}</td>
+                    </tr>
+                  );
+                })}
+                {!topLines.length && <tr><td colSpan={10} className="muted">No line where {name} is {topSide} than the other growers.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+          <div className="muted">
+            {topLines.length > 20 && <button type="button" className="ik-chip" onClick={() => setTopAll(!topAll)}>{topAll ? "Show the top 20" : `Show all ${topLines.length}`}</button>}
+            {" "}From the invoice lines: per product on the same pot size where both sides have it, else on the VBN code ("pot ?"); generic codes left out; within 2% not counted. {topSide === "cheaper" ? "Saved" : "Paid more"} = {name}'s pieces × the price gap to the others' average.
+          </div>
+        </div>
+      )}
       {check && (
         <div className="data-table-card ik-card">
           <div className="ik-card-head">
