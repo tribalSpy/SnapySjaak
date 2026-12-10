@@ -31694,6 +31694,12 @@ function ikPercent(value, digits = 0) {
   return `${number > 0 ? "+" : ""}${number.toFixed(digits)}%`;
 }
 
+// The grower's price against another: dearer (red) / cheaper (green), within 2% no colour.
+function ikGrowerTone(rate) {
+  if (rate === null || rate === undefined || !Number.isFinite(rate)) return "";
+  return rate > 0.02 ? "ik-grower-dear" : rate < -0.02 ? "ik-grower-cheap" : "";
+}
+
 function IkGrowerCheck() {
   const today = localDateIso();
   const [period, setPeriod] = useState({ from: "2026-09-01", to: today, cut: "2026-11-15" });
@@ -31919,12 +31925,21 @@ function IkGrowerCheck() {
             <span><i style={{ background: IK_GROWER_OTHERS }} />Other growers, same products</span>
             <span className="muted">dashed line: the stop day{step === "week" ? "'s week · weeks start on Monday" : ""} · point at a bar for its figures</span>
           </div>
+        </div>
+      )}
+      {check && (
+        <div className={`ik-grower-split${groupRows.length ? "" : " single"}`}>
           {groupRows.length > 0 && (
-            <div className="ik-cust-scroll">
+            <div className="data-table-card ik-card ik-grower-groups">
+              <div className="ik-card-head">
+                <strong>Product groups</strong>
+                {pgroup && <button type="button" className="ik-chip on" onClick={() => setPgroup("")}>{pgroup} ✕</button>}
+              </div>
+              <div className="ik-grower-groups-scroll">
               <table className="data-table ik-table">
                 <thead>
                   <tr>
-                    <th>Product group</th><th className="num">{name} / week before → after</th><th className="num">Others / week before → after</th>
+                    <th>Product group</th><th className="num" title="Per week, before → after the stop day">{name} / wk</th><th className="num" title="Per week, before → after the stop day">Others / wk</th>
                     <th className="num">Total</th><th className="num">Taken over</th>
                   </tr>
                 </thead>
@@ -31946,13 +31961,11 @@ function IkGrowerCheck() {
                   })}
                 </tbody>
               </table>
+              </div>
               <div className="muted">Sorted by what {name} lost most · click a group to show only it (chart, figures and products).</div>
             </div>
           )}
-        </div>
-      )}
-      {check && (
-        <div className="data-table-card ik-card">
+        <div className="data-table-card ik-card ik-grower-products">
           <div className="ik-card-head">
             <strong>Products</strong>
             <span className="row-actions">
@@ -31992,7 +32005,7 @@ function IkGrowerCheck() {
                         <td>{product.pots.length ? product.pots.map((pot) => (/^\d/.test(pot) ? `P${pot}` : pot)).join(", ") : <span className="muted">–</span>}</td>
                         <td className="num">{ikPieces(product.own.pieces)}</td>
                         <td className="num">{formatInkoopEuro(product.own.value)}</td>
-                        <td className="num" title={`${formatInkoopEuro(product.own.min)} – ${formatInkoopEuro(product.own.max)}`}>{formatInkoopEuro(product.own.price)}</td>
+                        <td className={`num ${product.generic ? "" : ikGrowerTone(product.difference)}`} title={`${formatInkoopEuro(product.own.min)} – ${formatInkoopEuro(product.own.max)}`}>{formatInkoopEuro(product.own.price)}</td>
                         <td className="num" title={product.others.pieces ? `${formatInkoopEuro(product.others.min)} – ${formatInkoopEuro(product.others.max)}` : ""}>{product.others.pieces ? formatInkoopEuro(product.others.price) : <span className="muted">only here</span>}</td>
                         <td className="num" title={product.basis === "pot" ? "On the same pot size" : product.basis === "vbn" ? "On the VBN code only: the pot sizes are not known on both sides (they may differ)" : ""}>
                           {product.difference === null ? "–" : <span className={product.generic ? "muted" : product.difference > 0.02 ? "ik-kind-down" : product.difference < -0.02 ? "ik-kind-up" : ""}>{ikPercent(product.difference)}</span>}
@@ -32010,17 +32023,21 @@ function IkGrowerCheck() {
                               <table className="data-table ik-table">
                                 <thead><tr><th>Pot size</th><th className="num">{name} pcs</th><th className="num">{name} € / pc</th><th className="num">Others pcs</th><th className="num">Others € / pc</th><th className="num">Difference</th><th>Other growers (€ / pc)</th></tr></thead>
                                 <tbody>
-                                  {product.pot_prices.map((entry) => (
-                                    <tr key={entry.pot || "-"}>
-                                      <td>{entry.pot ? (/^\d/.test(entry.pot) ? `P${entry.pot}` : entry.pot) : <span className="muted">not known (before 01-11 / no lot)</span>}</td>
-                                      <td className="num">{entry.own_pieces ? ikPieces(entry.own_pieces) : "–"}</td>
-                                      <td className="num">{entry.own_price === null ? "–" : formatInkoopEuro(entry.own_price)}</td>
-                                      <td className="num">{entry.others_pieces ? ikPieces(entry.others_pieces) : "–"}</td>
-                                      <td className="num">{entry.others_price === null ? "–" : formatInkoopEuro(entry.others_price)}</td>
-                                      <td className="num">{entry.own_price !== null && entry.others_price ? ikPercent(entry.own_price / entry.others_price - 1) : "–"}</td>
-                                      <td>{entry.growers.slice(0, 6).map((grower) => `${grower.name} ${formatInkoopEuro(grower.price)}`).join(" · ") || <span className="muted">–</span>}</td>
-                                    </tr>
-                                  ))}
+                                  {product.pot_prices.map((entry) => {
+                                    const rate = entry.own_price !== null && entry.others_price ? entry.own_price / entry.others_price - 1 : null;
+                                    const tone = ikGrowerTone(rate);
+                                    return (
+                                      <tr key={entry.pot || "-"}>
+                                        <td>{entry.pot ? (/^\d/.test(entry.pot) ? `P${entry.pot}` : entry.pot) : <span className="muted">not known (before 01-11 / no lot)</span>}</td>
+                                        <td className="num">{entry.own_pieces ? ikPieces(entry.own_pieces) : "–"}</td>
+                                        <td className={`num ${tone}`}>{entry.own_price === null ? "–" : formatInkoopEuro(entry.own_price)}</td>
+                                        <td className="num">{entry.others_pieces ? ikPieces(entry.others_pieces) : "–"}</td>
+                                        <td className="num">{entry.others_price === null ? "–" : formatInkoopEuro(entry.others_price)}</td>
+                                        <td className={`num ${tone}`}>{rate === null ? "–" : <>{ikPercent(rate)}{tone && <small>{rate > 0 ? " dearer" : " cheaper"}</small>}</>}</td>
+                                        <td>{entry.growers.slice(0, 6).map((grower) => `${grower.name} ${formatInkoopEuro(grower.price)}`).join(" · ") || <span className="muted">–</span>}</td>
+                                      </tr>
+                                    );
+                                  })}
                                 </tbody>
                               </table>
                             )}
@@ -32039,7 +32056,7 @@ function IkGrowerCheck() {
                                       <td><i className="ik-cust-dot" style={{ background: IK_GROWER_OTHERS }} />{entry.name}</td>
                                       <td className="num">{ikPieces(entry.pieces)}</td><td className="num">{formatInkoopEuro(entry.value)}</td><td className="num">{formatInkoopEuro(entry.price)}</td>
                                       <td className="num">{formatInkoopEuro(entry.min)} – {formatInkoopEuro(entry.max)}</td>
-                                      <td className="num">{entry.price && product.own.price ? ikPercent(product.own.price / entry.price - 1) : "–"}</td>
+                                      <td className={`num ${entry.price && product.own.price ? ikGrowerTone(product.own.price / entry.price - 1) : ""}`}>{entry.price && product.own.price ? ikPercent(product.own.price / entry.price - 1) : "–"}</td>
                                       <td className="num">{check.before_weeks && check.after_weeks ? `${ikPieces(entry.before / check.before_weeks)} → ${ikPieces(entry.after / check.after_weeks)}` : "–"}</td>
                                     </tr>
                                   ))}
@@ -32057,6 +32074,7 @@ function IkGrowerCheck() {
             </table>
           </div>
           <div className="muted">Difference: {name}'s price against the other growers' average (red: {name} dearer). "vs {name}" in a product's growers: + means {name} pays more than at that grower.</div>
+        </div>
         </div>
       )}
     </>

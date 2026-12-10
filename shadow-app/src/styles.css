@@ -4625,6 +4625,21 @@ table.data-table.balance-table.ik-table.ik-inv-invoices td:nth-child(n+7), table
 .ik-grower-verdict.less { color: #e5534b; border-color: #e5534b; }
 .ik-grower-verdict.still { opacity: 0.7; }
 .ik-grower-detail > td { background: rgba(127, 127, 127, 0.06); padding: 8px 12px 12px 28px; }
+/* Grower check: product groups left (sticky, own scroll), products right. */
+.ik-grower-split { display: grid; grid-template-columns: minmax(420px, 30%) minmax(0, 1fr); gap: 12px; align-items: start; }
+.ik-grower-split.single { grid-template-columns: minmax(0, 1fr); }
+.ik-grower-split > .ik-card { margin: 0; min-width: 0; }
+.ik-grower-groups { position: sticky; top: 8px; }
+.ik-grower-groups-scroll { max-height: calc(100vh - 140px); overflow: auto; }
+.ik-grower-groups-scroll thead th { position: sticky; top: 0; z-index: 1; }
+@media (max-width: 1200px) {
+  .ik-grower-split { grid-template-columns: minmax(0, 1fr); }
+  .ik-grower-groups { position: static; }
+  .ik-grower-groups-scroll { max-height: 420px; }
+}
+/* The grower's price: red = dearer than the others, green = cheaper. */
+td.ik-grower-dear { background: rgba(213, 94, 0, 0.16); color: #ff8a5c; font-weight: 600; }
+td.ik-grower-cheap { background: rgba(0, 158, 115, 0.16); color: #3ddc97; font-weight: 600; }
 
 /* Methode B screen (/methode-b): the hall TV, white with black lines and big
    text like the old Streamlit screen; 4 rows fill the height. */
