@@ -31724,6 +31724,7 @@ function IkGrowerCheck() {
   const [topSide, setTopSide] = useState("cheaper");
   const [topSort, setTopSort] = useState("euro");
   const [topAll, setTopAll] = useState(false);
+  const [topBase, setTopBase] = useState("cheapest");
   const requestRef = useRef(0);
   useEffect(() => {
     const request = requestRef.current + 1;
@@ -31841,12 +31842,14 @@ function IkGrowerCheck() {
     if (product.generic || (pgroup && product.group !== pgroup)) continue;
     const add = (pot, ownPieces, ownPrice, othersPieces, othersPrice, others, basis) => {
       if (!ownPieces || ownPrice === null || !othersPrice) return;
-      const rate = ownPrice / othersPrice - 1;
+      const cheapest = others.filter((entry) => entry.price).sort((left, right) => left.price - right.price)[0];
+      // Against the cheapest other grower (default) or the others' average.
+      const basePrice = topBase === "cheapest" ? (cheapest?.price || othersPrice) : othersPrice;
+      const rate = ownPrice / basePrice - 1;
       if (Math.abs(rate) <= 0.02) return;
-      const cheapest = others.filter((entry) => entry.price !== null).sort((left, right) => left.price - right.price)[0];
       priceLines.push({
-        key: `${product.vbn}|${pot}`, product, pot, basis, ownPieces, ownPrice, othersPieces, othersPrice, rate,
-        euro: ownPieces * (othersPrice - ownPrice), cheapest, count: others.length,
+        key: `${product.vbn}|${pot}`, product, pot, basis, ownPieces, ownPrice, othersPieces, othersPrice, basePrice, rate,
+        euro: ownPieces * (basePrice - ownPrice), cheapest, count: others.length,
       });
     };
     if (product.basis === "pot") {
@@ -31917,6 +31920,10 @@ function IkGrowerCheck() {
                   Dearer <span className="muted">{dearerLines.length} · {formatInkoopEuro(lineSum(dearerLines))}</span>
                 </button>
               </span>
+              <span className="ik-filter-group" role="group" aria-label="Compared with">
+                <button type="button" className={`ik-chip${topBase === "cheapest" ? " on" : ""}`} aria-pressed={topBase === "cheapest"} onClick={() => setTopBase("cheapest")}>vs cheapest other</button>
+                <button type="button" className={`ik-chip${topBase === "average" ? " on" : ""}`} aria-pressed={topBase === "average"} onClick={() => setTopBase("average")}>vs others' average</button>
+              </span>
               <span className="ik-filter-group" role="group" aria-label="Sort by">
                 <button type="button" className={`ik-chip${topSort === "euro" ? " on" : ""}`} aria-pressed={topSort === "euro"} onClick={() => setTopSort("euro")}>by €</button>
                 <button type="button" className={`ik-chip${topSort === "rate" ? " on" : ""}`} aria-pressed={topSort === "rate"} onClick={() => setTopSort("rate")}>by %</button>
@@ -31928,7 +31935,7 @@ function IkGrowerCheck() {
               <thead>
                 <tr>
                   <th className="num">#</th><th>VBN</th><th>Product</th><th>Pot</th><th className="num">{name} pcs</th><th className="num">{name} € / pc</th>
-                  <th className="num">Others € / pc</th><th className="num">Difference</th><th className="num">{topSide === "cheaper" ? "Saved" : "Paid more"}</th><th>Cheapest other grower</th>
+                  <th>Cheapest other grower</th><th className="num">Others' average</th><th className="num">Difference</th><th className="num">{topSide === "cheaper" ? "Saved" : "Paid more"}</th>
                 </tr>
               </thead>
               <tbody>
@@ -31942,10 +31949,10 @@ function IkGrowerCheck() {
                       <td>{entry.pot ? (/^\d/.test(entry.pot) ? `P${entry.pot}` : entry.pot) : <span className="muted" title="Pot size not known on both sides: compared on the VBN code">pot ?</span>}</td>
                       <td className="num">{ikPieces(entry.ownPieces)}</td>
                       <td className={`num ${tone}`}>{formatInkoopEuro(entry.ownPrice)}</td>
-                      <td className="num" title={`${ikPieces(entry.othersPieces)} pcs from ${entry.count} grower${entry.count === 1 ? "" : "s"}`}>{formatInkoopEuro(entry.othersPrice)}</td>
+                      <td className={topBase === "cheapest" ? "" : "muted"} title={entry.cheapest ? `${ikPieces(entry.cheapest.pieces)} pcs` : ""}>{entry.cheapest ? <>{entry.cheapest.name} <strong>{formatInkoopEuro(entry.cheapest.price)}</strong></> : <span className="muted">–</span>}</td>
+                      <td className={`num${topBase === "average" ? "" : " muted"}`} title={`${ikPieces(entry.othersPieces)} pcs from ${entry.count} grower${entry.count === 1 ? "" : "s"}`}>{formatInkoopEuro(entry.othersPrice)}</td>
                       <td className={`num ${tone}`}>{ikPercent(entry.rate)}</td>
                       <td className={`num ${tone}`}>{formatInkoopEuro(Math.abs(entry.euro))}</td>
-                      <td>{entry.cheapest ? `${entry.cheapest.name} ${formatInkoopEuro(entry.cheapest.price)}` : <span className="muted">–</span>}</td>
                     </tr>
                   );
                 })}
@@ -31955,7 +31962,7 @@ function IkGrowerCheck() {
           </div>
           <div className="muted">
             {topLines.length > 20 && <button type="button" className="ik-chip" onClick={() => setTopAll(!topAll)}>{topAll ? "Show the top 20" : `Show all ${topLines.length}`}</button>}
-            {" "}From the invoice lines: per product on the same pot size where both sides have it, else on the VBN code ("pot ?"); generic codes left out; within 2% not counted. {topSide === "cheaper" ? "Saved" : "Paid more"} = {name}'s pieces × the price gap to the others' average.
+            {" "}From the invoice lines: per product on the same pot size where both sides have it, else on the VBN code ("pot ?"); generic codes left out; within 2% not counted. Difference and {topSide === "cheaper" ? "saved" : "paid more"} = against {topBase === "cheapest" ? "the cheapest other grower of that product (and pot)" : "the other growers' average"}: {name}'s pieces × the price gap.
           </div>
         </div>
       )}
