@@ -95,9 +95,11 @@ function RadioItems({ title, event, items, audio, online, busy, send }) {
     if (ok) setEditing(null);
   };
   return (
-    <div className="data-table-card radio-card">
-      <div className="radio-card-head">
-        <h3>{title} <small className="muted">{items.length}</small></h3>
+    <details className="data-table-card radio-card radio-fold">
+      <summary>
+        <strong>{title}</strong> <span className="muted">{items.length}{items.length ? ` · ${items.filter((item) => item.enabled).length} on` : ""}</span>
+      </summary>
+      <div className="radio-actions">
         <button type="button" disabled={!online || busy} onClick={() => setEditing(editing === "new" ? null : "new")}>{event ? "📅 New event" : "➕ New alarm"}</button>
       </div>
       {editing === "new" && <RadioAlarmForm event={event} audio={audio} disabled={!online || busy} onSave={save} onCancel={() => setEditing(null)} />}
@@ -138,7 +140,7 @@ function RadioItems({ title, event, items, audio, online, busy, send }) {
           </tbody>
         </table>
       </div>
-    </div>
+    </details>
   );
 }
 
@@ -149,11 +151,11 @@ function RadioSchedule({ schedule, presets, online, busy, send }) {
   const set = (day, key, value) => { setDirty(true); setDays((current) => current.map((row) => (row.day === day ? { ...row, [key]: value } : row))); };
   const stations = presets.filter((preset) => preset.url);
   return (
-    <div className="data-table-card radio-card">
-      <div className="radio-card-head">
-        <h3>Weekly radio timer</h3>
-        <span className="muted">The laptop follows these times even when nobody has a page open.</span>
-      </div>
+    <details className="data-table-card radio-card radio-fold">
+      <summary>
+        <strong>🗓 Weekly radio timer</strong> <span className="muted">{days.filter((row) => row.enabled).length} of 7 days on{dirty ? " · not saved" : ""}</span>
+      </summary>
+      <div className="muted">The laptop follows these times even when nobody has a page open.</div>
       <div className="table-wrap">
         <table className="data-table">
           <thead><tr><th>Day</th><th>On</th><th>Start</th><th>Stop</th><th>Station</th><th>Volume</th></tr></thead>
@@ -184,7 +186,7 @@ function RadioSchedule({ schedule, presets, online, busy, send }) {
         <button type="button" className="primary" disabled={!online || busy || !dirty} onClick={async () => { if (await send("save_schedule", days)) setDirty(false); }}>Save weekly timer</button>
         {dirty && <button type="button" onClick={() => { setDirty(false); setDays(schedule); }}>Undo changes</button>}
       </div>
-    </div>
+    </details>
   );
 }
 
@@ -199,9 +201,9 @@ function RadioAudio({ audio, online, busy, send }) {
     if (input.current) input.current.value = "";
   };
   return (
-    <div className="data-table-card radio-card">
+    <details className="data-table-card radio-card radio-fold">
+      <summary><strong>🎵 Sounds on the laptop</strong> <span className="muted">{audio.length}</span></summary>
       <div className="radio-card-head">
-        <h3>Sounds on the laptop <small className="muted">{audio.length}</small></h3>
         <span className="radio-actions">
           <input ref={input} type="file" accept=".mp3,.wav,audio/mpeg,audio/wav" disabled={!online || busy} onChange={(e) => upload(e.target.files?.[0])} />
           <label className="checkbox-label"><input type="checkbox" checked={replace} onChange={(e) => setReplace(e.target.checked)} /><span>Replace a file with the same name</span></label>
@@ -211,7 +213,7 @@ function RadioAudio({ audio, online, busy, send }) {
         {audio.map((file) => <span key={file.name} className="radio-audio">{file.name} <small className="muted">{Math.round(file.size / 1024)} KB</small></span>)}
         {!audio.length && <span className="muted">No sounds listed.</span>}
       </div>
-    </div>
+    </details>
   );
 }
 
@@ -278,11 +280,17 @@ export default function RadioPage({ apiJson }) {
       )}
 
       <div className="data-table-card radio-card radio-status">
+        <div className="radio-emergency">
+          <button type="button" className="danger" disabled={!online || busy || state.emergency}
+            onClick={() => { if (window.confirm("Trigger the EMERGENCY alarm in the warehouse?")) send("emergency", "on"); }}>🚨 Emergency</button>
+          {state.emergency && <button type="button" disabled={!online || busy} onClick={() => send("emergency", "off")}>🛑 Reset</button>}
+        </div>
         <div>
           <span className={`radio-dot ${online ? "on" : "off"}`} />
           <strong>{online ? "Laptop online" : "Laptop offline"}</strong>
           <span className="muted"> · last seen {timeAgo(status.last_seen)}</span>
           {!online && snap.state && <span className="muted"> · showing the setup it sent {timeAgo(status.snapshot_at)} (read-only)</span>}
+          {status.connected_elsewhere && <div className="notice">The laptop is connected to another copy of the app (a second Render instance, or one a deploy is replacing): buttons work only on the copy it is connected to. Set the service to 1 instance in Render, or wait a minute after a deploy.</div>}
         </div>
         <div className="radio-now">
           {state.playing ? "▶" : "⏹"} <strong>{state.playing ? (state.station || stationName(state.station_url, presets) || "Playing") : "Stopped"}</strong>
@@ -330,25 +338,19 @@ export default function RadioPage({ apiJson }) {
             </div>
           </div>
         )}
+        <details className="radio-fold-inline">
+          <summary className="muted">Manual stream URL</summary>
         <div className="radio-controls">
           <input className="radio-url" value={manualUrl} placeholder="Manual stream URL (https://…)" onChange={(e) => setManualUrl(e.target.value)} />
           <button type="button" disabled={!online || busy || !/^https?:\/\//i.test(manualUrl.trim())} onClick={() => send("play", { url: manualUrl.trim() })}>▶ Play this URL</button>
         </div>
+        </details>
       </div>
 
       <RadioSchedule schedule={snap.schedule || []} presets={presets} online={online} busy={busy} send={send} />
       <RadioItems title="⏰ Alarms" items={snap.alarms || []} audio={audio} online={online} busy={busy} send={send} />
       <RadioItems title="📅 One-time events" event items={snap.events || []} audio={audio} online={online} busy={busy} send={send} />
       <RadioAudio audio={audio} online={online} busy={busy} send={send} />
-
-      <div className="data-table-card radio-card">
-        <div className="radio-card-head"><h3>🚨 Emergency alarm</h3><span className="muted">{state.emergency ? "ACTIVE" : "System ready"}</span></div>
-        <div className="radio-controls">
-          <button type="button" className="danger" disabled={!online || busy || state.emergency}
-            onClick={() => { if (window.confirm("Trigger the EMERGENCY alarm in the warehouse?")) send("emergency", "on"); }}>🚨 Trigger emergency</button>
-          <button type="button" disabled={!online || busy || !state.emergency} onClick={() => send("emergency", "off")}>🛑 Reset emergency</button>
-        </div>
-      </div>
     </div>
   );
 }

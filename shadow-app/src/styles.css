@@ -5940,3 +5940,11 @@ table.data-table.balance-table.ik-table.ik-inv-invoices td:nth-child(n+7), table
 .radio-audio { padding: 3px 8px; border-radius: 6px; background: rgba(127, 127, 127, 0.12); font-size: 0.85em; }
 .radio-emergency-banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-weight: 700; }
 .radio-page button.danger { background: #b91c1c; color: #fff; border-color: #b91c1c; }
+.radio-page { gap: 10px; }
+.radio-status { position: relative; padding-right: 180px; }
+.radio-emergency { position: absolute; top: 12px; right: 16px; display: flex; gap: 6px; }
+.radio-fold { padding: 10px 16px; }
+.radio-fold > summary { cursor: pointer; list-style: revert; }
+.radio-fold[open] > summary { margin-bottom: 8px; }
+.radio-fold-inline > summary { cursor: pointer; font-size: 0.9em; }
+@media (max-width: 700px) { .radio-status { padding-right: 16px; } .radio-emergency { position: static; } }

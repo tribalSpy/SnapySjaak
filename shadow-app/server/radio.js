@@ -235,12 +235,42 @@ export function sendRadioCommand(action, value = null) {
   });
 }
 
+// Not connected to this process: the stored setup again (at most every 5 s)
+// -- another copy of the app (a second Render instance, or one being
+// replaced by a deploy) may hold the laptop's socket; its heartbeats store
+// the setup every 20 s, so the page still shows it and when it was last seen.
+let storedCheckedAt = 0;
+let storedSeenAt = null;
+async function refreshStoredSnapshot() {
+  if (Date.now() - storedCheckedAt < 5000) return;
+  storedCheckedAt = Date.now();
+  try {
+    const row = await getRadioSnapshot();
+    if (!row) return;
+    const at = row.updated_at ? new Date(row.updated_at).toISOString() : null;
+    storedSeenAt = at;
+    if (!snapshotAt || (at && at > snapshotAt)) {
+      snapshot = row.data || null;
+      snapshotAt = at;
+      snapshotKey = JSON.stringify(snapshot || null);
+      if (snapshot?.state) lastState = snapshot.state;
+    }
+  } catch {
+    // keep what we have
+  }
+}
+
 export async function getRadioStatus() {
   await loadSnapshotOnce();
+  const connected = Boolean(laptop?.socket && laptop.socket.readyState === 1);
+  if (!connected) await refreshStoredSnapshot();
+  const seen = [lastSeen, storedSeenAt].filter(Boolean).sort().pop() || null;
   return {
-    connected: Boolean(laptop?.socket && laptop.socket.readyState === 1),
+    connected,
+    // Heard of within the last minute, but by another copy of the app.
+    connected_elsewhere: !connected && Boolean(storedSeenAt && Date.now() - Date.parse(storedSeenAt) < 60000),
     connected_at: laptop?.connectedAt || null,
-    last_seen: lastSeen,
+    last_seen: seen,
     token_set: Boolean(radioToken()),
     state: lastState,
     snapshot,
