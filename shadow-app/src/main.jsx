@@ -31786,7 +31786,7 @@ function IkGrowerCheck() {
             <span className="muted">Stop day</span>
             <input type="date" className="ik-date-sm" value={period.cut} min={period.from} max={period.to} onChange={(event) => event.target.value && setPeriod((current) => ({ ...current, cut: event.target.value }))} aria-label="Stop day" />
           </div>
-          <span className="ik-info" title={"The grower's products: every VBN code on its invoice lines in the period. The same VBN code bought from other growers is the same product (the same variety); its price per piece is compared.\n\nA VBN code '... OV' / 'Jonge planten' / 'gemengd' stands for many products: listed, never in the price index.\nPot size: from the line's VBN features (S01) where the grower filled them in -- Handel lines mostly have none, so a code can mix pot sizes: look at the price range.\n\nVolume: pieces per week before the stop day against after it."}>ⓘ</span>
+          <span className="ik-info" title={"The grower's products: every VBN code on its invoice lines in the period. The same VBN code bought from other growers is the same product (the same variety); its price per piece is compared.\n\nA VBN code '... OV' / 'Jonge planten' / 'gemengd' stands for many products: listed, never in the price index.\nPot size: the line's VBN feature (S01), else the Potmaat of its lot in the sales list (through the Track & Trace match; the sales list starts on 01-11). The price is compared on the same pot size where both sides have one ('same pot'), else on the VBN code alone ('pot ?': pot sizes may differ -- look at the price range).\n\nVolume: pieces per week before the stop day against after it."}>ⓘ</span>
         </div>
         {error && <div className="notice danger">{error}</div>}
         {loading && !data ? <div className="notice">Loading…</div> : check && (
@@ -31795,7 +31795,7 @@ function IkGrowerCheck() {
               <div className="ik-kpi"><span className="ik-kpi-label">Bought at {name}</span><strong>{formatInkoopEuro(totals.own_value)}</strong><small>{check.products.length} product(s)</small></div>
               <div className="ik-kpi" title="Spend on products the other growers also sold (same VBN code, not a generic code)">
                 <span className="ik-kpi-label">Comparable</span><strong>{totals.own_value ? `${Math.round((totals.compared_value / totals.own_value) * 100)}%` : "–"}</strong>
-                <small>{formatInkoopEuro(totals.compared_value)} · only here {formatInkoopEuro(totals.alone_value)} · generic {formatInkoopEuro(totals.generic_value)}</small>
+                <small>{formatInkoopEuro(totals.compared_value)} ({formatInkoopEuro(totals.compared_pot_value)} on the same pot) · only here {formatInkoopEuro(totals.alone_value)} · generic {formatInkoopEuro(totals.generic_value)}</small>
               </div>
               <div className="ik-kpi" title="The grower's comparable pieces at its own price against the same pieces at the other growers' average price (100 = the same)">
                 <span className="ik-kpi-label">Price index</span>
@@ -31884,12 +31884,15 @@ function IkGrowerCheck() {
                       <tr className={`clickable-row${open ? " selected" : ""}`} onClick={() => setOpenVbn(open ? "" : product.vbn)} aria-expanded={open}>
                         <td>{product.vbn}</td>
                         <td><strong>{product.description}</strong>{product.generic && <small className="ik-cust-flag"> generic code</small>}</td>
-                        <td>{product.pots.join(", ") || <span className="muted">–</span>}</td>
+                        <td>{product.pots.length ? product.pots.map((pot) => (/^\d/.test(pot) ? `P${pot}` : pot)).join(", ") : <span className="muted">–</span>}</td>
                         <td className="num">{ikPieces(product.own.pieces)}</td>
                         <td className="num">{formatInkoopEuro(product.own.value)}</td>
                         <td className="num" title={`${formatInkoopEuro(product.own.min)} – ${formatInkoopEuro(product.own.max)}`}>{formatInkoopEuro(product.own.price)}</td>
                         <td className="num" title={product.others.pieces ? `${formatInkoopEuro(product.others.min)} – ${formatInkoopEuro(product.others.max)}` : ""}>{product.others.pieces ? formatInkoopEuro(product.others.price) : <span className="muted">only here</span>}</td>
-                        <td className="num">{product.difference === null ? "–" : <span className={product.generic ? "muted" : product.difference > 0.02 ? "ik-kind-down" : product.difference < -0.02 ? "ik-kind-up" : ""}>{ikPercent(product.difference)}</span>}</td>
+                        <td className="num" title={product.basis === "pot" ? "On the same pot size" : product.basis === "vbn" ? "On the VBN code only: the pot sizes are not known on both sides (they may differ)" : ""}>
+                          {product.difference === null ? "–" : <span className={product.generic ? "muted" : product.difference > 0.02 ? "ik-kind-down" : product.difference < -0.02 ? "ik-kind-up" : ""}>{ikPercent(product.difference)}</span>}
+                          {product.difference !== null && <small className="muted">{product.basis === "pot" ? " same pot" : " pot ?"}</small>}
+                        </td>
                         <td className="num" title={cheapest ? `Cheapest: ${cheapest.name} ${formatInkoopEuro(cheapest.price)}` : ""}>{product.growers.length || "–"}</td>
                         <td className="num">{product.rate.own_before === null ? "–" : `${ikPieces(product.rate.own_before)} → ${ikPieces(product.rate.own_after)}`}</td>
                         <td className="num">{product.rate.others_before === null ? "–" : `${ikPieces(product.rate.others_before)} → ${ikPieces(product.rate.others_after)}`}</td>
@@ -31898,6 +31901,24 @@ function IkGrowerCheck() {
                       {open && (
                         <tr className="ik-grower-detail">
                           <td colSpan={12}>
+                            {product.pot_prices.some((entry) => entry.pot) && (
+                              <table className="data-table ik-table">
+                                <thead><tr><th>Pot size</th><th className="num">{name} pcs</th><th className="num">{name} € / pc</th><th className="num">Others pcs</th><th className="num">Others € / pc</th><th className="num">Difference</th><th>Other growers (€ / pc)</th></tr></thead>
+                                <tbody>
+                                  {product.pot_prices.map((entry) => (
+                                    <tr key={entry.pot || "-"}>
+                                      <td>{entry.pot ? (/^\d/.test(entry.pot) ? `P${entry.pot}` : entry.pot) : <span className="muted">not known (before 01-11 / no lot)</span>}</td>
+                                      <td className="num">{entry.own_pieces ? ikPieces(entry.own_pieces) : "–"}</td>
+                                      <td className="num">{entry.own_price === null ? "–" : formatInkoopEuro(entry.own_price)}</td>
+                                      <td className="num">{entry.others_pieces ? ikPieces(entry.others_pieces) : "–"}</td>
+                                      <td className="num">{entry.others_price === null ? "–" : formatInkoopEuro(entry.others_price)}</td>
+                                      <td className="num">{entry.own_price !== null && entry.others_price ? ikPercent(entry.own_price / entry.others_price - 1) : "–"}</td>
+                                      <td>{entry.growers.slice(0, 6).map((grower) => `${grower.name} ${formatInkoopEuro(grower.price)}`).join(" · ") || <span className="muted">–</span>}</td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            )}
                             {product.growers.length ? (
                               <table className="data-table ik-table">
                                 <thead><tr><th>Grower</th><th className="num">Pieces</th><th className="num">€</th><th className="num">€ / pc</th><th className="num">Range</th><th className="num">vs {name}</th><th className="num">pcs/wk before → after</th></tr></thead>

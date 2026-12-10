@@ -15216,6 +15216,15 @@ async function inkoopCustomerNaming() {
 // price index. Read only.
 const INKOOP_GENERIC_VBN_NAME = /\b(ov|overig\w*|div\w*|gem|gemengd|mix|jonge planten|assorti\w*)\b/i;
 
+// A pot size as one form: "014", "14", "P14", "14 cm" -> "14" ("" unknown).
+function inkoopPotSize(value) {
+  const text = String(value ?? "").trim();
+  const match = text.match(/(\d+(?:[.,]\d+)?)/);
+  if (!match) return text.toUpperCase();
+  const number = Number(match[1].replace(",", "."));
+  return Number.isFinite(number) && number > 0 ? String(number) : "";
+}
+
 async function buildInkoopGrowerCheck({ from, to, grower, cut }) {
   const rows = await getInkoopGrowerVbnLines({ from, to, grower, cut });
   const dayCount = (start, end) => Math.max(1, Math.round((Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86400000) + 1);
@@ -15229,11 +15238,25 @@ async function buildInkoopGrowerCheck({ from, to, grower, cut }) {
     const own = row.grower_key === grower;
     if (own && row.supplier_name) growerName = row.supplier_name;
     const product = products.get(row.vbn) || {
-      vbn: row.vbn, description: "", pots: new Set(), own: { pieces: 0, value: 0, min: null, max: null, before: 0, after: 0, lines: 0 },
+      vbn: row.vbn, description: "", pots: new Set(), potBuckets: new Map(), own: { pieces: 0, value: 0, min: null, max: null, before: 0, after: 0, lines: 0 },
       others: { pieces: 0, value: 0, min: null, max: null, before: 0, after: 0, lines: 0 }, growers: new Map(),
     };
     if (own || !product.description) product.description = row.description || product.description;
-    if (row.pot) product.pots.add(row.pot);
+    // The price per pot size (VBN feature S01, else the lot's Potmaat in the
+    // sales list); the volume stays per VBN code (the sales list starts on
+    // 01-11: older lines have no pot).
+    const pot = inkoopPotSize(row.pot);
+    if (pot) product.pots.add(pot);
+    const bucket = product.potBuckets.get(pot) || { pot, own: { pieces: 0, value: 0 }, others: { pieces: 0, value: 0 }, growers: new Map() };
+    bucket[own ? "own" : "others"].pieces += row.pieces;
+    bucket[own ? "own" : "others"].value += row.value;
+    if (!own) {
+      const other = bucket.growers.get(row.grower_key) || { name: row.supplier_name || row.grower_key, pieces: 0, value: 0 };
+      other.pieces += row.pieces;
+      other.value += row.value;
+      bucket.growers.set(row.grower_key, other);
+    }
+    product.potBuckets.set(pot, bucket);
     const side = own ? product.own : product.others;
     side.pieces += row.pieces;
     side.value += row.value;
@@ -15259,6 +15282,7 @@ async function buildInkoopGrowerCheck({ from, to, grower, cut }) {
   const round = (value, digits = 2) => (value === null || !Number.isFinite(value) ? null : Math.round(value * 10 ** digits) / 10 ** digits);
   const perWeek = (pieces, count) => (count > 0 ? pieces / count : null);
   let compared = 0;
+  let comparedPot = 0;
   let comparedPieces = 0;
   let atOthers = 0;
   let ownValue = 0;
@@ -15269,10 +15293,30 @@ async function buildInkoopGrowerCheck({ from, to, grower, cut }) {
     const generic = INKOOP_GENERIC_VBN_NAME.test(product.description || "");
     const ownPrice = product.own.pieces ? product.own.value / product.own.pieces : null;
     const othersPrice = product.others.pieces ? product.others.value / product.others.pieces : null;
+    // Compared on the same pot size where both sides have one, else on the
+    // VBN code alone (pot sizes may be mixed then).
+    const potRows = [...product.potBuckets.values()].map((bucket) => ({
+      pot: bucket.pot,
+      own_pieces: bucket.own.pieces, own_value: Math.round(bucket.own.value * 100) / 100,
+      own_price: bucket.own.pieces ? Math.round((bucket.own.value / bucket.own.pieces) * 1000) / 1000 : null,
+      others_pieces: bucket.others.pieces, others_value: Math.round(bucket.others.value * 100) / 100,
+      others_price: bucket.others.pieces ? Math.round((bucket.others.value / bucket.others.pieces) * 1000) / 1000 : null,
+      growers: [...bucket.growers.values()].map((entry) => ({ name: entry.name, pieces: entry.pieces, price: entry.pieces ? Math.round((entry.value / entry.pieces) * 1000) / 1000 : null }))
+        .sort((left, right) => right.pieces - left.pieces),
+    })).sort((left, right) => (left.pot === "") - (right.pot === "") || right.own_pieces - left.own_pieces);
+    const samePot = potRows.filter((entry) => entry.pot && entry.own_pieces > 0 && entry.others_pieces > 0);
+    const samePotValue = samePot.reduce((sum, entry) => sum + entry.own_value, 0);
+    const samePotAtOthers = samePot.reduce((sum, entry) => sum + entry.own_pieces * (entry.others_value / entry.others_pieces), 0);
+    const basis = samePot.length ? "pot" : othersPrice !== null ? "vbn" : "";
     ownValue += product.own.value;
     if (generic) genericValue += product.own.value;
-    else if (othersPrice === null) aloneValue += product.own.value;
-    else if (ownPrice !== null) {
+    else if (!basis) aloneValue += product.own.value;
+    else if (basis === "pot") {
+      compared += samePotValue;
+      comparedPot += samePotValue;
+      comparedPieces += samePot.reduce((sum, entry) => sum + entry.own_pieces, 0);
+      atOthers += samePotAtOthers;
+    } else if (ownPrice !== null) {
       compared += product.own.value;
       comparedPieces += product.own.pieces;
       atOthers += product.own.pieces * othersPrice;
@@ -15295,10 +15339,13 @@ async function buildInkoopGrowerCheck({ from, to, grower, cut }) {
       else verdict = "less";
     }
     return {
-      vbn: product.vbn, description: product.description, generic, pots: [...product.pots].sort(),
+      vbn: product.vbn, description: product.description, generic, pots: [...product.pots].sort((left, right) => Number(left) - Number(right)),
       own: { ...product.own, value: round(product.own.value), price: round(ownPrice, 3) },
       others: { ...product.others, value: round(product.others.value), price: round(othersPrice, 3) },
-      difference: ownPrice !== null && othersPrice ? round(ownPrice / othersPrice - 1, 4) : null,
+      basis,
+      pot_prices: potRows,
+      difference: basis === "pot" ? (samePotAtOthers ? round(samePotValue / samePotAtOthers - 1, 4) : null)
+        : ownPrice !== null && othersPrice ? round(ownPrice / othersPrice - 1, 4) : null,
       rate: Object.fromEntries(Object.entries(rate).map(([key, value]) => [key, round(value, 1)])),
       verdict,
       growers: [...product.growers.values()].map((entry) => ({ ...entry, value: round(entry.value), price: entry.pieces ? round(entry.value / entry.pieces, 3) : null }))
@@ -15309,7 +15356,7 @@ async function buildInkoopGrowerCheck({ from, to, grower, cut }) {
     from, to, cut, grower, grower_name: growerName,
     before_weeks: round(beforeWeeks, 1), after_weeks: round(afterWeeks, 1),
     totals: {
-      own_value: round(ownValue), compared_value: round(compared), compared_pieces: comparedPieces, generic_value: round(genericValue), alone_value: round(aloneValue),
+      own_value: round(ownValue), compared_value: round(compared), compared_pot_value: round(comparedPot), compared_pieces: comparedPieces, generic_value: round(genericValue), alone_value: round(aloneValue),
       at_others_value: round(atOthers), index: atOthers ? round((compared / atOthers) * 100, 1) : null,
     },
     shift: Object.fromEntries(Object.entries(shift).map(([key, value]) => [key, round(value, 1)])),

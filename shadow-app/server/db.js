@@ -3316,17 +3316,35 @@ export async function getInkoopGrowerVbnLines({ from, to, grower, cut }) {
         FROM inkoop_invoice_lines l
         WHERE l.invoice_date BETWEEN $1::date AND $2::date AND NULLIF(btrim(l.raw->>'vbn_code'), '') IS NOT NULL
       ),
-      own AS (SELECT DISTINCT vbn FROM lines WHERE grower_key = $3 AND kind = 'product' AND quantity > 0)
+      own AS (SELECT DISTINCT vbn FROM lines WHERE grower_key = $3 AND kind = 'product' AND quantity > 0),
+      -- The pot size of the line's lot in the sales list (Potmaat), through
+      -- the comparison's pair (invoice, pieces, total) -- for lines without
+      -- the VBN feature S01 (Handel lines have none).
+      lot_pots AS (
+        SELECT DISTINCT ON (m.invoice_number, m.invoice_quantity, m.invoice_total)
+          m.invoice_number, m.invoice_quantity, m.invoice_total, NULLIF(btrim(s.potmaat), '') AS potmaat
+        FROM inkoop_match_rows m
+        JOIN inkoop_lot_sales s ON s.lot = (CASE WHEN btrim(split_part(m.lot, '+', 1)) ~ '^[0-9]{1,18}$' THEN btrim(split_part(m.lot, '+', 1))::bigint END)
+        WHERE m.match_date BETWEEN $1::date - 10 AND $2::date + 10 AND m.list IN ('matched_ok', 'matched_mismatch')
+          AND NULLIF(btrim(s.potmaat), '') IS NOT NULL
+        ORDER BY m.invoice_number, m.invoice_quantity, m.invoice_total, m.match_date DESC
+      ),
+      picked AS (
+        SELECT x.*, COALESCE(NULLIF(btrim(x.raw->'characteristics'->>'S01'), ''), p.potmaat) AS pot_raw,
+          (NULLIF(btrim(x.raw->'characteristics'->>'S01'), '') IS NOT NULL) AS pot_from_vbn
+        FROM lines x JOIN own USING (vbn)
+        LEFT JOIN lot_pots p ON p.invoice_number = x.invoice_number AND p.invoice_quantity = x.quantity AND p.invoice_total = x.total
+        WHERE x.kind = 'product' AND x.quantity > 0
+      )
       SELECT x.vbn, x.grower_key, max(btrim(x.supplier_name)) AS supplier_name,
         to_char(date_trunc('week', x.invoice_date), 'YYYY-MM-DD') AS week, (x.invoice_date >= $4::date) AS after,
+        x.pot_raw AS pot, bool_or(x.pot_from_vbn) AS pot_from_vbn,
         mode() WITHIN GROUP (ORDER BY btrim(x.description)) AS description,
-        mode() WITHIN GROUP (ORDER BY NULLIF(btrim(x.raw->'characteristics'->>'S01'), '')) AS pot,
         count(*)::int AS lines, sum(x.quantity)::float8 AS pieces, sum(x.total)::float8 AS value,
         min(x.unit_price)::float8 AS min_price, max(x.unit_price)::float8 AS max_price,
         max(x.invoice_type) AS invoice_type
-      FROM lines x JOIN own USING (vbn)
-      WHERE x.kind = 'product' AND x.quantity > 0
-      GROUP BY x.vbn, x.grower_key, 4, 5
+      FROM picked x
+      GROUP BY x.vbn, x.grower_key, 4, 5, x.pot_raw
     `,
     [from, to, grower, cut],
   );
