@@ -5,6 +5,7 @@ import JSZip from "jszip";
 import { FRANCE_DEPARTEMENTS, FRANCE_REGIONS, FRANCE_VIEWBOX } from "./france-departements.js";
 import "./styles.css";
 import CampaignsPage from "./CampaignsPage.jsx";
+import RadioPage from "./RadioPage.jsx";
 
 // Night mode (the lamp, top right): kept per browser, set before the first
 // paint so a page never flashes white. The colours come from styles.css
@@ -85,6 +86,8 @@ const PERMISSIONS = {
   CAMPAIGN_MANAGE: "campaign:manage",
   // Only the menu link; /methode-b itself opens without a login.
   METHODE_B_VIEW: "methode_b:view",
+  // Radio & Alarm: the warehouse laptop's radio, timer, alarms, emergency.
+  RADIO_VIEW: "radio:view",
 };
 const ALL_PERMISSIONS = Object.values(PERMISSIONS);
 const DEFAULT_PERMISSIONS_BY_ROLE = {
@@ -112,6 +115,7 @@ const PAGE_DEFINITIONS = [
   { key: "inkoop", label: "Inkoop Controle", permission: PERMISSIONS.INKOOP_VIEW },
   { key: "campaigns", label: "Campagnes", permission: PERMISSIONS.CAMPAIGN_VIEW },
   { key: "clock", label: "Inklokken", permission: PERMISSIONS.CLOCK_VIEW },
+  { key: "radio", label: "Radio & Alarm", permission: PERMISSIONS.RADIO_VIEW },
   { key: "users", label: "Users", permission: PERMISSIONS.USERS_MANAGE },
   { key: "settings", label: "Settings", permission: PERMISSIONS.SETTINGS_MANAGE },
 ];
@@ -283,6 +287,11 @@ function pageHeading(page) {
       return {
         title: "Pipeline Monitor",
         caption: "What still needs to happen today, what's in flight right now, and what's stuck -- across invoice generation, PDF conversion, CSI audit, and papers sent.",
+      };
+    case "radio":
+      return {
+        title: "Radio & Alarm",
+        caption: "The warehouse laptop's radio, weekly timer, alarms and emergency -- sent to the laptop at once; its alarms.db stays the source of truth.",
       };
     case "shelfcount":
       return {
@@ -13511,6 +13520,7 @@ function App() {
         {page === "ukdocscsi" && <UkdocsCSIPage currentUser={auth.user} />}
         {page === "pipelinemonitor" && <UkdocsPipelineMonitorPage currentUser={auth.user} onNavigate={setPage} />}
         {page === "shelfcount" && <ShelfCountPage currentUser={auth.user} />}
+        {page === "radio" && <RadioPage apiJson={apiJson} />}
         {page === "ericdocs" && <EricDocsPage currentUser={auth.user} />}
         {page === "pdkeuring" && <PdKeuringPage currentUser={auth.user} />}
         {page === "pdstepplan" && <PdStepPlanPage onNavigate={(next) => { setFromStepPlan(true); setPage(next); }} />}

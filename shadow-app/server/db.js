@@ -1780,6 +1780,22 @@ export async function getInkoopAttentionLines(from, to) {
   return result.rows;
 }
 
+// Radio & Alarm: the laptop's last full setup (one row).
+export async function getRadioSnapshot() {
+  if (!pool) return null;
+  const result = await pool.query(`SELECT data, updated_at FROM radio_snapshot WHERE id = 1`);
+  return result.rows[0] || null;
+}
+
+export async function saveRadioSnapshot(data) {
+  if (!pool) return;
+  await pool.query(
+    `INSERT INTO radio_snapshot (id, data, updated_at) VALUES (1, $1::jsonb, now())
+     ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = now()`,
+    [JSON.stringify(data)],
+  );
+}
+
 export async function getInkoopAttentionLinks() {
   if (!pool) return [];
   const result = await pool.query(
@@ -6721,6 +6737,15 @@ const databaseMigrations = [
       created_by text NOT NULL DEFAULT '',
       created_at timestamptz NOT NULL DEFAULT now(),
       PRIMARY KEY (invoice_number, line_no)
+    )
+  `,
+  // Radio & Alarm: the last full setup the warehouse laptop sent (its
+  // alarms.db stays the source of truth) -- shown while it is offline.
+  `
+    CREATE TABLE IF NOT EXISTS radio_snapshot (
+      id integer PRIMARY KEY,
+      data jsonb NOT NULL,
+      updated_at timestamptz NOT NULL DEFAULT now()
     )
   `,
   `

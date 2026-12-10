@@ -291,6 +291,7 @@ import {
   hideTaskSources,
 } from "./tasks.js";
 import { createCampaignRoutes, runCampaignDeadlineTasks } from "./campaigns.js";
+import { attachRadioSocket, sendRadioCommand, getRadioStatus, RADIO_ACTIONS } from "./radio.js";
 import { createMediaRoutes, createMediaAgentRoutes, handleMediaJobResult, handleMediaJobFail, requeueStaleMediaJobs } from "./media.js";
 import { createSocialRoutes, createSocialAgentRoutes, queueDueSocialPosts, queueSocialStatsJob } from "./social.js";
 import ExcelJS from "exceljs";
@@ -1290,6 +1291,7 @@ const allPermissions = [
   // Only the menu link: the hall TV screen itself (/methode-b) stays open
   // without a login.
   "methode_b:view",
+  "radio:view",
 ];
 const PERMISSIONS = {
   PHOTOS_VIEW: "photos:view",
@@ -1319,6 +1321,7 @@ const PERMISSIONS = {
   CAMPAIGN_VIEW: "campaign:view",
   CAMPAIGN_MANAGE: "campaign:manage",
   METHODE_B_VIEW: "methode_b:view",
+  RADIO_VIEW: "radio:view",
 };
 const roleDefaultPermissions = {
   admin: allPermissions,
@@ -33064,6 +33067,33 @@ async function handleApi(req, res, url) {
     return;
   }
 
+  // Radio & Alarm: the warehouse laptop's state and setup, and a command to
+  // it (over its WebSocket, server/radio.js).
+  if (url.pathname === "/api/radio/status" && req.method === "GET") {
+    if (!requirePermission(res, requestUser, PERMISSIONS.RADIO_VIEW)) {
+      return;
+    }
+    sendJson(res, 200, await getRadioStatus());
+    return;
+  }
+  if (url.pathname === "/api/radio/command" && req.method === "POST") {
+    if (!requirePermission(res, requestUser, PERMISSIONS.RADIO_VIEW)) {
+      return;
+    }
+    try {
+      const body = await readRequestJson(req, 12 * 1024 * 1024);
+      const action = String(body?.action || "");
+      if (!RADIO_ACTIONS.has(action)) throw Object.assign(new Error(`Unknown action: ${action || "(none)"}`), { status: 400 });
+      const value = body?.value ?? null;
+      const detail = action === "upload_audio" ? String(value?.name || "") : JSON.stringify(value ?? "").slice(0, 160);
+      console.log(`[radio] ${requestUser?.username || "?"}: ${action} ${detail}`);
+      const reply = await sendRadioCommand(action, value);
+      sendJson(res, reply?.ok === false ? 422 : 200, reply);
+    } catch (error) {
+      sendJson(res, error?.status || 400, { ok: false, error: error instanceof Error ? error.message : String(error) });
+    }
+    return;
+  }
   if (url.pathname === "/api/inkoop/manual-pairs" && req.method === "POST") {
     if (!requirePermission(res, requestUser, PERMISSIONS.INKOOP_VIEW)) {
       return;
@@ -35889,6 +35919,8 @@ async function serveWarehouseStatic(req, res, url) {
 
 // Each request carries who / what for the comparison's log book.
 const server = http.createServer((req, res) => inkoopLogContext.run({ who: "", what: "" }, () => handleHttpRequest(req, res)));
+// Radio & Alarm: the warehouse laptop's WebSocket (/ws/radio, RADIO_TOKEN).
+attachRadioSocket(server);
 
 function handleHttpRequest(req, res) {
   const url = new URL(req.url || "/", `http://${req.headers.host || "127.0.0.1"}`);

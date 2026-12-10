@@ -32,6 +32,9 @@ services:
         sync: false
       - key: BACKUP_AGENT_API_KEY
         sync: false
+      # Radio & Alarm: the warehouse laptop's shared secret (/ws/radio).
+      - key: RADIO_TOKEN
+        sync: false
       - key: BACKUP_PUBLIC_KEY
         sync: false
       - key: PGDUMP_MIN_INTERVAL_MINUTES

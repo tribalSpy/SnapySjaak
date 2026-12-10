@@ -5907,3 +5907,36 @@ table.data-table.balance-table.ik-table.ik-inv-invoices td:nth-child(n+7), table
 /* Track & Trace: the grower our sales list names for a lot (shown only) */
 .ik-sales-grower { margin-left: 8px; padding: 0 6px; border-radius: 10px; font-size: 0.82em; background: rgba(95, 191, 133, 0.15); color: #8fd6a8; white-space: nowrap; }
 .ik-sales-grower.own { background: rgba(95, 191, 133, 0.35); color: #c9f2d6; font-weight: 600; }
+
+/* Radio & Alarm (src/RadioPage.jsx) */
+.radio-page { display: grid; gap: 14px; }
+.radio-card { padding: 14px 16px; display: grid; gap: 10px; }
+.radio-card h3 { margin: 0; }
+.radio-card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.radio-status { gap: 6px; }
+.radio-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 8px; vertical-align: middle; }
+.radio-dot.on { background: #16a34a; box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.2); }
+.radio-dot.off { background: #9ca3af; }
+.radio-now { font-size: 1.1em; }
+.radio-tag { margin-left: 10px; padding: 2px 8px; border-radius: 999px; background: rgba(217, 119, 6, 0.15); color: #92400e; font-size: 0.85em; }
+.radio-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.radio-controls input[type="range"] { width: 180px; }
+.radio-volume { min-width: 2.5em; font-variant-numeric: tabular-nums; }
+.radio-stations { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px; }
+.radio-station { display: flex; align-items: center; gap: 4px; border: 1px solid rgba(127, 127, 127, 0.3); border-radius: 8px; padding: 4px; }
+.radio-station > button:first-child { flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.radio-station.on { border-color: #16a34a; box-shadow: 0 0 0 2px rgba(22, 163, 74, 0.25); }
+.radio-url { min-width: 260px; flex: 1; }
+.radio-form { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: flex-end; padding: 10px; border: 1px dashed rgba(127, 127, 127, 0.4); border-radius: 8px; }
+.radio-form label { display: grid; gap: 3px; font-size: 0.9em; }
+.radio-form label.checkbox-label { display: flex; align-items: center; }
+.radio-form .radio-wide { flex: 1; min-width: 280px; }
+.radio-days { display: flex; gap: 10px; flex-wrap: wrap; }
+.radio-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.radio-row-actions { white-space: nowrap; }
+.radio-row-actions .link-button + .link-button { margin-left: 10px; }
+.radio-off td { opacity: 0.55; }
+.radio-audio-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.radio-audio { padding: 3px 8px; border-radius: 6px; background: rgba(127, 127, 127, 0.12); font-size: 0.85em; }
+.radio-emergency-banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-weight: 700; }
+.radio-page button.danger { background: #b91c1c; color: #fff; border-color: #b91c1c; }
