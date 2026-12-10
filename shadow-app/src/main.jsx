@@ -31676,6 +31676,267 @@ function IkKindView({ customers, country, setCountry, months, thisMonth, onOpen 
   );
 }
 
+// Klant inzicht › Grower check: one plant grower's products (its VBN codes on
+// the invoices) against the same VBN codes from the other growers -- the
+// price per piece, and the pieces per week before and after a stop day.
+const IK_GROWER_OWN = "#0072b2";
+const IK_GROWER_OTHERS = "#e69f00";
+const IK_GROWER_VERDICTS = {
+  moved: ["Moved", "the other growers took it over (total within 15%)"],
+  partly: ["Partly moved", "the others took part, the total is lower"],
+  less: ["Bought less", "the grower went down, the others did not go up"],
+  still: ["Still buying", "the grower did not go down"],
+};
+
+function ikPercent(value, digits = 0) {
+  if (value === null || value === undefined || !Number.isFinite(value)) return "–";
+  const number = value * 100;
+  return `${number > 0 ? "+" : ""}${number.toFixed(digits)}%`;
+}
+
+function IkGrowerCheck() {
+  const today = localDateIso();
+  const [period, setPeriod] = useState({ from: "2026-09-01", to: today, cut: "2026-11-15" });
+  const [grower, setGrowerState] = useState(() => {
+    try { return window.localStorage.getItem("ik-grower-check") || ""; } catch { return ""; }
+  });
+  const setGrower = (next) => {
+    setGrowerState(next);
+    try { window.localStorage.setItem("ik-grower-check", next); } catch { /* not kept */ }
+  };
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [search, setSearch] = useState("");
+  const [verdict, setVerdict] = useState("");
+  const [onlyCompared, setOnlyCompared] = useState(false);
+  const [sort, setSort] = useState({ key: "value", dir: -1 });
+  const [openVbn, setOpenVbn] = useState("");
+  const requestRef = useRef(0);
+  useEffect(() => {
+    const request = requestRef.current + 1;
+    requestRef.current = request;
+    setLoading(true);
+    const params = new URLSearchParams({ from: period.from, to: period.to, cut: period.cut, grower });
+    apiJson(`/api/inkoop/customers/grower-check?${params}`)
+      .then((payload) => {
+        if (requestRef.current !== request) return;
+        setData(payload);
+        setError("");
+        // First visit: van der Eijk (FH 42191) when it is there, else the biggest.
+        if (!grower && payload.growers?.length) {
+          const pick = payload.growers.find((entry) => /eijk/i.test(entry.name) || entry.fh_number === "42191") || payload.growers[0];
+          setGrower(pick.key);
+        }
+      })
+      .catch((loadError) => { if (requestRef.current === request) setError(loadError.message); })
+      .finally(() => { if (requestRef.current === request) setLoading(false); });
+  }, [period.from, period.to, period.cut, grower]); // eslint-disable-line react-hooks/exhaustive-deps
+  const check = data?.check;
+  const growers = data?.growers || [];
+  const words = search.toLowerCase().split(/\s+/).filter(Boolean);
+  const sortValue = (product) => ({
+    name: (product.description || "").toLowerCase(), value: product.own.value, pieces: product.own.pieces,
+    difference: product.difference ?? (sort.dir < 0 ? -Infinity : Infinity), growers: product.growers.length,
+    drop: (product.rate.own_before || 0) - (product.rate.own_after || 0),
+  })[sort.key];
+  const products = (check?.products || [])
+    .filter((product) => !verdict || product.verdict === verdict)
+    .filter((product) => !onlyCompared || (!product.generic && product.others.pieces > 0))
+    .filter((product) => words.every((word) => `${product.vbn} ${product.description} ${product.growers.map((entry) => entry.name).join(" ")}`.toLowerCase().includes(word)))
+    .sort((left, right) => {
+      const a = sortValue(left);
+      const b = sortValue(right);
+      return (a < b ? -1 : a > b ? 1 : 0) * sort.dir;
+    });
+  const verdictCounts = {};
+  for (const product of check?.products || []) if (product.verdict) verdictCounts[product.verdict] = (verdictCounts[product.verdict] || 0) + 1;
+  const head = (key, label, extra = "") => (
+    <th className={extra} aria-sort={sort.key === key ? (sort.dir < 0 ? "descending" : "ascending") : "none"}>
+      <button type="button" className="link-button" onClick={() => setSort((current) => ({ key, dir: current.key === key ? -current.dir : key === "name" ? 1 : -1 }))}>
+        {label}{sort.key === key ? (sort.dir < 0 ? " ▾" : " ▴") : ""}
+      </button>
+    </th>
+  );
+  const totals = check?.totals;
+  const shift = check?.shift;
+  const drop = shift ? shift.own_before - shift.own_after : 0;
+  const gained = shift ? shift.others_after - shift.others_before : 0;
+  const totalBefore = shift ? shift.own_before + shift.others_before : 0;
+  const totalAfter = shift ? shift.own_after + shift.others_after : 0;
+  const weeks = check?.weeks || [];
+  const weekMax = Math.max(1, ...weeks.map((week) => week.own + week.others));
+  const cutWeek = check ? weeks.findIndex((week) => addDaysToIso(week.week, 6) >= check.cut) : -1;
+  const name = check?.grower_name || growers.find((entry) => entry.key === grower)?.name || grower;
+  return (
+    <>
+      <div className="data-table-card ik-card">
+        <div className="ik-filterbar ik-cust-bar-row">
+          <div className="ik-filter-group">
+            <select value={grower} onChange={(event) => setGrower(event.target.value)} aria-label="Grower">
+              {!growers.some((entry) => entry.key === grower) && grower && <option value={grower}>{grower}</option>}
+              {growers.map((entry) => <option key={entry.key} value={entry.key}>{entry.name}{entry.fh_number ? ` (${entry.fh_number})` : ""} · {formatInkoopEuro(entry.value)}</option>)}
+            </select>
+          </div>
+          <div className="ik-filter-group" role="group" aria-label="Period">
+            <span className="muted">Invoices</span>
+            <input type="date" className="ik-date-sm" value={period.from} max={period.to} onChange={(event) => event.target.value && setPeriod((current) => ({ ...current, from: event.target.value }))} aria-label="From" />
+            <span className="muted">–</span>
+            <input type="date" className="ik-date-sm" value={period.to} min={period.from} onChange={(event) => event.target.value && setPeriod((current) => ({ ...current, to: event.target.value }))} aria-label="To" />
+            <span className="muted">Stop day</span>
+            <input type="date" className="ik-date-sm" value={period.cut} min={period.from} max={period.to} onChange={(event) => event.target.value && setPeriod((current) => ({ ...current, cut: event.target.value }))} aria-label="Stop day" />
+          </div>
+          <span className="ik-info" title={"The grower's products: every VBN code on its invoice lines in the period. The same VBN code bought from other growers is the same product (the same variety); its price per piece is compared.\n\nA VBN code '... OV' / 'Jonge planten' / 'gemengd' stands for many products: listed, never in the price index.\nPot size: from the line's VBN features (S01) where the grower filled them in -- Handel lines mostly have none, so a code can mix pot sizes: look at the price range.\n\nVolume: pieces per week before the stop day against after it."}>ⓘ</span>
+        </div>
+        {error && <div className="notice danger">{error}</div>}
+        {loading && !data ? <div className="notice">Loading…</div> : check && (
+          <div style={loading ? { opacity: 0.4 } : undefined} aria-busy={loading}>
+            <div className="ik-kpis">
+              <div className="ik-kpi"><span className="ik-kpi-label">Bought at {name}</span><strong>{formatInkoopEuro(totals.own_value)}</strong><small>{check.products.length} product(s)</small></div>
+              <div className="ik-kpi" title="Spend on products the other growers also sold (same VBN code, not a generic code)">
+                <span className="ik-kpi-label">Comparable</span><strong>{totals.own_value ? `${Math.round((totals.compared_value / totals.own_value) * 100)}%` : "–"}</strong>
+                <small>{formatInkoopEuro(totals.compared_value)} · only here {formatInkoopEuro(totals.alone_value)} · generic {formatInkoopEuro(totals.generic_value)}</small>
+              </div>
+              <div className="ik-kpi" title="The grower's comparable pieces at its own price against the same pieces at the other growers' average price (100 = the same)">
+                <span className="ik-kpi-label">Price index</span>
+                <strong className={totals.index > 102 ? "ik-kind-down" : totals.index < 98 ? "ik-kind-up" : ""}>{totals.index ?? "–"}</strong>
+                <small>100 = the others' average{totals.index ? (totals.index > 100 ? " · dearer" : " · cheaper") : ""}</small>
+              </div>
+              <div className="ik-kpi" title="The same pieces at the other growers' average price">
+                <span className="ik-kpi-label">At the others' price</span><strong>{formatInkoopEuro(totals.at_others_value)}</strong>
+                <small>{totals.at_others_value ? `${totals.compared_value - totals.at_others_value > 0 ? "paid " : "saved "}${formatInkoopEuro(Math.abs(totals.compared_value - totals.at_others_value))}` : "–"}</small>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+      {check && (
+        <div className="data-table-card ik-card">
+          <div className="ik-card-head">
+            <strong>Volume before and after {fustOverviewDate(check.cut)}</strong>
+            <span className="muted">pieces per week of {name}'s products ({check.before_weeks} weeks before, {check.after_weeks} after)</span>
+          </div>
+          {shift && check.after_weeks > 0 ? (
+            <div className="ik-kpis">
+              <div className="ik-kpi"><span className="ik-kpi-label">{name}</span><strong>{ikPieces(shift.own_before)} → {ikPieces(shift.own_after)}</strong><small>pcs / week · {ikPercent(shift.own_before ? shift.own_after / shift.own_before - 1 : null)}</small></div>
+              <div className="ik-kpi"><span className="ik-kpi-label">Other growers</span><strong>{ikPieces(shift.others_before)} → {ikPieces(shift.others_after)}</strong><small>pcs / week · {ikPercent(shift.others_before ? shift.others_after / shift.others_before - 1 : null)}</small></div>
+              <div className="ik-kpi"><span className="ik-kpi-label">Total</span><strong>{ikPieces(totalBefore)} → {ikPieces(totalAfter)}</strong><small>pcs / week · {ikPercent(totalBefore ? totalAfter / totalBefore - 1 : null)}</small></div>
+              <div className="ik-kpi" title="The others' gain against the grower's fall (pieces per week)">
+                <span className="ik-kpi-label">Taken over by others</span>
+                <strong>{drop > 0 ? `${Math.max(0, Math.round((gained / drop) * 100))}%` : "–"}</strong>
+                <small>{drop > 0 ? `of the ${ikPieces(drop)} pcs / week ${name} lost` : `${name} did not go down`}</small>
+              </div>
+            </div>
+          ) : <div className="notice">No weeks after the stop day in this period.</div>}
+          <div className="ik-grower-weeks" role="img" aria-label={`Pieces per week: ${weeks.map((week) => `${fustOverviewDate(week.week)} ${name} ${ikPieces(week.own)}, others ${ikPieces(week.others)}`).join("; ")}`}>
+            {weeks.map((week, index) => (
+              <div key={week.week} className={`ik-kind-col${index === cutWeek ? " ik-grower-cut" : ""}`} title={`Week of ${fustOverviewDate(week.week)}\n${name}: ${ikPieces(week.own)} pcs (${formatInkoopEuro(week.own_value)})\nOther growers: ${ikPieces(week.others)} pcs (${formatInkoopEuro(week.others_value)})`}>
+                <span className="ik-grower-stack" style={{ height: `${((week.own + week.others) / weekMax) * 100}%` }}>
+                  <span style={{ flexGrow: week.others, background: IK_GROWER_OTHERS }} />
+                  <span style={{ flexGrow: week.own, background: IK_GROWER_OWN }} />
+                </span>
+                <span className="ik-kind-month">{week.week.slice(8, 10)}-{week.week.slice(5, 7)}</span>
+              </div>
+            ))}
+          </div>
+          <div className="ik-legend">
+            <span><i style={{ background: IK_GROWER_OWN }} />{name}</span>
+            <span><i style={{ background: IK_GROWER_OTHERS }} />Other growers, same products</span>
+            <span className="muted">dashed line: the week of the stop day · weeks start on Monday</span>
+          </div>
+        </div>
+      )}
+      {check && (
+        <div className="data-table-card ik-card">
+          <div className="ik-card-head">
+            <strong>Products</strong>
+            <span className="row-actions">
+              <span className="muted">{products.length} · click one for the other growers</span>
+            </span>
+          </div>
+          <div className="ik-filterbar">
+            <div className="ik-filter-group" role="group" aria-label="Verdict">
+              <button type="button" className={`ik-chip${verdict === "" ? " on" : ""}`} onClick={() => setVerdict("")}>All</button>
+              {Object.entries(IK_GROWER_VERDICTS).map(([key, [label, hint]]) => (
+                <button key={key} type="button" className={`ik-chip${verdict === key ? " on" : ""}`} aria-pressed={verdict === key} title={hint} onClick={() => setVerdict(verdict === key ? "" : key)}>
+                  {label} <span className="muted">{verdictCounts[key] || 0}</span>
+                </button>
+              ))}
+            </div>
+            <label className="ik-cust-check"><input type="checkbox" checked={onlyCompared} onChange={(event) => setOnlyCompared(event.target.checked)} /> only with other growers</label>
+            <input className="ik-side-search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Product, VBN, grower…" />
+          </div>
+          <div className="table-wrap">
+            <table className="data-table ik-table">
+              <thead>
+                <tr>
+                  <th>VBN</th>{head("name", "Product")}<th>Pot</th>{head("pieces", "Pieces", "num")}{head("value", `${name} €`, "num")}
+                  <th className="num">€ / pc</th><th className="num">Others € / pc</th>{head("difference", "Difference", "num")}{head("growers", "Other growers", "num")}
+                  {head("drop", `${name} pcs/wk before → after`, "num")}<th className="num">Others pcs/wk before → after</th><th>Verdict</th>
+                </tr>
+              </thead>
+              <tbody>
+                {products.slice(0, 500).map((product) => {
+                  const open = openVbn === product.vbn;
+                  const cheapest = product.growers.filter((entry) => entry.price !== null).sort((left, right) => left.price - right.price)[0];
+                  return (
+                    <Fragment key={product.vbn}>
+                      <tr className={`clickable-row${open ? " selected" : ""}`} onClick={() => setOpenVbn(open ? "" : product.vbn)} aria-expanded={open}>
+                        <td>{product.vbn}</td>
+                        <td><strong>{product.description}</strong>{product.generic && <small className="ik-cust-flag"> generic code</small>}</td>
+                        <td>{product.pots.join(", ") || <span className="muted">–</span>}</td>
+                        <td className="num">{ikPieces(product.own.pieces)}</td>
+                        <td className="num">{formatInkoopEuro(product.own.value)}</td>
+                        <td className="num" title={`${formatInkoopEuro(product.own.min)} – ${formatInkoopEuro(product.own.max)}`}>{formatInkoopEuro(product.own.price)}</td>
+                        <td className="num" title={product.others.pieces ? `${formatInkoopEuro(product.others.min)} – ${formatInkoopEuro(product.others.max)}` : ""}>{product.others.pieces ? formatInkoopEuro(product.others.price) : <span className="muted">only here</span>}</td>
+                        <td className="num">{product.difference === null ? "–" : <span className={product.generic ? "muted" : product.difference > 0.02 ? "ik-kind-down" : product.difference < -0.02 ? "ik-kind-up" : ""}>{ikPercent(product.difference)}</span>}</td>
+                        <td className="num" title={cheapest ? `Cheapest: ${cheapest.name} ${formatInkoopEuro(cheapest.price)}` : ""}>{product.growers.length || "–"}</td>
+                        <td className="num">{product.rate.own_before === null ? "–" : `${ikPieces(product.rate.own_before)} → ${ikPieces(product.rate.own_after)}`}</td>
+                        <td className="num">{product.rate.others_before === null ? "–" : `${ikPieces(product.rate.others_before)} → ${ikPieces(product.rate.others_after)}`}</td>
+                        <td>{product.verdict ? <span className={`ik-grower-verdict ${product.verdict}`} title={IK_GROWER_VERDICTS[product.verdict][1]}>{IK_GROWER_VERDICTS[product.verdict][0]}</span> : <span className="muted">–</span>}</td>
+                      </tr>
+                      {open && (
+                        <tr className="ik-grower-detail">
+                          <td colSpan={12}>
+                            {product.growers.length ? (
+                              <table className="data-table ik-table">
+                                <thead><tr><th>Grower</th><th className="num">Pieces</th><th className="num">€</th><th className="num">€ / pc</th><th className="num">Range</th><th className="num">vs {name}</th><th className="num">pcs/wk before → after</th></tr></thead>
+                                <tbody>
+                                  <tr>
+                                    <td><i className="ik-cust-dot" style={{ background: IK_GROWER_OWN }} /><strong>{name}</strong></td>
+                                    <td className="num">{ikPieces(product.own.pieces)}</td><td className="num">{formatInkoopEuro(product.own.value)}</td><td className="num">{formatInkoopEuro(product.own.price)}</td>
+                                    <td className="num">{formatInkoopEuro(product.own.min)} – {formatInkoopEuro(product.own.max)}</td><td className="num">–</td>
+                                    <td className="num">{product.rate.own_before === null ? "–" : `${ikPieces(product.rate.own_before)} → ${ikPieces(product.rate.own_after)}`}</td>
+                                  </tr>
+                                  {product.growers.map((entry) => (
+                                    <tr key={entry.key}>
+                                      <td><i className="ik-cust-dot" style={{ background: IK_GROWER_OTHERS }} />{entry.name}</td>
+                                      <td className="num">{ikPieces(entry.pieces)}</td><td className="num">{formatInkoopEuro(entry.value)}</td><td className="num">{formatInkoopEuro(entry.price)}</td>
+                                      <td className="num">{formatInkoopEuro(entry.min)} – {formatInkoopEuro(entry.max)}</td>
+                                      <td className="num">{entry.price && product.own.price ? ikPercent(product.own.price / entry.price - 1) : "–"}</td>
+                                      <td className="num">{check.before_weeks && check.after_weeks ? `${ikPieces(entry.before / check.before_weeks)} → ${ikPieces(entry.after / check.after_weeks)}` : "–"}</td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            ) : <span className="muted">No other grower invoiced this VBN code in the period.</span>}
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
+                  );
+                })}
+                {!products.length && <tr><td colSpan={12} className="muted">No products.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+          <div className="muted">Difference: {name}'s price against the other growers' average (red: {name} dearer). "vs {name}" in a product's growers: + means {name} pays more than at that grower.</div>
+        </div>
+      )}
+    </>
+  );
+}
+
 function InkoopCustomersTab() {
   const thisMonth = localDateIso().slice(0, 7);
   const [range, setRange] = useState({ from: ikMonthShift(thisMonth, -11), to: thisMonth });
@@ -31688,7 +31949,7 @@ function InkoopCustomersTab() {
   // "main": the compressed main groups; "hoofd": our Hoofdgroepen (the
   // selling groups of the mapping). Kept per browser.
   const [view, setViewState] = useState(() => {
-    try { const kept = window.localStorage.getItem("ik-cust-view"); return kept === "hoofd" || kept === "kind" ? kept : "main"; } catch { return "main"; }
+    try { const kept = window.localStorage.getItem("ik-cust-view"); return kept === "hoofd" || kept === "kind" || kept === "grower" ? kept : "main"; } catch { return "main"; }
   });
   const setView = (next) => {
     setViewState(next);
@@ -31805,6 +32066,22 @@ function InkoopCustomersTab() {
   const preset = (label, from, to) => (
     <button type="button" className={`ik-chip${range.from === from && range.to === to ? " on" : ""}`} onClick={() => setRange({ from, to })}>{label}</button>
   );
+  if (view === "grower") {
+    // Grower check: the invoices, not the dispatches -- its own filters.
+    return (
+      <div className="ik-cust">
+        <div className="ik-filterbar ik-cust-bar-row">
+          <div className="ik-filter-group" role="group" aria-label="View">
+            <button type="button" className="ik-chip" onClick={() => setView("main")}>Main groups</button>
+            <button type="button" className="ik-chip" onClick={() => setView("hoofd")}>Hoofdgroep</button>
+            <button type="button" className="ik-chip" onClick={() => setView("kind")}>Flowers · Plants · Acc</button>
+            <button type="button" className="ik-chip on" aria-pressed="true">🌱 Grower check</button>
+          </div>
+        </div>
+        <IkGrowerCheck />
+      </div>
+    );
+  }
   return (
     <div className="ik-cust">
       <div className="data-table-card ik-card">
@@ -31829,6 +32106,7 @@ function InkoopCustomersTab() {
             <button type="button" className={`ik-chip${view === "main" ? " on" : ""}`} aria-pressed={view === "main"} onClick={() => setView("main")} title="The compressed main groups (Chrysanten, Rozen, Overige snijbloemen ...)">Main groups</button>
             <button type="button" className={`ik-chip${hoofd ? " on" : ""}`} aria-pressed={hoofd} onClick={() => setView("hoofd")} title="Our Hoofdgroepen (Chr t, Chr g, Lilium, Fillers B, Green per Bunch ...) from the mapping in Settings; plants Planten, accessories Deco">Hoofdgroep</button>
             <button type="button" className={`ik-chip${kindView ? " on" : ""}`} aria-pressed={kindView} onClick={() => setView("kind")} title="Flowers, plants and accessories: € and pieces per month, per country and per customer, with the trend">Flowers · Plants · Acc</button>
+            <button type="button" className="ik-chip" onClick={() => setView("grower")} title="One plant grower's prices against the same products (VBN code) from the other growers, and the volume before / after a stop day">🌱 Grower check</button>
             <button type="button" className="ik-chip" onClick={() => setManaging(true)} title="See what is in each Hoofdgroep, move zoektermen, rename groups, and link what has no Hoofdgroep yet">⚙ Manage Hoofdgroepen</button>
           </div>
           <span className="ik-info" title={"Every dispatch of the Connect export (\"Dispatched to\") counted for its customer, on the lot's date. The group: the lot's product name in our product list (Settings › Klant inzicht data: \"Chr g Topspin\" is the lot \"Topspin\", sales group Chr g), its sales group in one of the main groups (VBN 1 04 chrysanthemums, 1 07 greenery ...); without a sales group, by Connect's T (B flowers, P plants, A accessoires).\n\nValue and € / pc: what we paid for those pieces (the lot's price) -- the sales price is not in the data yet."}>ⓘ</span>

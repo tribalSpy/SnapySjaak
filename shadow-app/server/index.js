@@ -204,6 +204,8 @@ import {
   getInkoopLotSales,
   saveInkoopAttentionInvoice,
   getInkoopAttentionInvoices,
+  getInkoopPlantGrowers,
+  getInkoopGrowerVbnLines,
   getInkoopAttentionLines,
   getInkoopConnectLotsOfSuppliers,
   getInkoopAttentionLinks,
@@ -15204,6 +15206,116 @@ async function inkoopCustomerNaming() {
     };
   };
   return { handMap, customerOf, matcher: buildInkoopHoofdgroepMatcher(terms) };
+}
+
+// Klant inzicht's Grower check: one grower's products (its VBN codes) against
+// the same VBN codes bought from the other growers -- the price per piece,
+// and the volume per week before and after a day (did the pieces move to
+// other growers, or were they just bought less). A VBN code "... OV" /
+// "jonge planten" / "gemengd" stands for many products: shown, never in the
+// price index. Read only.
+const INKOOP_GENERIC_VBN_NAME = /\b(ov|overig\w*|div\w*|gem|gemengd|mix|jonge planten|assorti\w*)\b/i;
+
+async function buildInkoopGrowerCheck({ from, to, grower, cut }) {
+  const rows = await getInkoopGrowerVbnLines({ from, to, grower, cut });
+  const dayCount = (start, end) => Math.max(1, Math.round((Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86400000) + 1);
+  const end = to < localDateIso() ? to : localDateIso();
+  const beforeWeeks = dayCount(from, addDaysToIsoDate(cut, -1)) / 7;
+  const afterWeeks = cut <= end ? dayCount(cut, end) / 7 : 0;
+  const products = new Map();
+  const weeks = new Map();
+  let growerName = "";
+  for (const row of rows) {
+    const own = row.grower_key === grower;
+    if (own && row.supplier_name) growerName = row.supplier_name;
+    const product = products.get(row.vbn) || {
+      vbn: row.vbn, description: "", pots: new Set(), own: { pieces: 0, value: 0, min: null, max: null, before: 0, after: 0, lines: 0 },
+      others: { pieces: 0, value: 0, min: null, max: null, before: 0, after: 0, lines: 0 }, growers: new Map(),
+    };
+    if (own || !product.description) product.description = row.description || product.description;
+    if (row.pot) product.pots.add(row.pot);
+    const side = own ? product.own : product.others;
+    side.pieces += row.pieces;
+    side.value += row.value;
+    side.lines += row.lines;
+    side.min = side.min === null ? row.min_price : Math.min(side.min, row.min_price);
+    side.max = side.max === null ? row.max_price : Math.max(side.max, row.max_price);
+    side[row.after ? "after" : "before"] += row.pieces;
+    if (!own) {
+      const other = product.growers.get(row.grower_key) || { key: row.grower_key, name: row.supplier_name || row.grower_key, pieces: 0, value: 0, before: 0, after: 0, min: null, max: null };
+      other.pieces += row.pieces;
+      other.value += row.value;
+      other[row.after ? "after" : "before"] += row.pieces;
+      other.min = other.min === null ? row.min_price : Math.min(other.min, row.min_price);
+      other.max = other.max === null ? row.max_price : Math.max(other.max, row.max_price);
+      product.growers.set(row.grower_key, other);
+    }
+    products.set(row.vbn, product);
+    const week = weeks.get(row.week) || { week: row.week, own: 0, others: 0, own_value: 0, others_value: 0 };
+    week[own ? "own" : "others"] += row.pieces;
+    week[own ? "own_value" : "others_value"] += row.value;
+    weeks.set(row.week, week);
+  }
+  const round = (value, digits = 2) => (value === null || !Number.isFinite(value) ? null : Math.round(value * 10 ** digits) / 10 ** digits);
+  const perWeek = (pieces, count) => (count > 0 ? pieces / count : null);
+  let compared = 0;
+  let comparedPieces = 0;
+  let atOthers = 0;
+  let ownValue = 0;
+  let genericValue = 0;
+  let aloneValue = 0;
+  const shift = { own_before: 0, own_after: 0, others_before: 0, others_after: 0 };
+  const list = [...products.values()].map((product) => {
+    const generic = INKOOP_GENERIC_VBN_NAME.test(product.description || "");
+    const ownPrice = product.own.pieces ? product.own.value / product.own.pieces : null;
+    const othersPrice = product.others.pieces ? product.others.value / product.others.pieces : null;
+    ownValue += product.own.value;
+    if (generic) genericValue += product.own.value;
+    else if (othersPrice === null) aloneValue += product.own.value;
+    else if (ownPrice !== null) {
+      compared += product.own.value;
+      comparedPieces += product.own.pieces;
+      atOthers += product.own.pieces * othersPrice;
+    }
+    // The volume per week, before and after the day.
+    const rate = {
+      own_before: perWeek(product.own.before, beforeWeeks), own_after: perWeek(product.own.after, afterWeeks),
+      others_before: perWeek(product.others.before, beforeWeeks), others_after: perWeek(product.others.after, afterWeeks),
+    };
+    let verdict = "";
+    if (product.own.before > 0 && afterWeeks > 0 && beforeWeeks > 0) {
+      for (const key of Object.keys(shift)) shift[key] += rate[key] || 0;
+      const drop = rate.own_before - rate.own_after;
+      const totalBefore = rate.own_before + rate.others_before;
+      const totalAfter = rate.own_after + rate.others_after;
+      const gained = rate.others_after - rate.others_before;
+      if (drop <= rate.own_before * 0.2) verdict = "still";
+      else if (totalAfter >= totalBefore * 0.85) verdict = "moved";
+      else if (gained > drop * 0.25) verdict = "partly";
+      else verdict = "less";
+    }
+    return {
+      vbn: product.vbn, description: product.description, generic, pots: [...product.pots].sort(),
+      own: { ...product.own, value: round(product.own.value), price: round(ownPrice, 3) },
+      others: { ...product.others, value: round(product.others.value), price: round(othersPrice, 3) },
+      difference: ownPrice !== null && othersPrice ? round(ownPrice / othersPrice - 1, 4) : null,
+      rate: Object.fromEntries(Object.entries(rate).map(([key, value]) => [key, round(value, 1)])),
+      verdict,
+      growers: [...product.growers.values()].map((entry) => ({ ...entry, value: round(entry.value), price: entry.pieces ? round(entry.value / entry.pieces, 3) : null }))
+        .sort((left, right) => right.pieces - left.pieces),
+    };
+  }).filter((product) => product.own.pieces > 0).sort((left, right) => right.own.value - left.own.value);
+  return {
+    from, to, cut, grower, grower_name: growerName,
+    before_weeks: round(beforeWeeks, 1), after_weeks: round(afterWeeks, 1),
+    totals: {
+      own_value: round(ownValue), compared_value: round(compared), compared_pieces: comparedPieces, generic_value: round(genericValue), alone_value: round(aloneValue),
+      at_others_value: round(atOthers), index: atOthers ? round((compared / atOthers) * 100, 1) : null,
+    },
+    shift: Object.fromEntries(Object.entries(shift).map(([key, value]) => [key, round(value, 1)])),
+    weeks: [...weeks.values()].sort((left, right) => left.week.localeCompare(right.week)).map((week) => ({ ...week, own_value: round(week.own_value), others_value: round(week.others_value) })),
+    products: list,
+  };
 }
 
 // Flowers / plants / accessories of a main group (Klant inzicht's "Flowers ·
@@ -34299,6 +34411,29 @@ async function handleApi(req, res, url) {
     }
     try {
       sendJson(res, 200, await buildInkoopCustomerOverview(inkoopCustomerMonthRange(url)));
+    } catch (error) {
+      sendJson(res, 500, { error: error instanceof Error ? error.message : String(error) });
+    }
+    return;
+  }
+
+  // Klant inzicht, Grower check: the plant growers, and one grower's VBN
+  // codes against the other growers (price, volume before / after a day).
+  if (url.pathname === "/api/inkoop/customers/grower-check" && req.method === "GET") {
+    if (!requirePermission(res, requestUser, PERMISSIONS.INKOOP_VIEW)) {
+      return;
+    }
+    const from = inkoopIsoDate(url.searchParams.get("from"));
+    const to = inkoopIsoDate(url.searchParams.get("to"));
+    const cut = inkoopIsoDate(url.searchParams.get("cut")) || to;
+    const grower = normalizeUkdocsText(url.searchParams.get("grower"));
+    if (!from || !to || from > to || from < addDaysToIsoDate(to, -800)) {
+      sendJson(res, 400, { error: "from / to: YYYY-MM-DD, at most about two years" });
+      return;
+    }
+    try {
+      const growers = await getInkoopPlantGrowers({ from, to });
+      sendJson(res, 200, { growers, check: grower ? await buildInkoopGrowerCheck({ from, to, grower, cut: cut < from ? from : cut }) : null });
     } catch (error) {
       sendJson(res, 500, { error: error instanceof Error ? error.message : String(error) });
     }

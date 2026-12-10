@@ -3282,6 +3282,57 @@ export async function searchInkoopArticles({ product, grower, vbn, months = 18, 
   return result.rows;
 }
 
+// Klant inzicht's Grower check: the plant growers of a period (FH account
+// 002 / 003) by their spend. Read only.
+export async function getInkoopPlantGrowers({ from, to }) {
+  if (!pool) return [];
+  const result = await pool.query(
+    `
+      SELECT COALESCE(NULLIF(btrim(supplier_fh_number), ''), btrim(supplier_name)) AS key,
+        max(btrim(supplier_name)) AS name, max(btrim(supplier_fh_number)) AS fh_number,
+        count(*)::int AS lines, round(sum(total), 2)::float8 AS value
+      FROM (
+        SELECT l.*, ${INKOOP_LINE_KIND_SQL} AS kind FROM inkoop_invoice_lines l
+        WHERE l.invoice_date BETWEEN $1::date AND $2::date AND COALESCE(l.raw->>'account_id', '') IN ('002', '003')
+      ) lines
+      WHERE kind = 'product' AND quantity > 0 AND COALESCE(btrim(supplier_name), '') <> ''
+      GROUP BY 1 ORDER BY sum(total) DESC LIMIT 400
+    `,
+    [from, to],
+  );
+  return result.rows;
+}
+
+// Every invoice line (per week, before / after a day) of the VBN codes one
+// grower invoiced in the period -- that grower's and every other grower's.
+// A grower is its FH number, else its name. Read only.
+export async function getInkoopGrowerVbnLines({ from, to, grower, cut }) {
+  if (!pool || !grower) return [];
+  const result = await pool.query(
+    `
+      WITH lines AS (
+        SELECT l.*, COALESCE(NULLIF(btrim(l.supplier_fh_number), ''), btrim(l.supplier_name)) AS grower_key,
+          NULLIF(btrim(l.raw->>'vbn_code'), '') AS vbn, ${INKOOP_LINE_KIND_SQL} AS kind
+        FROM inkoop_invoice_lines l
+        WHERE l.invoice_date BETWEEN $1::date AND $2::date AND NULLIF(btrim(l.raw->>'vbn_code'), '') IS NOT NULL
+      ),
+      own AS (SELECT DISTINCT vbn FROM lines WHERE grower_key = $3 AND kind = 'product' AND quantity > 0)
+      SELECT x.vbn, x.grower_key, max(btrim(x.supplier_name)) AS supplier_name,
+        to_char(date_trunc('week', x.invoice_date), 'YYYY-MM-DD') AS week, (x.invoice_date >= $4::date) AS after,
+        mode() WITHIN GROUP (ORDER BY btrim(x.description)) AS description,
+        mode() WITHIN GROUP (ORDER BY NULLIF(btrim(x.raw->'characteristics'->>'S01'), '')) AS pot,
+        count(*)::int AS lines, sum(x.quantity)::float8 AS pieces, sum(x.total)::float8 AS value,
+        min(x.unit_price)::float8 AS min_price, max(x.unit_price)::float8 AS max_price,
+        max(x.invoice_type) AS invoice_type
+      FROM lines x JOIN own USING (vbn)
+      WHERE x.kind = 'product' AND x.quantity > 0
+      GROUP BY x.vbn, x.grower_key, 4, 5
+    `,
+    [from, to, grower, cut],
+  );
+  return result.rows;
+}
+
 // Our own product export cards (height, pot size, sales group, last sale)
 // for the Campagnes article picker. Read only.
 export async function searchInkoopProductCards({ q, limit = 40 } = {}) {
