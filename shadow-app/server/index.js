@@ -48,6 +48,7 @@ import {
   startInkoopMailRun,
   finishInkoopMailRun,
   hasInkoopMailAutoRun,
+  failInterruptedInkoopMailRuns,
   getInkoopMailRuns,
   getInkoopMailImportedIds,
   saveInkoopMailMessages,
@@ -8333,7 +8334,9 @@ function runEricDocsWorker(args) {
   });
 }
 
-function runInkoopVeilingWorker(args) {
+// timeoutMs: the worker is stopped after it (default 90 minutes -- a
+// hanging one never blocks for ever).
+function runInkoopVeilingWorker(args, { timeoutMs = 90 * 60 * 1000 } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(resolvePythonCommand(), [inkoopVeilingWorkerPath, ...args], {
       cwd: repoRoot,
@@ -8342,10 +8345,20 @@ function runInkoopVeilingWorker(args) {
 
     const stdout = [];
     const stderr = [];
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try { child.kill("SIGKILL"); } catch { /* gone */ }
+    }, timeoutMs);
     child.stdout.on("data", (chunk) => stdout.push(chunk));
     child.stderr.on("data", (chunk) => stderr.push(chunk));
-    child.on("error", reject);
+    child.on("error", (error) => { clearTimeout(timer); reject(error); });
     child.on("close", (code) => {
+      clearTimeout(timer);
+      if (timedOut) {
+        reject(new Error(`The invoice reader (${args[0] || "worker"}) took longer than ${Math.round(timeoutMs / 60000)} minutes and was stopped`));
+        return;
+      }
       const output = Buffer.concat(stdout);
       if (code === 0) {
         resolve(output);
@@ -8703,7 +8716,7 @@ async function importInkoopAttentionPdf(bytes, name = "", userName = "") {
   try {
     const pdfPath = path.join(dir, "invoice.pdf");
     await fs.writeFile(pdfPath, bytes);
-    const parsed = JSON.parse((await runInkoopVeilingWorker(["parse-attention-pdf", "--input", pdfPath])).toString("utf8"));
+    const parsed = JSON.parse((await runInkoopVeilingWorker(["parse-attention-pdf", "--input", pdfPath], { timeoutMs: 5 * 60 * 1000 })).toString("utf8"));
     if (parsed.problems?.length) return { problems: parsed.problems, invoice_number: parsed.invoice_number || "" };
     const saved = await saveInkoopAttentionInvoice(parsed, name, userName);
     await fs.mkdir(inkoopInvoicePdfFilesDir, { recursive: true }).catch(() => {});
@@ -12491,15 +12504,42 @@ function amsterdamClock() {
 }
 
 let inkoopMailImportBusy = false;
+// Runs started before this process are not running any more (restart).
+const INKOOP_PROCESS_STARTED_AT = new Date().toISOString();
+// What the running import is doing (shown on the card, logged), and its
+// token: a run stopped by the watchdog never frees a later run's flag.
+const inkoopMailImportProgress = { step: "", at: "", run_id: null, token: 0 };
+const INKOOP_MAIL_IMPORT_LIMIT_MS = 75 * 60 * 1000;
 
 // All invoice emails of a day not imported before: fetched whole (.eml),
 // imported in parts of about 15 MB, the comparison queued after the last.
+// A run that is not done after 75 minutes is marked failed (with the step it
+// was at) and the import is free again.
 async function runInkoopMailImport({ date, trigger = "auto", createdBy = "mail-import" } = {}) {
-  if (inkoopMailImportBusy) return { ok: false, skipped: true, reason: "An invoice-email import is already running" };
+  if (inkoopMailImportBusy) return { ok: false, skipped: true, reason: `An invoice-email import is already running${inkoopMailImportProgress.step ? ` (${inkoopMailImportProgress.step})` : ""}` };
   inkoopMailImportBusy = true;
+  const token = inkoopMailImportProgress.token + 1;
+  Object.assign(inkoopMailImportProgress, { token, run_id: null });
   const runDate = String(date || localDateIso()).slice(0, 10);
+  const step = (text) => {
+    if (inkoopMailImportProgress.token !== token) return;
+    inkoopMailImportProgress.step = text;
+    inkoopMailImportProgress.at = new Date().toISOString();
+    console.log(`Invoice emails ${runDate}: ${text}`);
+  };
   let runId = null;
+  let stopped = false;
   const counts = { emails_found: 0, emails_new: 0, invoices: 0, invoice_lines: 0, pdfs: 0, attention_invoices: 0, attention_lines: 0, skipped: [] };
+  const watchdog = setTimeout(() => {
+    if (inkoopMailImportProgress.token !== token) return;
+    stopped = true;
+    const where = inkoopMailImportProgress.step || "starting";
+    console.error(`Invoice emails ${runDate}: not done after ${INKOOP_MAIL_IMPORT_LIMIT_MS / 60000} minutes -- stopped at: ${where}`);
+    if (runId) finishInkoopMailRun(runId, { ...counts, status: "failed", error_text: `Not done after ${INKOOP_MAIL_IMPORT_LIMIT_MS / 60000} minutes -- stopped at: ${where}` }).catch(() => {});
+    inkoopMailImportBusy = false;
+    Object.assign(inkoopMailImportProgress, { token: token + 1, step: "", at: "", run_id: null });
+  }, INKOOP_MAIL_IMPORT_LIMIT_MS);
+  step("starting");
   try {
     const settings = await readFustSettings();
     if (!settings.gmail_refresh_token) {
@@ -12507,7 +12547,10 @@ async function runInkoopMailImport({ date, trigger = "auto", createdBy = "mail-i
     }
     const mailSettings = normalizeInkoopMailImport((await readInkoopState()).mail_import);
     runId = await startInkoopMailRun({ runDate, trigger, createdBy });
+    if (inkoopMailImportProgress.token === token) inkoopMailImportProgress.run_id = runId;
+    step("signing in to Gmail");
     const accessToken = await refreshGoogleAccessToken(settings, settings.gmail_refresh_token);
+    step("looking for 4-Attention emails");
     // First 4-Attention's emails (their PDF is the invoice); the invoice
     // search below then leaves them alone.
     const attentionIds = new Set();
@@ -12527,6 +12570,7 @@ async function runInkoopMailImport({ date, trigger = "auto", createdBy = "mail-i
         const problems = [];
         for (const attachment of pdfs) {
           try {
+            step(`reading 4-Attention PDF ${attachment.filename}`);
             const result = await importInkoopAttentionPdf(await gmailAttachmentBuffer(accessToken, message.id, attachment.attachment_id), attachment.filename, createdBy);
             if (result.problems?.length) {
               problems.push(`${attachment.filename}: not stored -- ${result.problems.join("; ")}`);
@@ -12550,6 +12594,7 @@ async function runInkoopMailImport({ date, trigger = "auto", createdBy = "mail-i
     } catch (attentionError) {
       counts.skipped.push({ file_name: "4-Attention", reason: `4-Attention emails: ${attentionError instanceof Error ? attentionError.message : String(attentionError)}` });
     }
+    step("looking for invoice emails");
     const query = buildUkdocsGmailSyncQuery(mailSettings.query, runDate);
     const listed = [];
     let pageToken = "";
@@ -12567,7 +12612,10 @@ async function runInkoopMailImport({ date, trigger = "auto", createdBy = "mail-i
     let current = [];
     let currentBytes = 0;
     const subjects = new Map();
+    let fetched = 0;
     for (const message of fresh) {
+      fetched += 1;
+      step(`fetching email ${fetched} of ${fresh.length}`);
       const raw = await gmailApiJson(accessToken, `messages/${encodeURIComponent(message.id)}?format=raw`);
       const bytes = Buffer.from(String(raw.raw || "").replace(/-/g, "+").replace(/_/g, "/"), "base64");
       if (!bytes.length) continue;
@@ -12582,6 +12630,8 @@ async function runInkoopMailImport({ date, trigger = "auto", createdBy = "mail-i
     }
     if (current.length) parts.push(current);
     for (let index = 0; index < parts.length; index += 1) {
+      if (stopped) throw new Error("Stopped by the time limit");
+      step(`importing part ${index + 1} of ${parts.length} (${parts[index].length} email(s))`);
       const zip = new JSZip();
       for (const email of parts[index]) zip.file(`${email.id}.eml`, email.bytes);
       const imported = await runInkoopImport({
@@ -12601,14 +12651,22 @@ async function runInkoopMailImport({ date, trigger = "auto", createdBy = "mail-i
         status: skippedByFile.has(`${email.id}.eml`) ? "skipped" : "imported", run_id: runId,
       })));
     }
-    await finishInkoopMailRun(runId, { ...counts, status: "done" });
+    if (!stopped) await finishInkoopMailRun(runId, { ...counts, status: "done" });
+    step("done");
     return { ok: true, run_id: runId, ...counts };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    if (runId) await finishInkoopMailRun(runId, { ...counts, status: "failed", error_text: message }).catch(() => {});
+    const where = inkoopMailImportProgress.token === token ? inkoopMailImportProgress.step : "";
+    console.error(`Invoice emails ${runDate} failed${where ? ` at: ${where}` : ""}:`, message);
+    if (runId && !stopped) await finishInkoopMailRun(runId, { ...counts, status: "failed", error_text: where ? `${message} (at: ${where})` : message }).catch(() => {});
     return { ok: false, error: message, ...counts };
   } finally {
-    inkoopMailImportBusy = false;
+    clearTimeout(watchdog);
+    // Only this run's own flag (a run stopped by the watchdog freed it).
+    if (inkoopMailImportProgress.token === token) {
+      inkoopMailImportBusy = false;
+      Object.assign(inkoopMailImportProgress, { step: "", at: "", run_id: null });
+    }
   }
 }
 
@@ -23301,8 +23359,10 @@ function detectUkdocsPrintDocumentKind(text) {
 }
 
 async function gmailApiJson(accessToken, resourcePath) {
+  // Never waits for ever: a call that hangs fails after 2 minutes.
   const response = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/${resourcePath}`, {
     headers: { authorization: `Bearer ${accessToken}` },
+    signal: AbortSignal.timeout(120000),
   });
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {
@@ -26092,6 +26152,7 @@ async function refreshGoogleAccessToken(settings, refreshToken) {
   }
   const response = await fetch("https://oauth2.googleapis.com/token", {
     method: "POST",
+    signal: AbortSignal.timeout(60000),
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
       client_id: settings.cmr_google_client_id,
@@ -31055,6 +31116,7 @@ async function handleApi(req, res, url) {
       gmail_connected: Boolean(settings.gmail_refresh_token),
       gmail_email: settings.gmail_connected_email || "",
       busy: inkoopMailImportBusy,
+      progress: inkoopMailImportBusy ? { step: inkoopMailImportProgress.step, at: inkoopMailImportProgress.at, run_id: inkoopMailImportProgress.run_id } : null,
       runs,
     });
     return;
@@ -36989,6 +37051,9 @@ async function startServer() {
     // (Database not there yet: retryDatabaseUntilReady does this later.)
     if (isDatabaseEnabled() && databaseStarted) {
       startInkoopMatchChild();
+      failInterruptedInkoopMailRuns(INKOOP_PROCESS_STARTED_AT)
+        .then((count) => { if (count) console.log(`Invoice emails: ${count} run(s) cut off by the restart marked failed.`); })
+        .catch((error) => console.error("Marking interrupted invoice-email runs failed:", error instanceof Error ? error.message : error));
       requeueStoredInkoopAttentionInvoices().catch((error) => console.error("Re-comparing the days of the 4-Attention invoices failed:", error instanceof Error ? error.message : error));
       requeueWideInkoopHandPairs().catch((error) => console.error("Re-comparing the days of wide hand links failed:", error instanceof Error ? error.message : error));
       repairInkoopGroupsFollowLinks().catch((error) => console.error("Bringing the count-together groups in step failed:", error instanceof Error ? error.message : error));

@@ -5797,10 +5797,27 @@ export async function finishInkoopMailRun(id, fields) {
   );
 }
 
+// A day's daily run is there when one did not fail; a failed one (stopped,
+// cut off by a restart) is tried again, at most 3 daily runs a day.
 export async function hasInkoopMailAutoRun(runDate) {
   if (!pool) return true;
-  const result = await pool.query("SELECT 1 FROM inkoop_mail_runs WHERE run_date = $1::date AND trigger = 'auto' LIMIT 1", [runDate]);
-  return result.rows.length > 0;
+  const result = await pool.query(
+    "SELECT count(*) FILTER (WHERE status <> 'failed')::int AS good, count(*)::int AS runs FROM inkoop_mail_runs WHERE run_date = $1::date AND trigger = 'auto'",
+    [runDate],
+  );
+  const row = result.rows[0] || {};
+  return (row.good || 0) > 0 || (row.runs || 0) >= 3;
+}
+
+// At start: a run still "running" was cut off by the restart (one server
+// runs the import) -- marked failed so it is not shown running forever.
+export async function failInterruptedInkoopMailRuns(startedBefore) {
+  if (!pool) return 0;
+  const result = await pool.query(
+    "UPDATE inkoop_mail_runs SET status = 'failed', error_text = 'Stopped: the server restarted during the run', finished_at = now() WHERE status = 'running' AND started_at < $1::timestamptz",
+    [startedBefore],
+  );
+  return result.rowCount || 0;
 }
 
 export async function getInkoopMailRuns(limit = 30) {

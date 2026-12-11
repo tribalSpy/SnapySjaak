@@ -9207,7 +9207,7 @@ function InkoopMailImportCard({ editable = true }) {
       <div className="row-actions">
         <span className={`ukdocs-status-badge ${data.settings.enabled ? "success" : "muted"}`}>{data.settings.enabled ? `on, daily at ${data.settings.time}` : "off"}</span>
         {last ? <span className={`ukdocs-status-badge ${tone(last)}`}>last run {fustOverviewDate(last.run_date)}: {last.status}</span> : <span className="muted">no run yet</span>}
-        {data.busy && <span className="ukdocs-status-badge info">importing now...</span>}
+        {data.busy && <span className="ukdocs-status-badge info" title={data.progress?.at ? `since ${formatTimestamp(data.progress.at)}` : ""}>importing now{data.progress?.step ? `: ${data.progress.step}` : "..."}</span>}
         <label><span>Date</span><input type="date" value={runDate} onChange={(event) => setRunDate(event.target.value)} /></label>
         <button type="button" onClick={runNow} disabled={busy || data.busy || !data.gmail_connected}>{busy ? "Importing..." : "Run now"}</button>
       </div>
