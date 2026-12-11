@@ -3281,13 +3281,25 @@ class ActionRun:
         must = str(step.get("until_header") or "").strip().lower()
         if not others or not must:
             return False
+        top = ActionRun._header_text(image)
+        return must in top and not any(other in top for other in others)
+
+    @staticmethod
+    def _header_text(image) -> str:
+        """The top part of the screen (above the list) as one lower-case line."""
         try:
             lines = screen_reader.strip_chrome(screen_reader.read_screen(image))
         except Exception:
-            return False
+            return ""
         top = " ".join(str(line.get("text", "")) for line in lines if line["y"] < image.height * 0.15).lower()
-        top = re.sub(r"\s+", " ", top)
-        return must in top and not any(other in top for other in others)
+        return re.sub(r"\s+", " ", top)
+
+    @staticmethod
+    def _header_shows_other(image, step: dict) -> bool:
+        """One of the until_not filters ("Niet verwerkte" ...) is read on top."""
+        others = [str(item).strip().lower() for item in (step.get("until_not") or []) if str(item).strip()]
+        top = ActionRun._header_text(image)
+        return any(other in top for other in others)
 
     def _press_until_title(self, hwnd, controller, step: dict, number: int):
         """A key pressed until the screen's title shows a text (e.g. F11
@@ -3296,14 +3308,33 @@ class ActionRun:
         wanted = str(step["until_title"]).strip().lower()
         limit = int(step.get("until_max") or 8)
         presses = 0
+        # The screen settled first: read while the list was still loading,
+        # the top showed "Sort:" but not yet "Niet verwerkte" -- taken for
+        # Alles, and the Niet verwerkte list was exported (10-12-2026: no
+        # lines with an EPP number, the import refused it).
+        self._wait_not_busy(hwnd, f"Step {number}")
         reading = self._read(hwnd)
+        # "Alles" known by what it isn't (not read itself) only counts once one
+        # of the other filters was seen on this screen -- so a half-drawn top
+        # never passes -- and when it reads the same again a moment later.
+        seen_other = False
         while True:
             title = reading[2] or ""
+            if self._header_shows_other(reading[0], step):
+                seen_other = True
             # The title the screen is known by isn't always the line with the
             # filter: on Prg. 510 "Alles" sits in its own box next to "Sort:
             # Omschr", and the title read was "Prg. 510 sort: Omschr" -- Alles
             # was on screen and passed by 8 times. The whole top is looked at.
-            if wanted in title.lower() or self._header_has(reading[0], wanted) or self._header_shows_none_of(reading[0], step):
+            found = wanted in title.lower() or self._header_has(reading[0], wanted)
+            if not found and seen_other and self._header_shows_none_of(reading[0], step):
+                time.sleep(float(step.get("until_confirm") or 1.5))
+                self._wait_not_busy(hwnd, f"Step {number}")
+                again = self._read(hwnd)
+                if self._header_shows_none_of(again[0], step) and not self._header_shows_other(again[0], step):
+                    found = True
+                    reading = again
+            if found:
                 self.say(f"Step {number}: '{wanted}' on top after {presses} x {step['key']} (title '{title}')")
                 return reading[3]
             if presses >= limit:
