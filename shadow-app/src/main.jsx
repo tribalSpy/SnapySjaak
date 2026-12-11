@@ -21729,9 +21729,81 @@ function IkMiniCalendar({ rows, from, to, day, onDay, onShift = null }) {
   const months = [];
   for (let month = inkoopMonthStart(from); month <= to && months.length < 14; month = inkoopMonthStart(addDaysToIso(month, 32))) months.push(month);
   const boxRef = useRef(null);
+  const settleRef = useRef(0);
+  const restRef = useRef(0);
+  // Where the row stands: a month hidden on the left / on the right, and the
+  // months in view (for the arrows' row, always visible above the months).
+  const [view, setView] = useState({ left: false, right: false, first: 0, last: 0 });
+  const readView = () => {
+    const box = boxRef.current;
+    if (!box) return;
+    const monthsShown = [...box.children];
+    const inView = monthsShown.map((element, index) => ({ index, start: element.offsetLeft, end: element.offsetLeft + element.offsetWidth }))
+      .filter((month) => month.end > box.scrollLeft + 4 && month.start < box.scrollLeft + box.clientWidth - 4);
+    const next = {
+      left: box.scrollLeft > 2,
+      right: box.scrollLeft < box.scrollWidth - box.clientWidth - 2,
+      first: inView.length ? inView[0].index : 0,
+      last: inView.length ? inView[inView.length - 1].index : 0,
+    };
+    setView((current) => (current.left === next.left && current.right === next.right && current.first === next.first && current.last === next.last ? current : next));
+  };
   useEffect(() => {
-    if (boxRef.current) boxRef.current.scrollLeft = boxRef.current.scrollWidth;
+    if (boxRef.current) {
+      boxRef.current.scrollLeft = boxRef.current.scrollWidth;
+      restRef.current = boxRef.current.scrollLeft;
+    }
+    readView();
   }, [from, to]);
+  useEffect(() => {
+    window.addEventListener("resize", readView);
+    return () => {
+      window.removeEventListener("resize", readView);
+      clearTimeout(settleRef.current);
+    };
+  }, []);
+  // One whole month per step: to the start of the month before / after the
+  // one at the left edge (the end of the row at most).
+  const stepMonth = (direction) => {
+    const box = boxRef.current;
+    if (!box) return;
+    const starts = [...box.children].map((element) => element.offsetLeft);
+    const max = box.scrollWidth - box.clientWidth;
+    const target = direction < 0
+      ? [...starts].reverse().find((start) => start < box.scrollLeft - 2) ?? 0
+      : starts.find((start) => start > box.scrollLeft + 2) ?? max;
+    box.scrollTo({ left: Math.min(target, max), behavior: "smooth" });
+  };
+  // After a scroll by hand (scroll bar arrows or thumb, trackpad,
+  // shift+wheel) the row comes to rest on a whole month in the direction it
+  // was moved -- one click on a scroll bar arrow is the next / previous
+  // month, never back to the month it came from.
+  const onScroll = () => {
+    readView();
+    clearTimeout(settleRef.current);
+    settleRef.current = setTimeout(() => {
+      const box = boxRef.current;
+      if (!box) return;
+      const max = box.scrollWidth - box.clientWidth;
+      const now = box.scrollLeft;
+      const starts = [...new Set([...box.children].map((element) => Math.min(element.offsetLeft, max)))];
+      if (starts.some((start) => Math.abs(start - now) <= 2) || now >= max - 2 || now <= 2) {
+        restRef.current = now;
+        return;
+      }
+      const rest = restRef.current;
+      const ahead = starts.filter((start) => (now > rest ? start > rest + 2 : start < rest - 2));
+      const pool = ahead.length ? ahead : starts;
+      const target = pool.reduce((best, start) => (Math.abs(start - now) < Math.abs(best - now) ? start : best), pool[0]);
+      box.scrollTo({ left: target, behavior: "smooth" });
+    }, 160);
+  };
+  const canNext = view.right || (onShift && months.length && months[months.length - 1] < inkoopMonthStart(localDateIso()));
+  const monthLabel = (month) => {
+    if (!month) return "";
+    const [year, monthNumber] = month.split("-").map(Number);
+    return new Date(year, monthNumber - 1, 1).toLocaleDateString("en-GB", { month: "short", year: "numeric" });
+  };
   const pick = (date, event) => {
     if (day && day.from === date && day.to === date) return onDay(null);
     if (event.shiftKey && day) return onDay(date < day.from ? { from: date, to: day.to } : { from: day.from, to: date });
@@ -21739,7 +21811,21 @@ function IkMiniCalendar({ rows, from, to, day, onDay, onShift = null }) {
   };
   return (
     <div className="ik-cal-box">
-    <div className="ik-cal" ref={boxRef}>
+      {(onShift || months.length > 1) && (
+        <div className="ik-cal-nav">
+          <button type="button" className="ik-cal-arrow" disabled={!view.left && !onShift}
+            title={view.left ? "The month before" : "The month before (loads it)"}
+            onClick={() => (view.left ? stepMonth(-1) : onShift?.(-1))}>‹</button>
+          <span className="muted">
+            {monthLabel(months[view.first])}{view.last > view.first ? ` – ${monthLabel(months[view.last])}` : ""}
+            {months.length > 1 ? ` · ${view.first + 1}${view.last > view.first ? `–${view.last + 1}` : ""} of ${months.length}` : ""}
+          </span>
+          <button type="button" className="ik-cal-arrow" disabled={!canNext}
+            title={view.right ? "The month after" : "The month after (loads it)"}
+            onClick={() => (view.right ? stepMonth(1) : onShift?.(1))}>›</button>
+        </div>
+      )}
+    <div className="ik-cal" ref={boxRef} onScroll={onScroll}>
       {months.map((month) => {
         const [year, monthNumber] = month.split("-").map(Number);
         const blanks = (new Date(year, monthNumber - 1, 1).getDay() + 6) % 7;
@@ -21747,9 +21833,7 @@ function IkMiniCalendar({ rows, from, to, day, onDay, onShift = null }) {
         return (
           <div key={month} className="ik-cal-month">
             <div className="ik-cal-title">
-              {onShift && month === months[0] && <button type="button" className="ik-cal-arrow" title="The month before" onClick={() => onShift(-1)}>‹</button>}
               <span>{new Date(year, monthNumber - 1, 1).toLocaleDateString("en-GB", { month: "short", year: "numeric" })}</span>
-              {onShift && month === months[months.length - 1] && <button type="button" className="ik-cal-arrow" title="The month after" disabled={month >= inkoopMonthStart(localDateIso())} onClick={() => onShift(1)}>›</button>}
             </div>
             <div className="ik-cal-grid">
               {["M", "T", "W", "T", "F", "S", "S"].map((label, index) => <span key={`h${index}`} className="ik-cal-head">{label}</span>)}
@@ -21776,7 +21860,7 @@ function IkMiniCalendar({ rows, from, to, day, onDay, onShift = null }) {
         );
       })}
     </div>
-      <div className="ik-cal-key muted"><span className="ik-cal-day l0" />0% <span className="ik-cal-day l2" /> <span className="ik-cal-day l4" />100% <span className="ik-cal-day empty" />none{months.length > 1 ? " · scroll sideways for the other months" : ""}</div>
+      <div className="ik-cal-key muted"><span className="ik-cal-day l0" />0% <span className="ik-cal-day l2" /> <span className="ik-cal-day l4" />100% <span className="ik-cal-day empty" />none{months.length > 1 ? " · ‹ › or scroll sideways for the other months" : ""}</div>
     </div>
   );
 }

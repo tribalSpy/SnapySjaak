@@ -3649,12 +3649,27 @@ button.ik-kpi:hover {
   overflow-x: auto;
   overflow-y: hidden;
   padding-bottom: 6px;
-  scroll-snap-type: x proximity;
+  /* No CSS snap: it pulled a scroll bar arrow's small step back to the
+     month it came from. The row settles on a whole month in script. */
+  position: relative;
 }
 
 .ik-cal-month {
   flex: 0 0 auto;
-  scroll-snap-align: end;
+}
+
+/* The calendar's arrows: always in view above the months. */
+.ik-cal-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 4px;
+  font-size: 0.75rem;
+}
+
+.ik-cal-nav .ik-cal-arrow {
+  padding: 1px 10px;
 }
 
 .ik-cal-key {
