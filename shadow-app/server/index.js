@@ -8717,6 +8717,13 @@ async function importInkoopAttentionPdf(bytes, name = "", userName = "") {
     const pdfPath = path.join(dir, "invoice.pdf");
     await fs.writeFile(pdfPath, bytes);
     const parsed = JSON.parse((await runInkoopVeilingWorker(["parse-attention-pdf", "--input", pdfPath], { timeoutMs: 5 * 60 * 1000 })).toString("utf8"));
+    // Older PDFs (before about October 2026) have another header: their
+    // number and date come from the file name ("ATTENT_320618_12-06-2026_...").
+    const fromName = /^ATTENT_(\d{5,8})_(\d{2})-(\d{2})-(\d{4})/i.exec(path.basename(String(name || "")));
+    if (!parsed.invoice_number && fromName) parsed.invoice_number = fromName[1];
+    if (!parsed.invoice_date && fromName && (!parsed.invoice_number || parsed.invoice_number === fromName[1])) parsed.invoice_date = `${fromName[4]}-${fromName[3]}-${fromName[2]}`;
+    if (!parsed.invoice_number) parsed.problems = [...(parsed.problems || []), "No invoice number on the PDF or in its file name"];
+    else if (!parsed.invoice_date) parsed.problems = [...(parsed.problems || []), "No invoice date on the PDF or in its file name"];
     if (parsed.problems?.length) return { problems: parsed.problems, invoice_number: parsed.invoice_number || "" };
     const saved = await saveInkoopAttentionInvoice(parsed, name, userName);
     await fs.mkdir(inkoopInvoicePdfFilesDir, { recursive: true }).catch(() => {});

@@ -921,6 +921,12 @@ def parse_attention_pdf(pdf_bytes):
         problems.append(f"The lines add up to {lines_total:.2f}, the BTW bases to {base_total:.2f}")
     if total is not None and base_total is not None and abs(base_total + vat_total - total) > 0.011:
         problems.append(f"BTW bases + BTW = {base_total + vat_total:.2f}, the Totaal says {total:.2f}")
+    # Some PDFs ("..._3_VIJV.pdf") have no "Totaal" line we can read: then
+    # the BTW bases + BTW are the total, when the lines add up to the bases.
+    total_from_btw = False
+    if total is None and base_total is not None and lines and abs(base_total - lines_total) <= 0.011:
+        total = round(base_total + vat_total, 2)
+        total_from_btw = True
     if total is None:
         problems.append("No Totaal found")
     wrong = [line for line in lines if abs(line["pieces"] * line["price"] - abs(line["total"])) > 0.011 and abs(abs(line["pieces"]) * line["price"] - abs(line["total"])) > 0.011]
@@ -937,6 +943,7 @@ def parse_attention_pdf(pdf_bytes):
         "vat_total": vat_total,
         "total": total,
         "orders": len({line["order_number"] for line in lines}),
+        "total_from_btw": total_from_btw,
         "problems": problems,
     }
 
