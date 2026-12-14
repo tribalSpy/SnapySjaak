@@ -1388,6 +1388,16 @@ class ActionRecorder:
 
 
 # ------------------------------------------------------------------ replay
+class _SkipToStep(Exception):
+    """The screen is already where a later step starts (Prg. 510's list
+    open after the first Enter): go on at that step."""
+
+    def __init__(self, index: int, reason: str):
+        super().__init__(reason)
+        self.index = index
+        self.reason = reason
+
+
 class ActionRun:
     """Replays an action. After every step it waits until Uniware really shows
     the recorded screen (and the step's "wait until" text) and has stopped
@@ -1492,6 +1502,12 @@ class ActionRun:
                 previous_text = text
                 continue  # read once more: is it still drawing?
             previous_text = None
+            # Not the screen this Enter should give, but Prg. 510's list is
+            # open already (the date questions were skipped by Uniware): on at
+            # the "press until Alles" step, without more Enters on the list.
+            ctx = getattr(self, "_step_ctx", None)
+            if ctx and not BUSY_RE.search(joined):
+                self._list_already_open(hwnd, ctx[0], ctx[1] + 1, ctx[2], image=image, text=text, allow_same=True)
             waited = time.time() - started
             if waited > max_wait:
                 self._save_problem_screen(image)
@@ -3040,9 +3056,61 @@ class ActionRun:
                 selected = self._read(hwnd)[3]
                 index = block_end
                 continue
-            selected = self._run_one_step(hwnd, controller, step, number, selected)
+            self._step_ctx = (steps, index, end)
+            try:
+                # Raises _SkipToStep when the list is open already.
+                if self._skip_target(steps, index, end) is not None:
+                    self._list_already_open(hwnd, steps, index, end, before=True)
+                selected = self._run_one_step(hwnd, controller, step, number, selected)
+            except _SkipToStep as skip:
+                if skip.index > index + 1:
+                    self.say(f"Step {number}: {skip.reason} -- step(s) {index + 2}-{skip.index} skipped, on at step {skip.index + 1}")
+                else:
+                    self.say(f"Step {number}: the list is open (known by its filter box and EPP line) -- on at step {skip.index + 1}")
+                index = skip.index
+                continue
+            finally:
+                self._step_ctx = None
             index += 1
         return selected
+
+    @staticmethod
+    def _skip_target(steps: list, index: int, end: int, allow_same: bool = False):
+        """For an Enter step on the way to a "press until" step (Prg. 510:
+        date, Enter x 4, Shift+F11 until Alles): that step's index, when
+        every step from here to it is a plain Enter -- else None."""
+        for later in range(index, min(end, index + 6)):
+            step = steps[later]
+            if step.get("until_title") and step.get("until_not") and step.get("key"):
+                return later if later > index or allow_same else None
+            plain_enter = step.get("key") == "Enter" and not any(step.get(name) for name in ("text", "menu", "pick", "enter_on", "times", "loop", "foreach", "classify", "opens_window", "capture"))
+            if not plain_enter:
+                return None
+        return None
+
+    def _list_already_open(self, hwnd, steps: list, index: int, end: int, before: bool = False, image=None, text=None, allow_same: bool = False) -> bool:
+        """Prg. 510's list is open already -- Uniware filled Datum Bericht /
+        Datum Levering itself after the first Enter (10-12 and 14-12-2026: the
+        run waited for the questions' screen and stopped). Known by the list
+        itself: a filter box on top ("Niet verwerkte" ...) and a row's EPP /
+        Aanv. line at the bottom. Then the remaining Enters are never pressed
+        (an Enter on the list is not wanted): on at the "press until" step."""
+        target = self._skip_target(steps, index, end, allow_same)
+        if target is None:
+            return False
+        if image is None:
+            self._wait_not_busy(hwnd, f"Step {index + 1}")
+            image, _, _, _, text, _ = self._read(hwnd)
+        joined = "\n".join(text or []).lower()
+        if not ("epp" in joined and "aanv" in joined):
+            return False
+        until = steps[target]
+        top = self._header_text(image)
+        must = str(until.get("until_header") or "").strip().lower()
+        if self._header_shows_other(image, until) or (must and must in top):
+            where = "before this Enter" if before else "after the Enter"
+            raise _SkipToStep(target, f"the list is open already {where} (Uniware filled the dates itself)")
+        return False
 
     def _run_foreach(self, hwnd, controller, steps, start, end, settings, label):
         data = load_day_list(settings["list"])
