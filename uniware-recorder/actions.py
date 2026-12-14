@@ -250,6 +250,21 @@ def _screen_number(screen_id: str):
     return (match.group(1), match.group(2)) if match else None
 
 
+def header_shows_prg(top_text: str, expected_id: str) -> bool:
+    """The top of the screen shows the expected program's "Prg. 510" --
+    also misread with look-alike letters ("Prg. 5ICI"). For a list whose
+    name was read off a column header instead ("Rhs. [350]" from "Rhs. 850"
+    on a flower day's Prg. 510 list, 14-12-2026): it is still that program."""
+    number = _screen_number(expected_id)
+    if not number or number[0] != "prg":
+        return False
+    for token in re.findall(r"prg\s*\.?\s*\[?\s*([0-9a-zûø|!]{2,5})", top_text or "", re.IGNORECASE):
+        digits = token.upper().translate(_PRG_LOOKALIKES)
+        if digits.isdigit() and digits.startswith(number[1]) and len(digits) - len(number[1]) <= 1:
+            return True
+    return False
+
+
 def same_screen(expected_id: str, expected_title: str, seen_id: str, seen_title: str) -> bool:
     """Is Uniware on the expected screen? The screen name comes from text
     recognition, which can misread a letter or the closing bracket
@@ -1496,7 +1511,12 @@ class ActionRun:
             joined = "\n".join([title, *text]).lower()
             # No screen name (a popup without a stable one): only the
             # "wait until" text decides.
-            if (not expected or same_screen(expected, expected_title, screen_id, title)) and wait_text.lower() in joined and not BUSY_RE.search(joined):
+            on_screen = not expected or same_screen(expected, expected_title, screen_id, title)
+            # The name read off a column header ("Rhs. [350]"): the top still
+            # shows the program ("Prg. 510", or misread "Prg. 5ICI").
+            if not on_screen and str(expected).startswith("prg-") and header_shows_prg(self._header_text(image), expected):
+                on_screen = True
+            if on_screen and wait_text.lower() in joined and not BUSY_RE.search(joined):
                 if text == previous_text:
                     return screen_id, title, selected, text, layout
                 previous_text = text
