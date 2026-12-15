@@ -5719,7 +5719,8 @@ function UkdocsPage({ currentUser, onNavigate }) {
               </span>
             )}
           </div>
-          <FinanceAuditFetchSummary runs={state?.finance_audit_fetch_runs || []} isAdmin={currentUser?.role === "admin"} invoiceDocuments={state?.finance_audit_invoice_documents || []} />
+          <FinanceAuditFetchSummary runs={state?.finance_audit_fetch_runs || []} isAdmin={currentUser?.role === "admin"} invoiceDocuments={state?.finance_audit_invoice_documents || []}
+            skips={state?.finance_audit_fetch_skips || []} onSkips={(skips) => setState((current) => ({ ...current, finance_audit_fetch_skips: skips }))} />
           <div className="table-wrap">
             <table className="data-table">
               <thead>
@@ -10554,10 +10555,33 @@ function buildUsedValueOptions(rows, field, extra = []) {
 // What the Uniware recorder's daily factuur fetch did (newest first): how
 // many facturen the day needed, fetched and matched, and which are still
 // missing -- not found in Uniware, or a PDF that didn't match.
-function FinanceAuditFetchSummary({ runs, isAdmin, invoiceDocuments = [] }) {
+function FinanceAuditFetchSummary({ runs, isAdmin, invoiceDocuments = [], skips = [], onSkips = null }) {
   // The last run, without what has its factuur by now (fetched later in
-  // the day, or a wrong PDF whose right one came in since).
-  const have = new Set((invoiceDocuments || []).map((document) => String(document.invoice_number || "").trim()).filter(Boolean));
+  // the day, or a wrong PDF whose right one came in since) and without
+  // what was set to "stop fetching".
+  const skipToken = (value) => String(value || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const skipped = new Set((skips || []).map((item) => skipToken(item.invoice)));
+  const have = new Set([...(invoiceDocuments || []).map((document) => String(document.invoice_number || "").trim()).filter(Boolean), ...(skips || []).map((item) => String(item.invoice))]);
+  const [skipError, setSkipError] = useState("");
+  async function setSkip(number, skip) {
+    let note = "";
+    if (skip) {
+      const answer = window.prompt(`Stop fetching factuur ${number}? The daily fetch won't look for it any more (undo below).\nWhy (optional, e.g. scrapped, resent as 745xxx):`, "");
+      if (answer === null) return;
+      note = answer;
+    }
+    setSkipError("");
+    try {
+      const payload = await apiJson("/api/finance-audit/fetch-skip", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ invoice: number, skip, note }) });
+      onSkips?.(payload.skips || []);
+    } catch (error) {
+      setSkipError(error.message);
+    }
+  }
+  const skipButton = (number) => onSkips && !skipped.has(skipToken(number)) ? (
+    <button type="button" className="fa-fetch-skip" title={`Stop fetching ${number} (a scrapped factuur that will never be found)`} onClick={() => setSkip(number, true)}>✕</button>
+  ) : null;
+  const numbers = (list) => list.map((number, index) => <span key={number} className="fa-fetch-number">{number}{skipButton(number)}{index < list.length - 1 ? ", " : ""}</span>);
   const fileNumber = (name) => (String(name || "").match(/\d{5,}/) || [""])[0];
   const last = runs[0] ? {
     ...runs[0],
@@ -10645,14 +10669,27 @@ function FinanceAuditFetchSummary({ runs, isAdmin, invoiceDocuments = [] }) {
           ) : <div className="muted">Nothing open -- every audit of the last 60 days has its factuur.</div>}
         </div>
       )}
-      {!!last?.not_found?.length && <div className="fa-fetch-line"><span className="ukdocs-status-badge danger">Not found in Uniware</span> {last.not_found.join(", ")}</div>}
+      {skipError && <div className="notice danger">{skipError}</div>}
+      {!!last?.not_found?.length && <div className="fa-fetch-line"><span className="ukdocs-status-badge danger">Not found in Uniware</span> {numbers(last.not_found)}</div>}
       {!!last?.not_matched?.length && (
         <div className="fa-fetch-line">
           <span className="ukdocs-status-badge danger">Fetched, not matched</span>
           {last.not_matched.map((item, index) => <span key={index} title={item.error}>{item.invoice || item.file}{index < last.not_matched.length - 1 ? ", " : ""}</span>)}
         </div>
       )}
-      {!!last?.still_needed?.length && <div className="fa-fetch-line"><span className="ukdocs-status-badge muted">Still without factuur</span> {last.still_needed.join(", ")}</div>}
+      {!!last?.still_needed?.length && <div className="fa-fetch-line"><span className="ukdocs-status-badge muted">Still without factuur</span> {numbers(last.still_needed)}</div>}
+      {!!skips?.length && (
+        <div className="fa-fetch-line">
+          <span className="ukdocs-status-badge muted" title="Set to stop fetching -- the daily fetch doesn't look for these">Not fetched any more</span>
+          {skips.map((item, index) => (
+            <span key={item.invoice} className="fa-fetch-number" title={`${item.note ? `${item.note} · ` : ""}${item.by || ""}${item.at ? ` ${formatTimestamp(item.at)}` : ""}`}>
+              {item.invoice}{item.note ? ` (${item.note})` : ""}
+              {onSkips && <button type="button" className="fa-fetch-skip" title={`Fetch ${item.invoice} again`} onClick={() => setSkip(item.invoice, false)}>↺</button>}
+              {index < skips.length - 1 ? ", " : ""}
+            </span>
+          ))}
+        </div>
+      )}
       {!!last?.missing_ref?.length && <div className="fa-fetch-line"><span className="ukdocs-status-badge danger">No Uniware ref yet (can't be fetched)</span> {last.missing_ref.join(", ")} <small>-- set the customer's "Uniware factuur code" (UKDocs Export &gt; Customers &gt; Finance Audit)</small></div>}
       {runs.length > 1 && (
         <details className="fa-fetch-more">

@@ -1433,6 +1433,9 @@ const defaultUkdocsState = {
   finance_audit_overrides: [],
   finance_audit_invoice_documents: [],
   finance_audit_fetch_runs: [],
+  // Facturen never to fetch again (scrapped in Uniware, resent under
+  // another number): {invoice, note, by, at}.
+  finance_audit_fetch_skips: [],
   pd_dropdown_options: {
     cities: [],
     pd_codes: [],
@@ -3951,6 +3954,10 @@ function financeAuditNeededInvoices(state, { from = addDaysToIsoDate(localDateIs
   // A factuur exists once: its PDF on any sending counts (a number typed on
   // two sendings by mistake must not be fetched again every day).
   const haveNumbers = new Set((state.finance_audit_invoice_documents || []).map((document) => normalizeUkdocsPrintToken(document.invoice_number)));
+  // Facturen set to "stop fetching" (a scrapped factuur that will never be
+  // found in Uniware): never asked for again, listed apart.
+  const skips = new Map((state.finance_audit_fetch_skips || []).map((item) => [normalizeUkdocsPrintToken(item.invoice), item]));
+  const skipped = [];
   const owners = new Map();
   const sendings = financeAuditSendings(state)
     .filter((item) => String(item.shipment_date || "").slice(0, 10) >= from && String(item.shipment_date || "").slice(0, 10) <= to)
@@ -3971,7 +3978,12 @@ function financeAuditNeededInvoices(state, { from = addDaysToIsoDate(localDateIs
       const missing = categoryTokens.filter((token) => {
         if (seen.has(token)) return false;
         seen.add(token);
-        return !haveNumbers.has(token);
+        if (haveNumbers.has(token)) return false;
+        if (skips.has(token)) {
+          skipped.push({ ...skips.get(token), customer: customer?.customer_name || "", date, category });
+          return false;
+        }
+        return true;
       });
       if (!missing.length) continue;
       const override = (state.finance_audit_overrides || []).find((item) => item.shipment_id === shipment.id && item.category === category);
@@ -4016,7 +4028,7 @@ function financeAuditNeededInvoices(state, { from = addDaysToIsoDate(localDateIs
   const duplicates = [...owners.entries()]
     .filter(([, list]) => new Set(list.map((owner) => owner.shipment_id)).size > 1)
     .map(([invoice, list]) => ({ invoice, sendings: list }));
-  return { from, to, items, missing_ref: missingRef, no_number: noNumber, duplicates };
+  return { from, to, items, missing_ref: missingRef, no_number: noNumber, duplicates, skipped };
 }
 
 // The Uniware recorder's daily fetches, newest first (the last 30).
@@ -4060,7 +4072,20 @@ function normalizeUkdocsState(state) {
       : [],
     deleted_print_collections: normalizeUkdocsDeletedPrintCollections(state?.deleted_print_collections),
     finance_audit_fetch_runs: normalizeFinanceAuditFetchRuns(state?.finance_audit_fetch_runs),
+    finance_audit_fetch_skips: normalizeFinanceAuditFetchSkips(state?.finance_audit_fetch_skips),
   };
+}
+
+function normalizeFinanceAuditFetchSkips(list) {
+  const seen = new Set();
+  return (Array.isArray(list) ? list : [])
+    .map((item) => ({
+      invoice: normalizeUkdocsPrintToken(item?.invoice),
+      note: String(item?.note || "").trim().slice(0, 300),
+      by: String(item?.by || "").trim().slice(0, 80),
+      at: String(item?.at || "").slice(0, 40),
+    }))
+    .filter((item) => item.invoice && !seen.has(item.invoice) && seen.add(item.invoice));
 }
 
 // Rows deleted in the app (PD Keuring / Zendingen). The row usually still
@@ -29996,6 +30021,31 @@ async function handleApi(req, res, url) {
       return;
     }
     sendJson(res, 200, financeAuditNeededInvoices(await readUkdocsState()));
+    return;
+  }
+
+  // "Stop fetching" a factuur (scrapped in Uniware, resent the next day
+  // under another number): the daily fetch never asks for it again. skip
+  // false = fetch it again. Only the skip list changes, nothing else.
+  if (url.pathname === "/api/finance-audit/fetch-skip" && req.method === "POST") {
+    if (!requirePermission(res, requestUser, PERMISSIONS.UKDOCS_VIEW)) {
+      return;
+    }
+    const body = await readRequestJson(req, 64 * 1024);
+    const invoice = normalizeUkdocsPrintToken(body?.invoice);
+    if (!invoice) {
+      sendJson(res, 400, { error: "No factuur number" });
+      return;
+    }
+    const state = await readUkdocsState();
+    const list = (state.finance_audit_fetch_skips || []).filter((item) => normalizeUkdocsPrintToken(item.invoice) !== invoice);
+    if (body?.skip !== false) {
+      list.unshift({ invoice, note: String(body?.note || "").trim().slice(0, 300), by: requestUser?.username || requestUser?.name || "", at: new Date().toISOString() });
+    }
+    state.finance_audit_fetch_skips = list;
+    await writeUkdocsState(state);
+    console.log(`[finance-audit] ${body?.skip === false ? "fetch again" : "stop fetching"} factuur ${invoice} by ${requestUser?.username || "?"}`);
+    sendJson(res, 200, { skips: list });
     return;
   }
 

@@ -6020,3 +6020,16 @@ td.ik-grower-cheap { background: rgba(0, 158, 115, 0.16); color: #3ddc97; font-w
 .ik-grower-top-group > td { border-top: 1px solid rgba(127, 127, 127, 0.35); }
 .ik-grower-top-line > td { background: rgba(127, 127, 127, 0.05); font-size: 0.95em; }
 .ik-grower-top-line > td.ik-grower-top-name { padding-left: 24px; }
+
+/* Finance Audit fetch: "stop fetching" a factuur (✕) / fetch it again (↺). */
+.fa-fetch-number { white-space: nowrap; }
+.fa-fetch-skip {
+  margin-left: 3px;
+  padding: 0 5px;
+  min-height: 0;
+  line-height: 1.3;
+  font-size: 0.75rem;
+  border-radius: 5px;
+  opacity: 0.6;
+}
+.fa-fetch-skip:hover { opacity: 1; }
