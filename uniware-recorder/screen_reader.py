@@ -334,6 +334,26 @@ def _read_gapped_numbers(image: Image.Image, lines: list[dict]):
             line["text"] = digits
 
 
+def read_row_strips(image: Image.Image, ys: list, left: float, right: float) -> dict:
+    """Each list row read again on its own, as an enlarged strip: Windows'
+    text recognition can drop the WHOLE number column of Prg. 243's teal
+    factuur list ("LTD Unitrade Sjaak van d  0 B 10-12-2026" on every row,
+    15-12-2026) -- one row alone it reads well. {y: text}."""
+    cursor = _cursor_mask(image)
+    readable = image.convert("RGB").copy()
+    readable.paste((192, 192, 192), mask=cursor)
+    result = {}
+    for y in ys:
+        box = (int(max(0, left)), int(max(0, y - 6)), int(min(image.width, right)), int(min(image.height, y + 24)))
+        if box[2] - box[0] < 20 or box[3] - box[1] < 10:
+            continue
+        crop = readable.crop(box)
+        crop = crop.resize((crop.width * 2, crop.height * 2), Image.LANCZOS)
+        words = sorted(asyncio.run(_ocr(crop)), key=lambda word: word["x"])
+        result[y] = " ".join(_fix_zeros(word["text"]) if _ZERO_WORD_RE.fullmatch(word["text"]) else word["text"] for word in words).strip()
+    return result
+
+
 def _read_missing_list_numbers(image: Image.Image, lines: list[dict], char_width: float, cursor=None, original=None):
     """Windows' text recognition sometimes drops a whole number in a list
     row (Prg. 243: "LTD  Unitrade Sjaak van  0 B 26-11-2026" for "... van d

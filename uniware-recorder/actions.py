@@ -2612,12 +2612,44 @@ class ActionRun:
             send_combo(controller, key)
             time.sleep(0.05)
 
+    @staticmethod
+    def _fill_numbers_from_strips(image, rows: list, target: str, only_cursor: bool = False) -> int:
+        """A numeric target and NOT ONE row with a number of its length (the
+        reader dropped the whole number column -- Prg. 243's teal factuur
+        list, 15-12-2026: 744932 on screen, read as "Unitrade Sj aak van d"):
+        each row read again as its own enlarged strip, and a row whose strip
+        has such a number gets the strip's text. Returns how many got one."""
+        target = target.strip()
+        if not target.isdigit() or not rows or image is None:
+            return 0
+        pattern = r"(?<!\d)\d{%d}(?!\d)" % len(target)
+        if not only_cursor and any(re.search(pattern, row["text"]) for row in rows):
+            return 0
+        picked = [row for row in rows if row.get("highlighted")] if only_cursor else rows
+        if not picked:
+            return 0
+        lefts = [row["x"] for row in rows if isinstance(row.get("x"), (int, float))]
+        left = max(0, min(lefts) - 12) if lefts else image.width * 0.08
+        right = min(image.width, max(left + image.width * 0.55, image.width * 0.7))
+        try:
+            strips = screen_reader.read_row_strips(image, [row["y"] for row in picked], left, right)
+        except Exception:  # noqa: BLE001 -- only a second look
+            return 0
+        filled = 0
+        for row in picked:
+            text = strips.get(row["y"], "")
+            if re.search(pattern, text):
+                row["text"] = text
+                filled += 1
+        return filled
+
     def _list_has_unread_rows(self, hwnd, target: str) -> bool:
         """The list on screen has a row without a readable number of the
         target's length (a gap in the number column): only then can the
         target hide in it."""
-        _, _, _, _, _, layout = self._read(hwnd, timeout=1.5)
+        image, _, _, _, _, layout = self._read(hwnd, timeout=1.5)
         rows = _teal_list_cursor(list_items(layout, target))
+        self._fill_numbers_from_strips(image, rows, target)
         pattern = r"(?<!\d)\d{%d}(?!\d)" % len(target)
         with_number = [row for row in rows if re.search(pattern, row["text"])]
         if len(with_number) < 3:
@@ -2629,11 +2661,16 @@ class ActionRun:
         return bool(step) and any(gap > 1.6 * step for gap in gaps)
 
     def _cursor_row_text(self, hwnd, target: str) -> str:
-        _, _, _, _, _, layout = self._read(hwnd, timeout=1.5)
+        image, _, _, _, _, layout = self._read(hwnd, timeout=1.5)
         rows = _teal_list_cursor(list_items(layout, target))
         rows = [row for row in rows if "[" not in row["text"] and "▼" not in row["text"]]
-        cursor = [row["text"] for row in rows if row["highlighted"]]
-        return cursor[0] if len(cursor) == 1 else ""
+        cursor = [row for row in rows if row["highlighted"]]
+        if len(cursor) != 1:
+            return ""
+        # The cursor row without its number: read that row alone, enlarged.
+        if target.strip().isdigit() and not re.search(r"(?<!\d)\d{%d}(?!\d)" % len(target.strip()), cursor[0]["text"]):
+            self._fill_numbers_from_strips(image, rows, target, only_cursor=True)
+        return cursor[0]["text"]
 
     def _choose_row_by_steps(self, hwnd, controller, target: str, label: str, max_rows: int = 150) -> bool:
         """Down one row at a time to the end of the list, then Up to its top,
@@ -2742,6 +2779,10 @@ class ActionRun:
             # the last choice) is never a row to move to -- steering at it
             # pressed Up and Down forever (Levering BB).
             rows = [row for row in rows if "[" not in row["text"] and "▼" not in row["text"]]
+            # Not one number of the target's length read: the rows again,
+            # each on its own (the reader dropped the number column).
+            if numeric and self._fill_numbers_from_strips(image, rows, target):
+                text = text + [row["text"] for row in rows]
             highlighted = [index for index, row in enumerate(rows) if row["highlighted"]]
             if len(highlighted) > 1:
                 # More than one teal row in the column (a "Screen (4)" tag
