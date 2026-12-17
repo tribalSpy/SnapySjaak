@@ -1911,6 +1911,31 @@ export async function getInkoopSalesLinesStatus() {
   return result.rows[0] || null;
 }
 
+// Klant inzicht › vs last year: the sales list's pieces per customer, month
+// and product (Asrt, Productgroep, Omschrijving) in [from, to] and in the
+// same days a year earlier -- both years from the same source, so they
+// compare like for like. `year` 0 = the period, 1 = a year before; `month`
+// is the period's own month ("2026-11" also for the line of 2025-11).
+// Stuks, else Aantal x A/E (credit lines count negative as the list has
+// them). Customer codes as the sales list writes them, upper-cased.
+export async function getInkoopSalesYoyRows({ from, to }) {
+  if (!pool || !from || !to) return [];
+  const result = await pool.query(
+    `
+      SELECT CASE WHEN sale_date >= $1::date THEN 0 ELSE 1 END AS year,
+        to_char(CASE WHEN sale_date >= $1::date THEN sale_date ELSE (sale_date + interval '1 year')::date END, 'YYYY-MM') AS month,
+        upper(trim(klant)) AS klant, upper(trim(asrt)) AS asrt, productgroep, omschrijving,
+        sum(COALESCE(stuks, aantal * per_unit, aantal, 0))::float8 AS pieces, count(*)::int AS lines
+      FROM inkoop_sales_lines
+      WHERE (sale_date BETWEEN $1::date AND $2::date)
+         OR (sale_date BETWEEN ($1::date - interval '1 year')::date AND ($2::date - interval '1 year')::date)
+      GROUP BY 1, 2, 3, 4, 5, 6
+    `,
+    [from, to],
+  );
+  return result.rows;
+}
+
 // The sales list's lots (Partij -> Productgroep, Asrt), merged in.
 export async function saveInkoopLotGroups(lots) {
   if (!pool || !lots?.length) return 0;

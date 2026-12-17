@@ -32359,6 +32359,236 @@ function IkGrowerCheck() {
   );
 }
 
+// Klant inzicht › vs last year: the period against the same months a year
+// earlier, both from the sales list (every sale line) -- per month, per
+// group and per customer, in pieces (the sales list's Verkoop is not
+// reliable yet). A month only compares when both years are in the stored
+// sales list (shown on top).
+const IK_YOY_NOW = "#2a78d6";
+const IK_YOY_LAST = "#9aa4ae";
+function ikYoyDelta(now, last) {
+  const diff = (Number(now) || 0) - (Number(last) || 0);
+  if (!last) return { diff, pct: null, text: now ? "new" : "–" };
+  const pct = (diff / last) * 100;
+  return { diff, pct, text: `${pct > 0 ? "+" : ""}${pct.toFixed(0)}%` };
+}
+function IkYoyDelta({ now, last }) {
+  const { diff, pct, text } = ikYoyDelta(now, last);
+  const tone = pct === null ? (now ? "money-gain" : "muted") : pct >= 5 ? "money-gain" : pct <= -5 ? "money-loss" : "muted";
+  return <span className={tone} title={`${diff > 0 ? "+" : ""}${ikPieces(diff)} pcs`}>{pct !== null && pct >= 5 ? "▲ " : pct !== null && pct <= -5 ? "▼ " : ""}{text}</span>;
+}
+// Two thin bars (this period on top, last year below) on one scale.
+function IkYoyBars({ now, last, max }) {
+  const width = (value) => `${max > 0 ? Math.max(0, (Number(value) || 0) / max) * 100 : 0}%`;
+  return (
+    <span className="ik-yoy-bars" title={`This period: ${ikPieces(now)} pcs\nLast year: ${ikPieces(last)} pcs`}>
+      <i style={{ width: width(now), background: IK_YOY_NOW }} />
+      <i style={{ width: width(last), background: IK_YOY_LAST }} />
+    </span>
+  );
+}
+
+function IkYearCompare({ range, setRange, presets, withRetour, country, search, groupMode }) {
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [sort, setSort] = useState({ key: "diff", dir: 1 });
+  const [filter, setFilter] = useState("all");
+  const [openCode, setOpenCode] = useState("");
+  const requestRef = useRef(0);
+  useEffect(() => {
+    const request = requestRef.current + 1;
+    requestRef.current = request;
+    setLoading(true);
+    apiJson(`/api/inkoop/customers/yoy?from=${range.from}&to=${range.to}`)
+      .then((payload) => { if (requestRef.current === request) { setData(payload); setError(""); } })
+      .catch((loadError) => { if (requestRef.current === request) setError(loadError.message); })
+      .finally(() => { if (requestRef.current === request) setLoading(false); });
+  }, [range.from, range.to]);
+  const hoofd = groupMode === "hoofd";
+  const mainLabelOf = ikGroupLabelOf(data?.group_list);
+  const labelOf = (key) => (hoofd ? key || IK_NO_HOOFDGROEP : mainLabelOf(key));
+  const groupsOf = (entry) => (hoofd ? entry?.hgroups : entry?.groups) || {};
+  const months = ikMonthsBetween(range.from, range.to);
+  const words = search.toLowerCase().split(/\s+/).filter(Boolean);
+  const customers = (data?.customers || [])
+    .filter((customer) => withRetour || !customer.is_retour)
+    .filter((customer) => !country || (customer.land || "?") === country)
+    .filter((customer) => words.every((word) => `${customer.code} ${customer.name} ${customer.city} ${customer.land}`.toLowerCase().includes(word)))
+    .map((customer) => ({ ...customer, now: customer.pieces[0], last: customer.pieces[1], diff: customer.pieces[0] - customer.pieces[1] }));
+  const kinds = {
+    all: customers,
+    lost: customers.filter((customer) => customer.last > 0 && customer.now <= 0),
+    new: customers.filter((customer) => customer.now > 0 && customer.last <= 0),
+    down: customers.filter((customer) => customer.last > 0 && customer.now > 0 && customer.now < customer.last * 0.8),
+    up: customers.filter((customer) => customer.last > 0 && customer.now > customer.last * 1.2),
+  };
+  const shown = kinds[filter] || customers;
+  const sortValue = (customer) => ({
+    name: (customer.name || customer.code).toLowerCase(), land: customer.land || "zz", now: customer.now, last: customer.last, diff: customer.diff,
+    pct: customer.last ? customer.diff / customer.last : customer.now ? Infinity : 0,
+  })[sort.key];
+  const sorted = [...shown].sort((left, right) => {
+    const a = sortValue(left);
+    const b = sortValue(right);
+    return (a < b ? -1 : a > b ? 1 : 0) * sort.dir;
+  });
+  // Totals over the customers shown (retour / country / search).
+  const sum = (pick) => customers.reduce((total, customer) => total + pick(customer), 0);
+  const totalNow = sum((customer) => customer.now);
+  const totalLast = sum((customer) => customer.last);
+  const monthRows = months.map((month) => ({ month, now: sum((customer) => customer.months?.[month]?.[0] || 0), last: sum((customer) => customer.months?.[month]?.[1] || 0) }));
+  const monthMax = Math.max(1, ...monthRows.flatMap((row) => [row.now, row.last]));
+  const groupTotals = {};
+  for (const customer of customers) for (const [key, [now, last]] of Object.entries(groupsOf(customer))) {
+    const entry = groupTotals[key] || (groupTotals[key] = [0, 0]);
+    entry[0] += now;
+    entry[1] += last;
+  }
+  const groupRows = Object.entries(groupTotals).map(([key, [now, last]]) => ({ key, now, last })).filter((row) => row.now || row.last)
+    .sort((left, right) => Math.max(right.now, right.last) - Math.max(left.now, left.last));
+  const groupMax = Math.max(1, ...groupRows.flatMap((row) => [row.now, row.last]));
+  const stored = data?.sales_lines;
+  const covered = (from, to) => Boolean(stored?.first_date && stored.first_date <= from && stored.last_date >= to);
+  const head = (key, label, extra = "") => (
+    <th className={extra} aria-sort={sort.key === key ? (sort.dir < 0 ? "descending" : "ascending") : "none"}>
+      <button type="button" className="link-button" onClick={() => setSort((current) => ({ key, dir: current.key === key ? -current.dir : key === "name" || key === "land" || key === "diff" || key === "pct" ? 1 : -1 }))}>
+        {label}{sort.key === key ? (sort.dir < 0 ? " ▾" : " ▴") : ""}
+      </button>
+    </th>
+  );
+  return (
+    <div className="data-table-card ik-card">
+      <div className="ik-filterbar ik-cust-bar-row">
+        <div className="ik-filter-group" role="group" aria-label="Period">
+          {presets}
+          <input type="month" className="ik-date-sm" value={range.from} max={range.to} onChange={(event) => event.target.value && setRange((current) => ({ ...current, from: event.target.value }))} aria-label="From month" />
+          <span className="muted">–</span>
+          <input type="month" className="ik-date-sm" value={range.to} min={range.from} onChange={(event) => event.target.value && setRange((current) => ({ ...current, to: event.target.value }))} aria-label="To month" />
+        </div>
+        <span className="ik-legend">
+          <span><i style={{ background: IK_YOY_NOW }} />{fustOverviewDate(data?.period?.from || `${range.from}-01`)} – {fustOverviewDate(data?.period?.to || "")}</span>
+          <span><i style={{ background: IK_YOY_LAST }} />last year: {fustOverviewDate(data?.last_year?.from || "")} – {fustOverviewDate(data?.last_year?.to || "")}</span>
+        </span>
+        <span className="ik-info" title={"Both years from the sales list (Settings › Klant inzicht data: the sales list, every sale line kept per day) -- the same source, so they compare like for like. Pieces: Stuks of each sale line (credit lines negative). The group: plants Planten, accessories Deco, flowers by the zoekterm at the start of the line's Omschrijving (Hoofdgroep mapping).\n\nUpload last year's sales list the same way as this year's: it only adds its own days."}>ⓘ</span>
+      </div>
+      {error && <div className="notice danger">{error}</div>}
+      {stored && data && (!covered(data.last_year.from, data.last_year.to) || !covered(data.period.from, data.period.to)) && (
+        <div className="notice">
+          The stored sales list covers {stored.first_date ? `${fustOverviewDate(stored.first_date)} – ${fustOverviewDate(stored.last_date)}` : "nothing yet"}.
+          {!covered(data.last_year.from, data.last_year.to) && <> Last year ({fustOverviewDate(data.last_year.from)} – {fustOverviewDate(data.last_year.to)}) is not (fully) in it -- upload last year's sales list in Settings › Klant inzicht data; until then those months show 0 and every customer looks new.</>}
+          {!covered(data.period.from, data.period.to) && <> This period is not fully in it either (a later day comes with the next sales list).</>}
+        </div>
+      )}
+      {loading && !data ? <div className="notice">Loading…</div> : (
+        <div style={loading ? { opacity: 0.4 } : undefined} aria-busy={loading}>
+          <div className="ik-kpis">
+            <div className="ik-kpi"><span className="ik-kpi-label">Pieces this period</span><strong>{ikPieces(totalNow)}</strong><small>{months.length} month(s)</small></div>
+            <div className="ik-kpi"><span className="ik-kpi-label">Pieces last year</span><strong>{ikPieces(totalLast)}</strong><small>same months</small></div>
+            <div className="ik-kpi"><span className="ik-kpi-label">Change</span><strong><IkYoyDelta now={totalNow} last={totalLast} /></strong><small>{totalNow - totalLast > 0 ? "+" : ""}{ikPieces(totalNow - totalLast)} pcs</small></div>
+            <div className="ik-kpi"><span className="ik-kpi-label">Customers</span><strong>{customers.filter((customer) => customer.now > 0).length}</strong><small>last year {customers.filter((customer) => customer.last > 0).length}</small></div>
+          </div>
+          <div className="ik-yoy-grid">
+            <div>
+              <h4>Per month</h4>
+              <table className="data-table ik-table">
+                <thead><tr><th>Month</th><th className="num">This period</th><th className="num">Last year</th><th className="num">Change</th><th aria-label="Bars" /></tr></thead>
+                <tbody>
+                  {monthRows.map((row) => (
+                    <tr key={row.month}>
+                      <td>{ikMonthLabel(row.month)} <span className="muted">vs {ikMonthLabel(ikMonthShift(row.month, -12))}</span></td>
+                      <td className="num">{ikPieces(row.now)}</td><td className="num muted">{ikPieces(row.last)}</td>
+                      <td className="num"><IkYoyDelta now={row.now} last={row.last} /></td>
+                      <td className="ik-yoy-barcell"><IkYoyBars now={row.now} last={row.last} max={monthMax} /></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div>
+              <h4>Per {hoofd ? "Hoofdgroep" : "main group"}</h4>
+              <div className="ik-yoy-scroll">
+                <table className="data-table ik-table">
+                  <thead><tr><th>Group</th><th className="num">This period</th><th className="num">Last year</th><th className="num">Change</th><th aria-label="Bars" /></tr></thead>
+                  <tbody>
+                    {groupRows.map((row) => (
+                      <tr key={row.key || "-"}>
+                        <td>{labelOf(row.key)}</td>
+                        <td className="num">{ikPieces(row.now)}</td><td className="num muted">{ikPieces(row.last)}</td>
+                        <td className="num"><IkYoyDelta now={row.now} last={row.last} /></td>
+                        <td className="ik-yoy-barcell"><IkYoyBars now={row.now} last={row.last} max={groupMax} /></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+          <div className="ik-filter-group" role="group" aria-label="Customers" style={{ margin: "10px 0 6px" }}>
+            {[["all", "All"], ["down", "▼ Buying less (-20%+)"], ["lost", "✗ Stopped"], ["up", "▲ Buying more (+20%+)"], ["new", "New"]].map(([key, label]) => (
+              <button key={key} type="button" className={`ik-chip${filter === key ? " on" : ""}`} aria-pressed={filter === key} onClick={() => setFilter(key)}>{label} <span className="muted">{kinds[key].length}</span></button>
+            ))}
+          </div>
+          <div className="table-wrap">
+            <table className="data-table ik-table">
+              <thead><tr>{head("name", "Customer")}{head("land", "Country")}{head("now", "This period", "num")}{head("last", "Last year", "num")}{head("diff", "Change pcs", "num")}{head("pct", "Change %", "num")}<th aria-label="Bars" /></tr></thead>
+              <tbody>
+                {sorted.slice(0, 400).map((customer) => {
+                  const isOpen = openCode === customer.code;
+                  const max = Math.max(1, ...months.flatMap((month) => customer.months?.[month] || [0, 0]));
+                  const rows = Object.entries(groupsOf(customer)).map(([key, [now, last]]) => ({ key, now, last })).filter((row) => row.now || row.last)
+                    .sort((left, right) => (left.now - left.last) - (right.now - right.last));
+                  return (
+                    <Fragment key={customer.code}>
+                      <tr className="clickable-row" onClick={() => setOpenCode(isOpen ? "" : customer.code)} title="Click: per month and per group">
+                        <td>{isOpen ? "▾" : "▸"} <strong>{customer.name || customer.code}</strong> <span className="muted">{customer.name ? customer.code : ""}</span></td>
+                        <td>{customer.land || "?"}</td>
+                        <td className="num">{ikPieces(customer.now)}</td><td className="num muted">{ikPieces(customer.last)}</td>
+                        <td className="num">{customer.diff > 0 ? "+" : ""}{ikPieces(customer.diff)}</td>
+                        <td className="num"><IkYoyDelta now={customer.now} last={customer.last} /></td>
+                        <td className="ik-yoy-barcell"><IkYoyBars now={customer.now} last={customer.last} max={Math.max(customer.now, customer.last, 1)} /></td>
+                      </tr>
+                      {isOpen && (
+                        <tr className="ik-yoy-detail">
+                          <td colSpan={7}>
+                            <div className="ik-yoy-grid">
+                              <table className="data-table ik-table">
+                                <thead><tr><th>Month</th><th className="num">This period</th><th className="num">Last year</th><th className="num">Change</th><th aria-label="Bars" /></tr></thead>
+                                <tbody>
+                                  {months.map((month) => {
+                                    const [now, last] = customer.months?.[month] || [0, 0];
+                                    return (
+                                      <tr key={month}><td>{ikMonthLabel(month)}</td><td className="num">{ikPieces(now)}</td><td className="num muted">{ikPieces(last)}</td><td className="num"><IkYoyDelta now={now} last={last} /></td><td className="ik-yoy-barcell"><IkYoyBars now={now} last={last} max={max} /></td></tr>
+                                    );
+                                  })}
+                                </tbody>
+                              </table>
+                              <table className="data-table ik-table">
+                                <thead><tr><th>Group (biggest drop first)</th><th className="num">This period</th><th className="num">Last year</th><th className="num">Change</th></tr></thead>
+                                <tbody>
+                                  {rows.slice(0, 25).map((row) => (
+                                    <tr key={row.key || "-"}><td>{labelOf(row.key)}</td><td className="num">{ikPieces(row.now)}</td><td className="num muted">{ikPieces(row.last)}</td><td className="num"><IkYoyDelta now={row.now} last={row.last} /></td></tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+            {sorted.length > 400 && <div className="muted">… {sorted.length - 400} more -- narrow with the search or a country.</div>}
+            {!sorted.length && <div className="notice">No customers here.</div>}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function InkoopCustomersTab() {
   const thisMonth = localDateIso().slice(0, 7);
   const [range, setRange] = useState({ from: ikMonthShift(thisMonth, -11), to: thisMonth });
@@ -32371,7 +32601,7 @@ function InkoopCustomersTab() {
   // "main": the compressed main groups; "hoofd": our Hoofdgroepen (the
   // selling groups of the mapping). Kept per browser.
   const [view, setViewState] = useState(() => {
-    try { const kept = window.localStorage.getItem("ik-cust-view"); return kept === "hoofd" || kept === "kind" || kept === "grower" ? kept : "main"; } catch { return "main"; }
+    try { const kept = window.localStorage.getItem("ik-cust-view"); return kept === "hoofd" || kept === "kind" || kept === "grower" || kept === "yoy" ? kept : "main"; } catch { return "main"; }
   });
   const setView = (next) => {
     setViewState(next);
@@ -32380,6 +32610,8 @@ function InkoopCustomersTab() {
   };
   const hoofd = view === "hoofd";
   const kindView = view === "kind";
+  // vs last year: by Hoofdgroep or by main group (its own pick).
+  const [yoyGroups, setYoyGroups] = useState("hoofd");
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState({ key: "pieces", dir: -1 });
   const [openCode, setOpenCode] = useState("");
@@ -32498,9 +32730,41 @@ function InkoopCustomersTab() {
             <button type="button" className="ik-chip" onClick={() => setView("hoofd")}>Hoofdgroep</button>
             <button type="button" className="ik-chip" onClick={() => setView("kind")}>Flowers · Plants · Acc</button>
             <button type="button" className="ik-chip on" aria-pressed="true">🌱 Grower check</button>
+            <button type="button" className="ik-chip" onClick={() => setView("yoy")}>📅 vs last year</button>
           </div>
         </div>
         <IkGrowerCheck />
+      </div>
+    );
+  }
+  if (view === "yoy") {
+    // vs last year: the sales list, both years -- its own figures.
+    const countriesYoy = [...new Set([...countries, ...(country ? [country] : [])])];
+    return (
+      <div className="ik-cust">
+        <div className="ik-filterbar ik-cust-bar-row">
+          <div className="ik-filter-group" role="group" aria-label="View">
+            <button type="button" className="ik-chip" onClick={() => setView("main")}>Main groups</button>
+            <button type="button" className="ik-chip" onClick={() => setView("hoofd")}>Hoofdgroep</button>
+            <button type="button" className="ik-chip" onClick={() => setView("kind")}>Flowers · Plants · Acc</button>
+            <button type="button" className="ik-chip" onClick={() => setView("grower")}>🌱 Grower check</button>
+            <button type="button" className="ik-chip on" aria-pressed="true">📅 vs last year</button>
+          </div>
+          <div className="ik-filter-group" role="group" aria-label="Groups">
+            <button type="button" className={`ik-chip${yoyGroups === "hoofd" ? " on" : ""}`} aria-pressed={yoyGroups === "hoofd"} onClick={() => setYoyGroups("hoofd")}>by Hoofdgroep</button>
+            <button type="button" className={`ik-chip${yoyGroups === "main" ? " on" : ""}`} aria-pressed={yoyGroups === "main"} onClick={() => setYoyGroups("main")}>by main group</button>
+          </div>
+          <div className="ik-filter-group">
+            <select value={country} onChange={(event) => setCountry(event.target.value)} aria-label="Country">
+              <option value="">All countries</option>
+              {countriesYoy.map((land) => <option key={land} value={land}>{land === "?" ? "? (unknown)" : land}</option>)}
+            </select>
+            <label className="ik-cust-check"><input type="checkbox" checked={withRetour} onChange={(event) => setWithRetour(event.target.checked)} /> with retour customers</label>
+            <input className="ik-side-search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Customer, city, country…" />
+          </div>
+        </div>
+        <IkYearCompare range={range} setRange={setRange} withRetour={withRetour} country={country} search={search} groupMode={yoyGroups}
+          presets={<>{preset("This month", thisMonth, thisMonth)}{preset("3 months", ikMonthShift(thisMonth, -2), thisMonth)}{preset("12 months", ikMonthShift(thisMonth, -11), thisMonth)}</>} />
       </div>
     );
   }
@@ -32529,6 +32793,7 @@ function InkoopCustomersTab() {
             <button type="button" className={`ik-chip${hoofd ? " on" : ""}`} aria-pressed={hoofd} onClick={() => setView("hoofd")} title="Our Hoofdgroepen (Chr t, Chr g, Lilium, Fillers B, Green per Bunch ...) from the mapping in Settings; plants Planten, accessories Deco">Hoofdgroep</button>
             <button type="button" className={`ik-chip${kindView ? " on" : ""}`} aria-pressed={kindView} onClick={() => setView("kind")} title="Flowers, plants and accessories: € and pieces per month, per country and per customer, with the trend">Flowers · Plants · Acc</button>
             <button type="button" className="ik-chip" onClick={() => setView("grower")} title="One plant grower's prices against the same products (VBN code) from the other growers, and the volume before / after a stop day">🌱 Grower check</button>
+            <button type="button" className="ik-chip" onClick={() => setView("yoy")} title="This period against the same months last year, per month, group and customer -- from the sales list (upload last year's in Settings › Klant inzicht data)">📅 vs last year</button>
             <button type="button" className="ik-chip" onClick={() => setManaging(true)} title="See what is in each Hoofdgroep, move zoektermen, rename groups, and link what has no Hoofdgroep yet">⚙ Manage Hoofdgroepen</button>
           </div>
           <span className="ik-info" title={"Every dispatch of the Connect export (\"Dispatched to\") counted for its customer, on the lot's date. The group: the lot's product name in our product list (Settings › Klant inzicht data: \"Chr g Topspin\" is the lot \"Topspin\", sales group Chr g), its sales group in one of the main groups (VBN 1 04 chrysanthemums, 1 07 greenery ...); without a sales group, by Connect's T (B flowers, P plants, A accessoires).\n\nValue and € / pc: what we paid for those pieces (the lot's price) -- the sales price is not in the data yet."}>ⓘ</span>

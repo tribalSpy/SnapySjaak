@@ -213,6 +213,7 @@ import {
   saveInkoopAttentionLink,
   deleteInkoopAttentionLink,
   getInkoopSalesLinesStatus,
+  getInkoopSalesYoyRows,
   INKOOP_SALES_LINE_COLUMNS,
   refreshInkoopLotVbn,
   getInkoopLotGroupCounts,
@@ -15603,6 +15604,79 @@ async function buildInkoopCustomerOverview(range) {
       main: Object.entries(entry.mains).sort((left, right) => right[1] - left[1])[0]?.[0] || "none",
     })).sort((left, right) => right.pieces - left.pieces),
     job: inkoopCustomerJob,
+  };
+}
+
+// Klant inzicht › vs last year: from the sales list (every sale line, kept
+// per day), the period against the same months a year earlier -- per month,
+// per group (Hoofdgroep and main group) and per customer. Pieces only: the
+// sales list's Verkoop is not reliable (OAZIS amounts in RUB). A group as
+// the lot's: plants Planten, accessories Deco, flowers by the zoekterm at
+// the start of the Omschrijving, else of the Productgroep.
+async function buildInkoopCustomerYoy(range) {
+  const lastDay = (() => {
+    const [year, month] = range.to.split("-").map(Number);
+    return new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10);
+  })();
+  const shiftYear = (iso) => `${Number(iso.slice(0, 4)) - 1}${iso.slice(4)}`;
+  const [rows, naming, status] = await Promise.all([
+    getInkoopSalesYoyRows({ from: `${range.from}-01`, to: lastDay }),
+    inkoopCustomerNaming(),
+    getInkoopSalesLinesStatus().catch(() => null),
+  ]);
+  const groupCache = new Map();
+  const groupsOf = (row) => {
+    const key = `${row.asrt}|${row.productgroep}|${row.omschrijving}`;
+    if (!groupCache.has(key)) {
+      const main = inkoopCustomerMainGroup(row.productgroep, row.asrt, naming.handMap);
+      const found = inkoopLotHoofdgroep({ asrt: row.asrt, description: row.omschrijving, product_group: row.productgroep }, naming.matcher);
+      groupCache.set(key, { main, hoofd: found || inkoopHoofdgroepFallback(main) });
+    }
+    return groupCache.get(key);
+  };
+  const pair = () => [0, 0];
+  const add = (target, key, year, pieces) => {
+    const entry = target[key] || (target[key] = pair());
+    entry[year] += pieces;
+  };
+  const customers = new Map();
+  const months = {};
+  const hgroups = {};
+  const groups = {};
+  const totals = pair();
+  for (const row of rows) {
+    const year = Number(row.year) === 1 ? 1 : 0;
+    const pieces = Number(row.pieces) || 0;
+    const code = row.klant || "?";
+    const { main, hoofd } = groupsOf(row);
+    totals[year] += pieces;
+    add(months, row.month, year, pieces);
+    add(hgroups, hoofd, year, pieces);
+    add(groups, main, year, pieces);
+    if (!customers.has(code)) {
+      const info = naming.customerOf(code);
+      customers.set(code, { code, name: info.name, land: info.land, city: info.city, is_retour: info.is_retour, known: info.known, pieces: pair(), months: {}, hgroups: {}, groups: {} });
+    }
+    const customer = customers.get(code);
+    customer.pieces[year] += pieces;
+    add(customer.months, row.month, year, pieces);
+    add(customer.hgroups, hoofd, year, pieces);
+    add(customer.groups, main, year, pieces);
+  }
+  const round = (entry) => entry.map((value) => Math.round(value));
+  const roundMap = (map) => Object.fromEntries(Object.entries(map).map(([key, entry]) => [key, round(entry)]));
+  return {
+    from: range.from,
+    to: range.to,
+    period: { from: `${range.from}-01`, to: lastDay },
+    last_year: { from: shiftYear(`${range.from}-01`), to: shiftYear(lastDay) },
+    sales_lines: status ? { first_date: status.first_date, last_date: status.last_date, lines: status.lines } : null,
+    group_list: INKOOP_CUSTOMER_GROUPS.map(([key, label]) => ({ key, label })),
+    totals: round(totals),
+    months: roundMap(months),
+    hgroups: roundMap(hgroups),
+    groups: roundMap(groups),
+    customers: [...customers.values()].map((entry) => ({ ...entry, pieces: round(entry.pieces), months: roundMap(entry.months), hgroups: roundMap(entry.hgroups), groups: roundMap(entry.groups) })),
   };
 }
 
@@ -34658,6 +34732,19 @@ async function handleApi(req, res, url) {
     try {
       const growers = await listInkoopGrowersOfKind({ from, to, kind });
       sendJson(res, 200, { growers, check: grower ? await buildInkoopGrowerCheck({ from, to, grower, cut: cut < from ? from : cut, kind }) : null });
+    } catch (error) {
+      sendJson(res, 500, { error: error instanceof Error ? error.message : String(error) });
+    }
+    return;
+  }
+
+  // Klant inzicht › vs last year (the sales list, both years).
+  if (url.pathname === "/api/inkoop/customers/yoy" && req.method === "GET") {
+    if (!requirePermission(res, requestUser, PERMISSIONS.INKOOP_VIEW)) {
+      return;
+    }
+    try {
+      sendJson(res, 200, await buildInkoopCustomerYoy(inkoopCustomerMonthRange(url)));
     } catch (error) {
       sendJson(res, 500, { error: error instanceof Error ? error.message : String(error) });
     }

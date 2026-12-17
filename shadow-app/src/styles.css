@@ -6033,3 +6033,12 @@ td.ik-grower-cheap { background: rgba(0, 158, 115, 0.16); color: #3ddc97; font-w
   opacity: 0.6;
 }
 .fa-fetch-skip:hover { opacity: 1; }
+
+/* Klant inzicht › vs last year */
+.ik-yoy-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 14px; align-items: start; }
+.ik-yoy-grid h4 { margin: 8px 0 4px; font-size: 0.85rem; }
+.ik-yoy-scroll { max-height: 420px; overflow: auto; }
+.ik-yoy-bars { display: flex; flex-direction: column; gap: 2px; min-width: 90px; width: 100%; }
+.ik-yoy-bars > i { display: block; height: 5px; border-radius: 0 3px 3px 0; min-width: 1px; }
+.ik-yoy-barcell { width: 28%; }
+.ik-yoy-detail > td { background: var(--ik-track, rgba(0,0,0,0.03)); }
