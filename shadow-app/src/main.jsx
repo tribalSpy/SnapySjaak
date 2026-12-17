@@ -18812,6 +18812,14 @@ const INKOOP_INVOICE_TYPE_LABELS = { klokfactuur: "Klokfactuur", connect: "Conne
 // line for its trace (invoice -> match -> Connect lot -> dispatch ->
 // follow-up -> King).
 const INKOOP_INVOICE_TYPE_FLOW = { klokfactuur: "Klok", connect: "Connect", handel: "Handel", ai2: "AI2" };
+// Financieel overzicht: each invoice type its own colour in the legend and
+// the Flows bar -- Handel verkoop (our own sales, HV) no longer shares
+// "Other"'s colour with Dienst.
+const INKOOP_INVOICE_TYPE_ORDER = ["handel", "connect", "klokfactuur", "dienst", "ai2", "handel_verkoop"];
+const INKOOP_INVOICE_TYPE_COLOR = { handel_verkoop: "#5b6b82" };
+function inkoopInvoiceTypeColor(type) {
+  return INKOOP_INVOICE_TYPE_COLOR[type] || INKOOP_FLOW_COLORS[INKOOP_INVOICE_TYPE_FLOW[type] || "Other"];
+}
 const INKOOP_INVOICE_TYPE_ICON = { klokfactuur: "⏱", connect: "🔗", handel: "🤝", ai2: "🌿", dienst: "🛠", handel_verkoop: "↗" };
 const IK_TRACE_STATUS = {
   matched: { icon: "✓", label: "Matched", tone: "good" },
@@ -19560,8 +19568,9 @@ function InkoopOverviewTab({ onOpenTrackTrace = null }) {
             {/* Legend: a ball in each flow's colour and its name. */}
             {!!companies.length && (
               <div className="ik-legend ik-inv-legend">
-                {[...new Set(companies.flatMap((company) => Object.keys(company.by_type || {})))].map((type) => (
-                  <span key={type}><i style={{ background: INKOOP_FLOW_COLORS[INKOOP_INVOICE_TYPE_FLOW[type] || "Other"] }} />{INKOOP_INVOICE_TYPE_LABELS[type] || type}</span>
+                {/* Every known type always listed (Handel verkoop too, also in a period without one); an unknown type after them. */}
+                {[...new Set([...INKOOP_INVOICE_TYPE_ORDER, ...companies.flatMap((company) => Object.keys(company.by_type || {}))])].map((type) => (
+                  <span key={type}><i style={{ background: inkoopInvoiceTypeColor(type) }} />{INKOOP_INVOICE_TYPE_LABELS[type] || type}</span>
                 ))}
               </div>
             )}
@@ -19578,7 +19587,7 @@ function InkoopOverviewTab({ onOpenTrackTrace = null }) {
                   const isOpen = openCompany === key;
                   const flowParts = Object.entries(company.by_type || {}).map(([type, entry]) => ({
                     label: `${INKOOP_INVOICE_TYPE_LABELS[type] || type} (${entry.invoice_count})`, value: Number(entry.total) || 0,
-                    color: INKOOP_FLOW_COLORS[INKOOP_INVOICE_TYPE_FLOW[type] || "Other"],
+                    color: inkoopInvoiceTypeColor(type),
                   }));
                   return (
                     <Fragment key={key}>
