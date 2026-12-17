@@ -20493,8 +20493,10 @@ function InkoopKingSettingsCard({ settings, onSaved }) {
       <div className="form-grid">
         <label><span>Dagboek FloraHolland</span><input value={draft.dagboek} onChange={(event) => set("dagboek", event.target.value)} /></label>
         <label><span>Dagboek AI2</span><input value={draft.dagboek_ai2 || ""} onChange={(event) => set("dagboek_ai2", event.target.value)} placeholder="ProdXML" /></label>
-        <label><span>BTW laag (S) account</span><input value={draft.btw_laag_account} onChange={(event) => set("btw_laag_account", event.target.value)} /></label>
-        <label><span>BTW hoog (H) account</span><input value={draft.btw_hoog_account} onChange={(event) => set("btw_hoog_account", event.target.value)} /></label>
+        <label><span>Te vorderen BTW laag (S) account</span><input value={draft.btw_laag_account} onChange={(event) => set("btw_laag_account", event.target.value)} /></label>
+        <label><span>Te vorderen BTW hoog (H) account</span><input value={draft.btw_hoog_account} onChange={(event) => set("btw_hoog_account", event.target.value)} /></label>
+        <label title="BTW on our own sales through the veiling (HV, BTW code N5)"><span>Te betalen BTW laag (N5) account</span><input value={draft.btw_laag_betalen_account || ""} onChange={(event) => set("btw_laag_betalen_account", event.target.value)} placeholder="150100" /></label>
+        <label title="BTW on our own sales through the veiling (HV, BTW code N6)"><span>Te betalen BTW hoog (N6) account</span><input value={draft.btw_hoog_betalen_account || ""} onChange={(event) => set("btw_hoog_betalen_account", event.target.value)} placeholder="150160" /></label>
         <label><span>Archiefsoort</span><input value={draft.archiefsoort} onChange={(event) => set("archiefsoort", event.target.value)} placeholder="ask finance / King" /></label>
         <label><span>King PDF folder (as King sees it)</span><input value={draft.king_pdf_dir} onChange={(event) => set("king_pdf_dir", event.target.value)} placeholder="e.g. D:\King\Import\pdf" /></label>
         <label><span>Journal file name in King's folder</span><input value={draft.journaal_file_name || ""} onChange={(event) => set("journaal_file_name", event.target.value)} placeholder="king_journaal.xml" /></label>
@@ -20597,7 +20599,7 @@ function InkoopKingLedgerCard({ ledger, onChanged }) {
       <td><input value={draft.prd_id} onChange={(event) => setDraft({ ...draft, prd_id: event.target.value })} placeholder="1431 or 1015_Aalsmeer_klok" /></td>
       <td>
         <select value={draft.btw} onChange={(event) => setDraft({ ...draft, btw: event.target.value })}>
-          {["H", "S", "O", "E"].map((code) => <option key={code} value={code}>{code}</option>)}
+          {["H", "S", "O", "E", "N5", "N6"].map((code) => <option key={code} value={code}>{code}</option>)}
         </select>
       </td>
       <td><input value={draft.gb_fl} onChange={(event) => setDraft({ ...draft, gb_fl: event.target.value })} /></td>

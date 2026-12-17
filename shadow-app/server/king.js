@@ -182,7 +182,13 @@ export const KING_LEDGER_SEED = [
   ["1015_Rijnsburg_klok", "H", "500035", "500035", "Product Aankopen  RIJNSBURG KLOK"],
 ];
 
-const KING_BTW_CODES = new Set(["H", "S", "O", "E"]);
+// N5 / N6: BTW on our own sales through the veiling (HV "Product
+// verkopen") -- te betalen, not te vorderen (finance, Marten 17-12-2026:
+// N5 = laag; N6 = hoog assumed).
+const KING_BTW_CODES = new Set(["H", "S", "O", "E", "N5", "N6"]);
+// A sales line with no mapping of its own books like its S / H twin
+// (Product verkopen 890000 / 890100); only the BTW account differs.
+const KING_BTW_FALLBACK = { N5: "S", N6: "H" };
 
 function text(value) {
   return String(value ?? "").trim();
@@ -234,6 +240,9 @@ export const DEFAULT_KING_SETTINGS = {
   next_stuknummer_ai2: 0,
   btw_laag_account: "150200",
   btw_hoog_account: "150250",
+  // Te betalen BTW on veiling sales (BTW code N5 laag / N6 hoog).
+  btw_laag_betalen_account: "150100",
+  btw_hoog_betalen_account: "150160",
   // 422365 Juniflor Flower export BV: finance 06-11-2026.
   creditor_accounts: { "049876": "250051", "057390": "250050", "060708": "250055", "063155": "250052", "422365": "250054" },
   // flowers ("FL") or plants ("PL") per company -- used for product lines
@@ -277,6 +286,8 @@ export function normalizeKingSettings(source) {
     next_stuknummer_ai2: Math.max(0, Math.floor(Number(merged.next_stuknummer_ai2) || 0)),
     btw_laag_account: text(merged.btw_laag_account) || DEFAULT_KING_SETTINGS.btw_laag_account,
     btw_hoog_account: text(merged.btw_hoog_account) || DEFAULT_KING_SETTINGS.btw_hoog_account,
+    btw_laag_betalen_account: text(merged.btw_laag_betalen_account) || DEFAULT_KING_SETTINGS.btw_laag_betalen_account,
+    btw_hoog_betalen_account: text(merged.btw_hoog_betalen_account) || DEFAULT_KING_SETTINGS.btw_hoog_betalen_account,
     // Per company too: a saved account wins, a company added to the
     // defaults later (422365) still gets its account.
     creditor_accounts: cleanMap({ ...DEFAULT_KING_SETTINGS.creditor_accounts, ...(merged.creditor_accounts || {}) }, DEFAULT_KING_SETTINGS.creditor_accounts),
@@ -404,6 +415,20 @@ export function buildKingJournalPost(header, lines, ledgerMap, settings) {
   const vatHoog = vatBy("H");
   if (vatLaag) pushLine(2, settings.btw_laag_account, "DEB", vatLaag, "Verlaagd tarief");
   if (vatHoog) pushLine(3, settings.btw_hoog_account, "DEB", vatHoog, "Standaard tarief");
+  // Sales BTW (N5 / N6) to te betalen; same DEB side and sign as the XML
+  // gives it, like the S / H lines, so the post still balances.
+  const vatLaagBetalen = vatBy("N5");
+  const vatHoogBetalen = vatBy("N6");
+  const betalenLines = [];
+  if (vatLaagBetalen) betalenLines.push([settings.btw_laag_betalen_account, vatLaagBetalen, "Te betalen BTW laag"]);
+  if (vatHoogBetalen) betalenLines.push([settings.btw_hoog_betalen_account, vatHoogBetalen, "Te betalen BTW hoog"]);
+  // Any other BTW category with an amount is never dropped silently.
+  for (const entry of header?.vat_subtotals || []) {
+    const category = text(entry.category).toUpperCase();
+    if (!["S", "H", "N5", "N6"].includes(category) && round2(entry.amount)) {
+      problems.push(`BTW category ${category || "?"} (${round2(entry.amount).toFixed(2)}) has no King BTW account.`);
+    }
+  }
 
   const summaryLines = (lines || []).filter((line) => text(line?.trigger_code) === "0");
   if (!summaryLines.length) {
@@ -430,7 +455,9 @@ export function buildKingJournalPost(header, lines, ledgerMap, settings) {
     if (key === "1015" && text(header?.invoice_type) === "klokfactuur" && header?.klok_location) {
       key = `1015_${header.klok_location}_klok`;
     }
-    const mapping = byKey.get(kingLedgerKey(key, vat)) || byKey.get(kingLedgerKey(line?.prd_id, vat));
+    const fallbackVat = KING_BTW_FALLBACK[vat];
+    const mapping = byKey.get(kingLedgerKey(key, vat)) || byKey.get(kingLedgerKey(line?.prd_id, vat))
+      || (fallbackVat && (byKey.get(kingLedgerKey(key, fallbackVat)) || byKey.get(kingLedgerKey(line?.prd_id, fallbackVat))));
     if (!mapping) {
       problems.push(`No King mapping for Prd ${key || "?"} / BTW ${vat || "?"} (${text(line?.description)}, ${amount.toFixed(2)}).`);
       continue;
@@ -450,6 +477,10 @@ export function buildKingJournalPost(header, lines, ledgerMap, settings) {
     }
   }
   let volgnummer = 4;
+  for (const [account, value, omschrijving] of betalenLines) {
+    pushLine(volgnummer, account, "DEB", value, omschrijving);
+    volgnummer += 1;
+  }
   for (const entry of merged.values()) {
     pushLine(volgnummer, entry.account, "DEB", entry.amount, entry.omschrijving);
     journalLines[journalLines.length - 1].prd_keys = [...entry.prd_keys];
