@@ -182,13 +182,7 @@ export const KING_LEDGER_SEED = [
   ["1015_Rijnsburg_klok", "H", "500035", "500035", "Product Aankopen  RIJNSBURG KLOK"],
 ];
 
-// N5 / N6: BTW on our own sales through the veiling (HV "Product
-// verkopen") -- te betalen, not te vorderen (finance, Marten 17-12-2026:
-// N5 = laag; N6 = hoog assumed).
-const KING_BTW_CODES = new Set(["H", "S", "O", "E", "N5", "N6"]);
-// A sales line with no mapping of its own books like its S / H twin
-// (Product verkopen 890000 / 890100); only the BTW account differs.
-const KING_BTW_FALLBACK = { N5: "S", N6: "H" };
+const KING_BTW_CODES = new Set(["H", "S", "O", "E"]);
 
 function text(value) {
   return String(value ?? "").trim();
@@ -240,7 +234,8 @@ export const DEFAULT_KING_SETTINGS = {
   next_stuknummer_ai2: 0,
   btw_laag_account: "150200",
   btw_hoog_account: "150250",
-  // Te betalen BTW on veiling sales (BTW code N5 laag / N6 hoog).
+  // Te betalen BTW on our own sales through the veiling (HV invoices; in
+  // King BTW code N5 laag / N6 hoog -- finance, Marten 17-12-2026).
   btw_laag_betalen_account: "150100",
   btw_hoog_betalen_account: "150160",
   // 422365 Juniflor Flower export BV: finance 06-11-2026.
@@ -411,21 +406,38 @@ export function buildKingJournalPost(header, lines, ledgerMap, settings) {
 
   pushLine(1, creditor, "CRED", grandTotal, kingNumber);
   const vatBy = (category) => round2((header?.vat_subtotals || []).filter((entry) => text(entry.category).toUpperCase() === category).reduce((sum, entry) => sum + (Number(entry.amount) || 0), 0));
-  const vatLaag = vatBy("S");
-  const vatHoog = vatBy("H");
+  // An HV invoice (handel verkoop: our own sales through the veiling)
+  // carries the sales under the same S / H codes as a purchase -- sample
+  // 057390.HV.2026.0011: Product verkopen / Opslag / Emballage negative
+  // (FloraHolland pays us), BTW S -441.66; the Handel Provisie positive,
+  // BTW H 11.47. The BTW of the negative lines is te betalen (King N5 / N6),
+  // the rest stays te vorderen. All of a category negative -> all te betalen
+  // (no rounding cent); mixed -> the negative lines' basis x the rate.
+  const isSale = text(header?.invoice_type) === "handel_verkoop";
+  const splitVat = (category) => {
+    const total = vatBy(category);
+    if (!isSale || !total) return [total, 0];
+    const categoryLines = (lines || []).filter((line) => text(line?.trigger_code) === "0" && text(line?.vat_category).toUpperCase() === category && round2(line?.total));
+    const negative = categoryLines.filter((line) => Number(line.total) < 0);
+    if (!negative.length) return [total, 0];
+    if (negative.length === categoryLines.length) return [0, total];
+    const rate = Number((header?.vat_subtotals || []).find((entry) => text(entry.category).toUpperCase() === category)?.rate) || 0;
+    const payable = round2((negative.reduce((sum, line) => sum + Number(line.total), 0) * rate) / 100);
+    return [round2(total - payable), payable];
+  };
+  const [vatLaag, vatLaagBetalen] = splitVat("S");
+  const [vatHoog, vatHoogBetalen] = splitVat("H");
   if (vatLaag) pushLine(2, settings.btw_laag_account, "DEB", vatLaag, "Verlaagd tarief");
   if (vatHoog) pushLine(3, settings.btw_hoog_account, "DEB", vatHoog, "Standaard tarief");
-  // Sales BTW (N5 / N6) to te betalen; same DEB side and sign as the XML
-  // gives it, like the S / H lines, so the post still balances.
-  const vatLaagBetalen = vatBy("N5");
-  const vatHoogBetalen = vatBy("N6");
+  // Same DEB side and sign as the XML gives it, like the lines above, so
+  // the post still balances.
   const betalenLines = [];
   if (vatLaagBetalen) betalenLines.push([settings.btw_laag_betalen_account, vatLaagBetalen, "Te betalen BTW laag"]);
   if (vatHoogBetalen) betalenLines.push([settings.btw_hoog_betalen_account, vatHoogBetalen, "Te betalen BTW hoog"]);
   // Any other BTW category with an amount is never dropped silently.
   for (const entry of header?.vat_subtotals || []) {
     const category = text(entry.category).toUpperCase();
-    if (!["S", "H", "N5", "N6"].includes(category) && round2(entry.amount)) {
+    if (!["S", "H"].includes(category) && round2(entry.amount)) {
       problems.push(`BTW category ${category || "?"} (${round2(entry.amount).toFixed(2)}) has no King BTW account.`);
     }
   }
@@ -455,9 +467,7 @@ export function buildKingJournalPost(header, lines, ledgerMap, settings) {
     if (key === "1015" && text(header?.invoice_type) === "klokfactuur" && header?.klok_location) {
       key = `1015_${header.klok_location}_klok`;
     }
-    const fallbackVat = KING_BTW_FALLBACK[vat];
-    const mapping = byKey.get(kingLedgerKey(key, vat)) || byKey.get(kingLedgerKey(line?.prd_id, vat))
-      || (fallbackVat && (byKey.get(kingLedgerKey(key, fallbackVat)) || byKey.get(kingLedgerKey(line?.prd_id, fallbackVat))));
+    const mapping = byKey.get(kingLedgerKey(key, vat)) || byKey.get(kingLedgerKey(line?.prd_id, vat));
     if (!mapping) {
       problems.push(`No King mapping for Prd ${key || "?"} / BTW ${vat || "?"} (${text(line?.description)}, ${amount.toFixed(2)}).`);
       continue;
