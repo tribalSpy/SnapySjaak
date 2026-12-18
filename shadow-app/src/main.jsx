@@ -32404,16 +32404,16 @@ function ikYoyDelta(now, last) {
   const pct = (diff / last) * 100;
   return { diff, pct, text: `${pct > 0 ? "+" : ""}${pct.toFixed(0)}%` };
 }
-function IkYoyDelta({ now, last }) {
+function IkYoyDelta({ now, last, fmt = ikPieces, unit = " pcs" }) {
   const { diff, pct, text } = ikYoyDelta(now, last);
   const tone = pct === null ? (now ? "money-gain" : "muted") : pct >= 5 ? "money-gain" : pct <= -5 ? "money-loss" : "muted";
-  return <span className={tone} title={`${diff > 0 ? "+" : ""}${ikPieces(diff)} pcs`}>{pct !== null && pct >= 5 ? "▲ " : pct !== null && pct <= -5 ? "▼ " : ""}{text}</span>;
+  return <span className={tone} title={`${diff > 0 ? "+" : ""}${fmt(diff)}${unit}`}>{pct !== null && pct >= 5 ? "▲ " : pct !== null && pct <= -5 ? "▼ " : ""}{text}</span>;
 }
 // Two thin bars (this period on top, last year below) on one scale.
-function IkYoyBars({ now, last, max }) {
+function IkYoyBars({ now, last, max, fmt = ikPieces, unit = " pcs" }) {
   const width = (value) => `${max > 0 ? Math.max(0, (Number(value) || 0) / max) * 100 : 0}%`;
   return (
-    <span className="ik-yoy-bars" title={`This period: ${ikPieces(now)} pcs\nLast year: ${ikPieces(last)} pcs`}>
+    <span className="ik-yoy-bars" title={`This period: ${fmt(now)}${unit}\nLast year: ${fmt(last)}${unit}`}>
       <i style={{ width: width(now), background: IK_YOY_NOW }} />
       <i style={{ width: width(last), background: IK_YOY_LAST }} />
     </span>
@@ -32425,6 +32425,19 @@ function IkYoyBars({ now, last, max }) {
 // (XYBU 5 "Bunches 5", XXCHRY "chrysanten mix").
 const IK_CUSTOMER_BW_LABELS = { A: "AI2", B: "Bunches (internal)", D: "Direct", F: "FOB", M: "Mix (internal)", N: "Niet berekenen", T: "LTD direct", U: "Uraltorg", V: "Via veiling", "": "No BW" };
 const IK_CUSTOMER_BW_INTERNAL = ["B", "M"];
+
+// The server's [pcs now, pcs last, € now, € last] as [now, last] of one
+// measure, for every figure of a customer.
+function ikYoyProject(list, measure) {
+  const offset = measure === "eur" ? 2 : 0;
+  const pick = (entry) => [Number(entry?.[offset]) || 0, Number(entry?.[offset + 1]) || 0];
+  const each = (map) => Object.fromEntries(Object.entries(map || {}).map(([key, entry]) => [key, pick(entry)]));
+  return (list || []).map((customer) => ({ ...customer, pieces: pick(customer.pieces), months: each(customer.months), hgroups: each(customer.hgroups), groups: each(customer.groups) }));
+}
+function ikEuro0(value) {
+  const rounded = Math.round(Number(value) || 0);
+  return `${rounded < 0 ? "-" : ""}€ ${Math.abs(rounded).toLocaleString("nl-NL")}`;
+}
 
 function IkYearCompare({ range, setRange, presets, withRetour, country, search, groupMode }) {
   const [data, setData] = useState(null);
@@ -32440,6 +32453,9 @@ function IkYearCompare({ range, setRange, presets, withRetour, country, search, 
     setHiddenBwState(next);
     try { window.localStorage.setItem("ik-yoy-hidden-bw", JSON.stringify(next)); } catch { /* not kept */ }
   };
+  // Pieces or purchase value (€, what we paid) -- every table and total.
+  const [measure, setMeasureState] = useState(() => { try { return window.localStorage.getItem("ik-yoy-measure") === "eur" ? "eur" : "pcs"; } catch { return "pcs"; } });
+  const setMeasure = (next) => { setMeasureState(next); try { window.localStorage.setItem("ik-yoy-measure", next); } catch { /* not kept */ } };
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [sort, setSort] = useState({ key: "diff", dir: 1 });
@@ -32467,6 +32483,9 @@ function IkYearCompare({ range, setRange, presets, withRetour, country, search, 
       .catch(() => { if (monthRequestRef.current === request) setMonthData(null); })
       .finally(() => { if (monthRequestRef.current === request) setMonthLoading(false); });
   }, [focusMonth]);
+  const eur = measure === "eur";
+  const fmt = eur ? ikEuro0 : ikPieces;
+  const unit = eur ? "" : " pcs";
   const hoofd = groupMode === "hoofd";
   const mainLabelOf = ikGroupLabelOf(data?.group_list);
   const labelOf = (key) => (hoofd ? key || IK_NO_HOOFDGROEP : mainLabelOf(key));
@@ -32483,7 +32502,7 @@ function IkYearCompare({ range, setRange, presets, withRetour, country, search, 
     const bw = String(customer.bw || "").toUpperCase();
     bwCounts[bw] = (bwCounts[bw] || 0) + 1;
   }
-  const customers = (data?.customers || [])
+  const customers = ikYoyProject(data?.customers, measure)
     .filter((customer) => withRetour || !customer.is_retour)
     .filter((customer) => !hiddenBw.includes(String(customer.bw || "").toUpperCase()))
     .filter((customer) => !country || (customer.land || "?") === country)
@@ -32514,7 +32533,7 @@ function IkYearCompare({ range, setRange, presets, withRetour, country, search, 
   const monthMax = Math.max(1, ...monthRows.flatMap((row) => [row.now, row.last]));
   const groupTotals = {};
   // A month in focus: its own load, the same customer filters.
-  const groupSource = focusMonth && monthData ? (monthData.customers || []).filter(keepCustomer) : customers;
+  const groupSource = focusMonth && monthData ? ikYoyProject(monthData.customers, measure).filter(keepCustomer) : customers;
   for (const customer of groupSource) for (const [key, [now, last]] of Object.entries(groupsOf(customer))) {
     const entry = groupTotals[key] || (groupTotals[key] = [0, 0]);
     entry[0] += now;
@@ -32547,11 +32566,15 @@ function IkYearCompare({ range, setRange, presets, withRetour, country, search, 
           <span className="muted">–</span>
           <input type="month" className="ik-date-sm" value={range.to} min={range.from} onChange={(event) => event.target.value && setRange((current) => ({ ...current, to: event.target.value }))} aria-label="To month" />
         </div>
+        <div className="ik-filter-group" role="group" aria-label="Measure">
+          <button type="button" className={`ik-chip${!eur ? " on" : ""}`} aria-pressed={!eur} onClick={() => setMeasure("pcs")}>Pieces</button>
+          <button type="button" className={`ik-chip${eur ? " on" : ""}`} aria-pressed={eur} onClick={() => setMeasure("eur")} title="What we paid: the sales lines' Itotaal (inkoop x stuks)">Purchase €</button>
+        </div>
         <span className="ik-legend">
           <span><i style={{ background: IK_YOY_NOW }} />{fustOverviewDate(data?.period?.from || `${range.from}-01`)} – {fustOverviewDate(data?.period?.to || "")}</span>
           <span><i style={{ background: IK_YOY_LAST }} />last year: {fustOverviewDate(data?.last_year?.from || "")} – {fustOverviewDate(data?.last_year?.to || "")}</span>
         </span>
-        <span className="ik-info" title={"Both years from the sales list (Settings › Klant inzicht data: the sales list, every sale line kept per day) -- the same source, so they compare like for like. Pieces: Stuks of each sale line (credit lines negative). The group: plants Planten, accessories Deco, flowers by the zoekterm at the start of the line's Omschrijving (Hoofdgroep mapping).\n\nUpload last year's sales list the same way as this year's: it only adds its own days."}>ⓘ</span>
+        <span className="ik-info" title={"Both years from the sales list (Settings › Klant inzicht data: the sales list, every sale line kept per day) -- the same source, so they compare like for like. Pieces: Stuks of each sale line (credit lines negative). Purchase €: what we paid for them, the line's Itotaal (Inkoop x Stuks) -- not the sales price (Verkoop is not reliable yet). The group: plants Planten, accessories Deco, flowers by the zoekterm at the start of the line's Omschrijving (Hoofdgroep mapping).\n\nUpload last year's sales list the same way as this year's: it only adds its own days."}>ⓘ</span>
       </div>
       {error && <div className="notice danger">{error}</div>}
       {stored && data && (!covered(data.last_year.from, data.last_year.to) || !covered(data.period.from, data.period.to)) && (
@@ -32564,9 +32587,9 @@ function IkYearCompare({ range, setRange, presets, withRetour, country, search, 
       {loading && !data ? <div className="notice">Loading…</div> : (
         <div style={loading ? { opacity: 0.4 } : undefined} aria-busy={loading}>
           <div className="ik-kpis">
-            <div className="ik-kpi"><span className="ik-kpi-label">Pieces this period</span><strong>{ikPieces(totalNow)}</strong><small>{months.length} month(s)</small></div>
-            <div className="ik-kpi"><span className="ik-kpi-label">Pieces last year</span><strong>{ikPieces(totalLast)}</strong><small>same months</small></div>
-            <div className="ik-kpi"><span className="ik-kpi-label">Change</span><strong><IkYoyDelta now={totalNow} last={totalLast} /></strong><small>{totalNow - totalLast > 0 ? "+" : ""}{ikPieces(totalNow - totalLast)} pcs</small></div>
+            <div className="ik-kpi"><span className="ik-kpi-label">{eur ? "Purchase value this period" : "Pieces this period"}</span><strong>{fmt(totalNow)}</strong><small>{months.length} month(s)</small></div>
+            <div className="ik-kpi"><span className="ik-kpi-label">{eur ? "Purchase value last year" : "Pieces last year"}</span><strong>{fmt(totalLast)}</strong><small>same months</small></div>
+            <div className="ik-kpi"><span className="ik-kpi-label">Change</span><strong><IkYoyDelta fmt={fmt} unit={unit} now={totalNow} last={totalLast} /></strong><small>{totalNow - totalLast > 0 ? "+" : ""}{fmt(totalNow - totalLast)}{unit}</small></div>
             <div className="ik-kpi"><span className="ik-kpi-label">Customers</span><strong>{customers.filter((customer) => customer.now > 0).length}</strong><small>last year {customers.filter((customer) => customer.last > 0).length}</small></div>
           </div>
           <div className="ik-yoy-grid">
@@ -32579,9 +32602,9 @@ function IkYearCompare({ range, setRange, presets, withRetour, country, search, 
                     <tr key={row.month} className={`clickable-row${focusMonth === row.month ? " selected-row" : ""}`} onClick={() => setFocusMonth(focusMonth === row.month ? "" : row.month)}
                       title={focusMonth === row.month ? "Click again: the whole period in the group table" : "Click: the group table shows this month only"} aria-pressed={focusMonth === row.month}>
                       <td>{focusMonth === row.month ? "▶ " : ""}{ikMonthLabel(row.month)} <span className="muted">vs {ikMonthLabel(ikMonthShift(row.month, -12))}</span></td>
-                      <td className="num">{ikPieces(row.now)}</td><td className="num muted">{ikPieces(row.last)}</td>
-                      <td className="num"><IkYoyDelta now={row.now} last={row.last} /></td>
-                      <td className="ik-yoy-barcell"><IkYoyBars now={row.now} last={row.last} max={monthMax} /></td>
+                      <td className="num">{fmt(row.now)}</td><td className="num muted">{fmt(row.last)}</td>
+                      <td className="num"><IkYoyDelta fmt={fmt} unit={unit} now={row.now} last={row.last} /></td>
+                      <td className="ik-yoy-barcell"><IkYoyBars fmt={fmt} unit={unit} now={row.now} last={row.last} max={monthMax} /></td>
                     </tr>
                   ))}
                 </tbody>
@@ -32599,9 +32622,9 @@ function IkYearCompare({ range, setRange, presets, withRetour, country, search, 
                     {groupRows.map((row) => (
                       <tr key={row.key || "-"}>
                         <td>{labelOf(row.key)}</td>
-                        <td className="num">{ikPieces(row.now)}</td><td className="num muted">{ikPieces(row.last)}</td>
-                        <td className="num"><IkYoyDelta now={row.now} last={row.last} /></td>
-                        <td className="ik-yoy-barcell"><IkYoyBars now={row.now} last={row.last} max={groupMax} /></td>
+                        <td className="num">{fmt(row.now)}</td><td className="num muted">{fmt(row.last)}</td>
+                        <td className="num"><IkYoyDelta fmt={fmt} unit={unit} now={row.now} last={row.last} /></td>
+                        <td className="ik-yoy-barcell"><IkYoyBars fmt={fmt} unit={unit} now={row.now} last={row.last} max={groupMax} /></td>
                       </tr>
                     ))}
                   </tbody>
@@ -32629,7 +32652,7 @@ function IkYearCompare({ range, setRange, presets, withRetour, country, search, 
           </div>
           <div className="table-wrap">
             <table className="data-table ik-table">
-              <thead><tr>{head("name", "Customer")}{head("land", "Country")}{head("now", "This period", "num")}{head("last", "Last year", "num")}{head("diff", "Change pcs", "num")}{head("pct", "Change %", "num")}<th aria-label="Bars" /></tr></thead>
+              <thead><tr>{head("name", "Customer")}{head("land", "Country")}{head("now", "This period", "num")}{head("last", "Last year", "num")}{head("diff", eur ? "Change €" : "Change pcs", "num")}{head("pct", "Change %", "num")}<th aria-label="Bars" /></tr></thead>
               <tbody>
                 {sorted.slice(0, 400).map((customer) => {
                   const isOpen = openCode === customer.code;
@@ -32641,10 +32664,10 @@ function IkYearCompare({ range, setRange, presets, withRetour, country, search, 
                       <tr className="clickable-row" onClick={() => setOpenCode(isOpen ? "" : customer.code)} title="Click: per month and per group">
                         <td>{isOpen ? "▾" : "▸"} <strong>{customer.name || customer.code}</strong> <span className="muted">{customer.name ? customer.code : ""}</span></td>
                         <td>{customer.land || "?"}</td>
-                        <td className="num">{ikPieces(customer.now)}</td><td className="num muted">{ikPieces(customer.last)}</td>
-                        <td className="num">{customer.diff > 0 ? "+" : ""}{ikPieces(customer.diff)}</td>
-                        <td className="num"><IkYoyDelta now={customer.now} last={customer.last} /></td>
-                        <td className="ik-yoy-barcell"><IkYoyBars now={customer.now} last={customer.last} max={Math.max(customer.now, customer.last, 1)} /></td>
+                        <td className="num">{fmt(customer.now)}</td><td className="num muted">{fmt(customer.last)}</td>
+                        <td className="num">{customer.diff > 0 ? "+" : ""}{fmt(customer.diff)}</td>
+                        <td className="num"><IkYoyDelta fmt={fmt} unit={unit} now={customer.now} last={customer.last} /></td>
+                        <td className="ik-yoy-barcell"><IkYoyBars fmt={fmt} unit={unit} now={customer.now} last={customer.last} max={Math.max(customer.now, customer.last, 1)} /></td>
                       </tr>
                       {isOpen && (
                         <tr className="ik-yoy-detail">
@@ -32656,7 +32679,7 @@ function IkYearCompare({ range, setRange, presets, withRetour, country, search, 
                                   {months.map((month) => {
                                     const [now, last] = customer.months?.[month] || [0, 0];
                                     return (
-                                      <tr key={month}><td>{ikMonthLabel(month)}</td><td className="num">{ikPieces(now)}</td><td className="num muted">{ikPieces(last)}</td><td className="num"><IkYoyDelta now={now} last={last} /></td><td className="ik-yoy-barcell"><IkYoyBars now={now} last={last} max={max} /></td></tr>
+                                      <tr key={month}><td>{ikMonthLabel(month)}</td><td className="num">{fmt(now)}</td><td className="num muted">{fmt(last)}</td><td className="num"><IkYoyDelta fmt={fmt} unit={unit} now={now} last={last} /></td><td className="ik-yoy-barcell"><IkYoyBars fmt={fmt} unit={unit} now={now} last={last} max={max} /></td></tr>
                                     );
                                   })}
                                 </tbody>
@@ -32665,7 +32688,7 @@ function IkYearCompare({ range, setRange, presets, withRetour, country, search, 
                                 <thead><tr><th>Group (biggest drop first)</th><th className="num">This period</th><th className="num">Last year</th><th className="num">Change</th></tr></thead>
                                 <tbody>
                                   {rows.slice(0, 25).map((row) => (
-                                    <tr key={row.key || "-"}><td>{labelOf(row.key)}</td><td className="num">{ikPieces(row.now)}</td><td className="num muted">{ikPieces(row.last)}</td><td className="num"><IkYoyDelta now={row.now} last={row.last} /></td></tr>
+                                    <tr key={row.key || "-"}><td>{labelOf(row.key)}</td><td className="num">{fmt(row.now)}</td><td className="num muted">{fmt(row.last)}</td><td className="num"><IkYoyDelta fmt={fmt} unit={unit} now={row.now} last={row.last} /></td></tr>
                                   ))}
                                 </tbody>
                               </table>

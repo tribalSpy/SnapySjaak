@@ -1925,7 +1925,10 @@ export async function getInkoopSalesYoyRows({ from, to }) {
       SELECT CASE WHEN sale_date >= $1::date THEN 0 ELSE 1 END AS year,
         to_char(CASE WHEN sale_date >= $1::date THEN sale_date ELSE (sale_date + interval '1 year')::date END, 'YYYY-MM') AS month,
         upper(trim(klant)) AS klant, upper(trim(asrt)) AS asrt, productgroep, omschrijving,
-        sum(COALESCE(stuks, aantal * per_unit, aantal, 0))::float8 AS pieces, count(*)::int AS lines
+        sum(COALESCE(stuks, aantal * per_unit, aantal, 0))::float8 AS pieces,
+        -- What we paid: the line's Itotaal (inkoop x stuks), else Inkoop x Stuks.
+        sum(COALESCE(itotaal, inkoop * COALESCE(stuks, aantal * per_unit, aantal), 0))::float8 AS value,
+        count(*)::int AS lines
       FROM inkoop_sales_lines
       WHERE (sale_date BETWEEN $1::date AND $2::date)
          OR (sale_date BETWEEN ($1::date - interval '1 year')::date AND ($2::date - interval '1 year')::date)

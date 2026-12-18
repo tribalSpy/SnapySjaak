@@ -15657,10 +15657,12 @@ async function buildInkoopCustomerYoy(range) {
     }
     return groupCache.get(key);
   };
-  const pair = () => [0, 0];
-  const add = (target, key, year, pieces) => {
+  // [pieces now, pieces last year, € now, € last year] (€ = purchase value).
+  const pair = () => [0, 0, 0, 0];
+  const add = (target, key, year, pieces, value) => {
     const entry = target[key] || (target[key] = pair());
     entry[year] += pieces;
+    entry[2 + year] += value;
   };
   const customers = new Map();
   const months = {};
@@ -15670,23 +15672,26 @@ async function buildInkoopCustomerYoy(range) {
   for (const row of rows) {
     const year = Number(row.year) === 1 ? 1 : 0;
     const pieces = Number(row.pieces) || 0;
+    const value = Number(row.value) || 0;
     const code = row.klant || "?";
     const { main, hoofd } = groupsOf(row);
     totals[year] += pieces;
-    add(months, row.month, year, pieces);
-    add(hgroups, hoofd, year, pieces);
-    add(groups, main, year, pieces);
+    totals[2 + year] += value;
+    add(months, row.month, year, pieces, value);
+    add(hgroups, hoofd, year, pieces, value);
+    add(groups, main, year, pieces, value);
     if (!customers.has(code)) {
       const info = naming.customerOf(code);
       customers.set(code, { code, name: info.name, land: info.land, city: info.city, bw: info.bw, type: info.type, is_retour: info.is_retour, known: info.known, pieces: pair(), months: {}, hgroups: {}, groups: {} });
     }
     const customer = customers.get(code);
     customer.pieces[year] += pieces;
-    add(customer.months, row.month, year, pieces);
-    add(customer.hgroups, hoofd, year, pieces);
-    add(customer.groups, main, year, pieces);
+    customer.pieces[2 + year] += value;
+    add(customer.months, row.month, year, pieces, value);
+    add(customer.hgroups, hoofd, year, pieces, value);
+    add(customer.groups, main, year, pieces, value);
   }
-  const round = (entry) => entry.map((value) => Math.round(value));
+  const round = (entry) => entry.map((value, index) => (index < 2 ? Math.round(value) : Math.round(value * 100) / 100));
   const roundMap = (map) => Object.fromEntries(Object.entries(map).map(([key, entry]) => [key, round(entry)]));
   return {
     from: range.from,
