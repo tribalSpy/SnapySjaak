@@ -3433,6 +3433,13 @@ function normalizeUkdocsPrintCollection(collection) {
     // Cleared automatically the next time CSI is re-run on this zending.
     // PD Step Plan: "this shipment really has no connect number" -- lets
     // the plan move past step 2 without one (a deliberate, confirmed skip).
+    // The PD controller's "papers not complete 1 hour after CSI" email: sent
+    // once per CSI run (csi_run = that run's completed_at).
+    pd_incomplete_alert: {
+      csi_run: normalizeUkdocsText(collection?.pd_incomplete_alert?.csi_run),
+      sent_at: normalizeUkdocsText(collection?.pd_incomplete_alert?.sent_at),
+      recipients: Array.isArray(collection?.pd_incomplete_alert?.recipients) ? collection.pd_incomplete_alert.recipients.map((item) => String(item || "").trim()).filter(Boolean) : [],
+    },
     no_connect_confirmed: {
       confirmed: collection?.no_connect_confirmed?.confirmed === true,
       confirmed_at: normalizeUkdocsText(collection?.no_connect_confirmed?.confirmed_at),
@@ -3542,6 +3549,13 @@ function ukdocsPrintCollectionClosedError(collection) {
   return "This zending is closed (confirmation of exit received) -- info and documents can no longer be changed.";
 }
 
+// A Connect reference is always 5 digits: "2002720028" (the slash
+// forgotten) is "20027/20028" -- a run of more digits is cut every 5, so
+// both numbers count and both phytos are picked up.
+function normalizeConnectReference(value) {
+  return String(value || "").replace(/\d{6,}/g, (run) => run.match(/\d{1,5}/g).join("/"));
+}
+
 function ukdocsPrintSplitTokens(value) {
   return String(value || "")
     .split(/[\/,\s;]+/)
@@ -3608,7 +3622,7 @@ function getUkdocsPrintCollectionRequirements(collection, customers, sameDayColl
   if (inspectionMode === "reinspection") {
     const customer = ukdocsPrintCollectionCustomer(collection, customers);
     const phytoCount = (collection?.documents?.phyto_files || []).length;
-    const phytoExpected = ukdocsPrintSplitTokens(collection?.reference_connect).length;
+    const phytoExpected = ukdocsPrintSplitTokens(normalizeConnectReference(collection?.reference_connect)).length;
     const generatedFiles = collection?.documents?.generated_files || [];
     const generatedExportReady = generatedFiles.some((file) => file.document_kind === "export");
     const generatedInvoiceCount = countUkdocsGeneratedInvoiceGroups(generatedFiles);
@@ -3648,7 +3662,7 @@ function getUkdocsPrintCollectionRequirements(collection, customers, sameDayColl
   }
   const customer = ukdocsPrintCollectionCustomer(collection, customers);
   const phytoCount = (collection?.documents?.phyto_files || []).length;
-  const phytoExpected = ukdocsPrintSplitTokens(collection?.reference_connect).length;
+  const phytoExpected = ukdocsPrintSplitTokens(normalizeConnectReference(collection?.reference_connect)).length;
   const generatedFiles = collection?.documents?.generated_files || [];
   const generatedExportReady = generatedFiles.some((file) => file.document_kind === "export");
   const generatedInvoiceCount = countUkdocsGeneratedInvoiceGroups(generatedFiles);
@@ -7915,6 +7929,14 @@ async function writeUsers(users) {
   await writeJsonFile(usersPath, { users });
 }
 
+// Users › a user: "email me when PD papers are not complete 1 hour after
+// UKdocs CSI ran" (the PD controller) -- on/off and the address.
+function userPdAlert(user) {
+  const settings = user?.settings && typeof user.settings === "object" ? user.settings : {};
+  const email = normalizeEmailRecipients(settings.pd_alert_email)[0] || "";
+  return { enabled: settings.pd_alert_enabled === true && Boolean(email), email };
+}
+
 function publicUser(user) {
   const normalizedUser = sanitizeStoredUser(user);
   return {
@@ -7924,6 +7946,7 @@ function publicUser(user) {
     fust_hidden_tabs: normalizedUser.fust_hidden_tabs,
     teams: normalizedUser.teams,
     settings: normalizeUserWidgetSettings(normalizedUser.settings),
+    pd_alert: userPdAlert(normalizedUser),
     created_at: normalizedUser.created_at,
     // Modules turned off on this server (the page hides them).
     features: { campaigns: CAMPAIGNS_ENABLED },
@@ -19332,7 +19355,7 @@ function buildPdStepPlan(state, targetDate) {
     // One connect number per PD form: "A B C" are three forms, so three
     // connect numbers (typed in the one field, separated by a space or comma).
     const formCount = pdStepPlanFormCount(collection.pd_form);
-    const connectCount = ukdocsPrintSplitTokens(collection.reference_connect).length;
+    const connectCount = ukdocsPrintSplitTokens(normalizeConnectReference(collection.reference_connect)).length;
     const connectDetail = connectCount && connectCount < formCount
       ? `Connect numbers: ${connectCount} of ${formCount} (one per PD form ${collection.pd_form}; separate them with a space, comma or /)`
       : "";
@@ -19653,7 +19676,7 @@ function ukdocsCsiInvoicesReadyServer(collection) {
 }
 
 function ukdocsPrintReferenceTokens(value) {
-  return String(value || "")
+  return normalizeConnectReference(value)
     .split(/[\/,\s;]+/)
     .map(normalizeUkdocsPrintToken)
     .filter((item) => item.length >= 3);
@@ -25358,6 +25381,71 @@ async function runUkdocsPrintGmailAutoSync() {
 // ("/send-ready"), for any Zendingen collection that just became complete and
 // hasn't been successfully delivered yet -- stock_control collections are excluded,
 // same as the manual button.
+// The PD controller's warning: a sending whose UKdocs CSI ran more than an
+// hour ago and whose papers are still not complete (the same check as the
+// papers-ready auto-send -- e.g. a phyto never picked up because the Connect
+// number was typed wrong) -> one email to every user with the warning on
+// (Users › the user), listing what each still needs. Once per CSI run of a
+// sending; a CSI run again starts the hour again. Today's and yesterday's
+// sendings, runs of the last 24 hours.
+const PD_INCOMPLETE_ALERT_AFTER_MS = 60 * 60 * 1000;
+async function runPdPapersIncompleteAlert() {
+  const recipients = [...new Set((await readUsers()).map(userPdAlert).filter((alert) => alert.enabled).map((alert) => alert.email))];
+  if (!recipients.length) return { sent: 0, reason: "nobody has the warning on" };
+  const settings = await readFustSettings();
+  if (!settings?.smtp_host || !settings?.smtp_username || !settings?.smtp_password || !settings?.smtp_from) return { sent: 0, reason: "SMTP is not fully configured" };
+  const state = await readUkdocsState();
+  const now = Date.now();
+  const days = new Set([localDateIso(), addDaysToIsoDate(localDateIso(), -1)]);
+  const due = [];
+  for (const collection of state.print_collections || []) {
+    if (!days.has(String(collection.shipment_date || "").slice(0, 10))) continue;
+    if (ukdocsPrintInspectionMode(collection) === "stock_control") continue;
+    const report = collection.csi_report || {};
+    const runAt = normalizeUkdocsText(report.completed_at);
+    const runTime = Date.parse(runAt);
+    if (report.status !== "done" || !Number.isFinite(runTime)) continue;
+    if (now - runTime < PD_INCOMPLETE_ALERT_AFTER_MS || now - runTime > 24 * 60 * 60 * 1000) continue;
+    if (collection.pd_incomplete_alert?.csi_run === runAt) continue;
+    if (collection.delivery_email?.ok) continue;
+    const requirements = getUkdocsPrintCollectionRequirements(collection, state.customers, state.print_collections, { requireInspectionListForReinspection: false });
+    if (requirements.complete) continue;
+    due.push({ collection, runAt, missing: requirements.missing, customer: requirements.customer?.customer_name || collection.customer_name || collection.city_name || "-" });
+  }
+  if (!due.length) return { sent: 0 };
+  const time = (iso) => { const date = new Date(iso); return Number.isFinite(date.getTime()) ? date.toLocaleString("nl-NL", { timeZone: "Europe/Amsterdam", hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit" }) : iso; };
+  const subject = `PD papers not complete 1 hour after CSI | ${due.length} sending${due.length === 1 ? "" : "s"}`;
+  const body = [
+    "These sendings' papers are made (UKdocs CSI ran more than an hour ago) but are still not complete:",
+    "",
+    ...due.flatMap(({ collection, runAt, missing, customer }) => [
+      `- ${customer}${collection.city_name ? ` (${collection.city_name})` : ""} -- ${String(collection.shipment_date || "").slice(0, 10)}`,
+      `  PD type: ${collection.pd_type || "-"} · PD form: ${collection.pd_form || "-"} · Connect: ${collection.reference_connect || "-"}`,
+      `  CSI ran: ${time(runAt)}`,
+      `  Still needed: ${missing.join("; ") || "-"}`,
+      "",
+    ]),
+    "Check the Connect number (5 digits each, e.g. 20027/20028) if a phyto is missing.",
+    "",
+    "-- SnappySjaak (turn this email off in Users › your user › PD papers warning)",
+  ].join("\n");
+  await runPythonBridge(["email-send"], JSON.stringify({
+    recipients, subject, body, attachments: [],
+    smtp: { host: settings.smtp_host, port: settings.smtp_port, username: settings.smtp_username, password: settings.smtp_password, from: settings.smtp_from, starttls: settings.smtp_starttls },
+  }));
+  // Stamped after the send (read again: the state may have moved on).
+  const sentAt = new Date().toISOString();
+  const latest = await readUkdocsState();
+  for (const { collection, runAt } of due) {
+    const existing = ukdocsPrintCollectionById(latest.print_collections, collection.id);
+    if (!existing) continue;
+    latest.print_collections = upsertUkdocsPrintCollection(latest.print_collections, normalizeUkdocsPrintCollection({ ...existing, pd_incomplete_alert: { csi_run: runAt, sent_at: sentAt, recipients } }));
+  }
+  await writeUkdocsState(latest);
+  console.log(`PD papers warning sent to ${recipients.join(", ")}: ${due.map((item) => item.customer).join(", ")}`);
+  return { sent: due.length };
+}
+
 async function runUkdocsPrintAutoSend() {
   const state = await readUkdocsState();
   const settings = await readFustSettings();
@@ -36242,6 +36330,14 @@ document.getElementById("b").onclick=async()=>{const file=document.getElementByI
       if (Array.isArray(body.fust_hidden_tabs)) {
         users[userIndex].fust_hidden_tabs = normalizeFustHiddenTabs(body.fust_hidden_tabs);
       }
+      if (body.pd_alert && typeof body.pd_alert === "object") {
+        const email = normalizeEmailRecipients(body.pd_alert.email)[0] || "";
+        if (body.pd_alert.enabled === true && !email) {
+          sendJson(res, 400, { error: "Fill in an email address for the PD papers warning" });
+          return;
+        }
+        users[userIndex].settings = { ...(users[userIndex].settings || {}), pd_alert_enabled: body.pd_alert.enabled === true, pd_alert_email: email };
+      }
       if (typeof body.password === "string" && body.password) {
         if (body.password.length < 6) {
           sendJson(res, 400, { error: "Password must be at least 6 characters" });
@@ -37037,6 +37133,7 @@ async function startServer() {
   }
   const serializedGmailAutoSync = serializeUkdocsPrintCollectionsJob(runUkdocsPrintGmailAutoSync);
   const serializedAutoSend = serializeUkdocsPrintCollectionsJob(runUkdocsPrintAutoSend);
+  const serializedPdIncompleteAlert = serializeUkdocsPrintCollectionsJob(runPdPapersIncompleteAlert);
   const serializedPdKeuringReconcile = serializeUkdocsPrintCollectionsJob(runPdKeuringSheetReconcile);
   const serializedCsiSendQueue = serializeUkdocsPrintCollectionsJob(runUkdocsCsiSendQueue);
   const serializedEricDocsSendQueue = serializeUkdocsPrintCollectionsJob(runEricDocsSendQueue);
@@ -37055,6 +37152,11 @@ async function startServer() {
   setInterval(() => {
     runIfOnline("UKdocs Zendingen auto-send", serializedAutoSend).catch(() => {});
   }, 3 * 60 * 1000);
+
+  // Every 5 minutes: the PD controller's "not complete 1 hour after CSI".
+  setInterval(() => {
+    runIfOnline("PD papers warning", serializedPdIncompleteAlert).catch((error) => console.error("PD papers warning failed:", error instanceof Error ? error.message : error));
+  }, 5 * 60 * 1000);
 
   runIfOnline("PD Keuring sheet reconcile", serializedPdKeuringReconcile).catch(() => {});
   setInterval(() => {

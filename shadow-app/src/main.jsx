@@ -5257,7 +5257,7 @@ function UkdocsPage({ currentUser, onNavigate }) {
                   <summary>More export details</summary>
                   <div className="form-grid" style={{ marginTop: "14px" }}>
                     <label><span>Export reference</span><input value={shipmentDraft.export_reference} onChange={(event) => setShipmentDraft({ ...shipmentDraft, export_reference: event.target.value })} /></label>
-                    <label><span>Reference connect</span><input value={shipmentDraft.reference_connect || ""} onChange={(event) => setShipmentDraft({ ...shipmentDraft, reference_connect: event.target.value })} placeholder="For example: 19053" /></label>
+                    <label><span>Reference connect</span><input value={shipmentDraft.reference_connect || ""} onChange={(event) => setShipmentDraft({ ...shipmentDraft, reference_connect: formatConnectReference(event.target.value) })} placeholder="For example: 19053" /></label>
                     <label><span>Currency</span><input value={shipmentDraft.currency} onChange={(event) => setShipmentDraft({ ...shipmentDraft, currency: event.target.value })} /></label>
                     <label><span>Delivery terms</span><input value={shipmentDraft.delivery_terms} onChange={(event) => setShipmentDraft({ ...shipmentDraft, delivery_terms: event.target.value })} /></label>
                     <label><span>UK arrival port</span><input value={shipmentDraft.uk_arrival_port} onChange={(event) => setShipmentDraft({ ...shipmentDraft, uk_arrival_port: event.target.value })} /></label>
@@ -11254,7 +11254,7 @@ function PdKeuringPage({ currentUser }) {
                 </label>
                 <label>
                   <span>Reference connect</span>
-                  <input value={rowDraft.reference_connect || ""} onChange={(event) => updateRowDraftField("reference_connect", event.target.value)} />
+                  <input value={rowDraft.reference_connect || ""} onChange={(event) => updateRowDraftField("reference_connect", formatConnectReference(event.target.value))} placeholder="20027/20028" />
                 </label>
                 <label>
                   <span>Customer</span>
@@ -11400,7 +11400,7 @@ function PdKeuringPage({ currentUser }) {
                       <td>{row.pd_form || "-"}</td>
                       <td>{row.pd_type || "-"}</td>
                       <td>{row.pd_code || "-"}</td>
-                      <td><input className={stepNeeded(row, "reference_connect") ? "step-plan-needed" : undefined} value={inlineFieldValue(row, "reference_connect")} onChange={(event) => updateInlineField(row.id, "reference_connect", event.target.value)} /></td>
+                      <td><input className={stepNeeded(row, "reference_connect") ? "step-plan-needed" : undefined} value={inlineFieldValue(row, "reference_connect")} onChange={(event) => updateInlineField(row.id, "reference_connect", formatConnectReference(event.target.value))} /></td>
                       <td>{row.customer_id && customers.some((item) => item.id === row.customer_id) ? (row.customer_name || "-") : <span className="ukdocs-status-badge danger">No customer picked</span>}</td>
                       <td>
                         <select value={inlineFieldValue(row, "transport_mode") || "Truck"} onChange={(event) => updateInlineField(row.id, "transport_mode", event.target.value)}>
@@ -13874,6 +13874,35 @@ function UsersPage({ currentUser }) {
   );
 }
 
+// A Connect reference is always 5 digits: typing a 6th digit puts the "/"
+// in by itself ("2002720028" -> "20027/20028"), so a forgotten slash never
+// makes one long number whose phytos are never picked up.
+function formatConnectReference(value) {
+  return String(value || "").replace(/\d{6,}/g, (run) => run.match(/\d{1,5}/g).join("/"));
+}
+
+// Users › a user: the PD controller's warning email.
+function UserPdAlert({ user, onSave }) {
+  const [enabled, setEnabled] = useState(user.pd_alert?.enabled === true);
+  const [email, setEmail] = useState(user.pd_alert?.email || "");
+  useEffect(() => {
+    setEnabled(user.pd_alert?.enabled === true);
+    setEmail(user.pd_alert?.email || "");
+  }, [user.pd_alert?.enabled, user.pd_alert?.email]);
+  const changed = enabled !== (user.pd_alert?.enabled === true) || email.trim() !== (user.pd_alert?.email || "");
+  return (
+    <fieldset className="permission-grid">
+      <legend>PD papers warning (PD controller)</legend>
+      <label className="permission-option" title="Checked every 5 minutes: a sending whose UKdocs CSI ran more than an hour ago and whose papers are still not complete (e.g. a phyto not picked up) -- one email per CSI run, listing what is still needed">
+        <input type="checkbox" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} />
+        <span>Email when papers are not complete 1 hour after UKdocs CSI ran</span>
+      </label>
+      <input type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="name@company.com" aria-label="Email for the PD papers warning" />
+      <button type="button" disabled={!changed || (enabled && !email.includes("@"))} onClick={() => onSave({ pd_alert: { enabled, email: email.trim() } })}>Save warning</button>
+    </fieldset>
+  );
+}
+
 function UserRow({ user, currentUser, onSave, onDelete }) {
   const [password, setPassword] = useState("");
   const [role, setRole] = useState(user.role);
@@ -13898,6 +13927,7 @@ function UserRow({ user, currentUser, onSave, onDelete }) {
         <span>{user.role === "admin" ? "all menus" : `${menuCount} menu(s)`}</span>
         {!!(user.teams || []).length && <span>teams: {user.teams.join(", ")}</span>}
         {user.settings?.use_widget === true && <span>widget on</span>}
+        {user.pd_alert?.enabled && <span title={`PD papers warning to ${user.pd_alert.email}`}>✉ PD warning</span>}
         <span className="user-row-created">created {formatTimestamp(user.created_at)}</span>
       </button>
       {open && (
@@ -13924,6 +13954,8 @@ function UserRow({ user, currentUser, onSave, onDelete }) {
       {(role === "admin" || permissions.includes(PERMISSIONS.FUST_VIEW)) && (
         <FustTabChecklist permissions={role === "admin" ? ALL_PERMISSIONS : permissions} hidden={fustHidden} onChange={setFustHidden} />
       )}
+
+      <UserPdAlert user={user} onSave={onSave} />
 
       <form
         className="password-form"
