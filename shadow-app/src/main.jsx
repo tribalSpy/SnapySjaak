@@ -32420,8 +32420,26 @@ function IkYoyBars({ now, last, max }) {
   );
 }
 
+// Connect's BW (betaalwijze) of a customer, as the klant gegevens export
+// has it -- B (bunches) and M (mix) are our own internal accounts
+// (XYBU 5 "Bunches 5", XXCHRY "chrysanten mix").
+const IK_CUSTOMER_BW_LABELS = { A: "AI2", B: "Bunches (internal)", D: "Direct", F: "FOB", M: "Mix (internal)", N: "Niet berekenen", T: "LTD direct", U: "Uraltorg", V: "Via veiling", "": "No BW" };
+const IK_CUSTOMER_BW_INTERNAL = ["B", "M"];
+
 function IkYearCompare({ range, setRange, presets, withRetour, country, search, groupMode }) {
   const [data, setData] = useState(null);
+  // A month clicked: the group table shows that month only (its own load).
+  const [focusMonth, setFocusMonth] = useState("");
+  const [monthData, setMonthData] = useState(null);
+  const [monthLoading, setMonthLoading] = useState(false);
+  // Customer types (BW) left out -- internal ones by default, kept per browser.
+  const [hiddenBw, setHiddenBwState] = useState(() => {
+    try { const kept = JSON.parse(window.localStorage.getItem("ik-yoy-hidden-bw") || "null"); return Array.isArray(kept) ? kept : IK_CUSTOMER_BW_INTERNAL; } catch { return IK_CUSTOMER_BW_INTERNAL; }
+  });
+  const setHiddenBw = (next) => {
+    setHiddenBwState(next);
+    try { window.localStorage.setItem("ik-yoy-hidden-bw", JSON.stringify(next)); } catch { /* not kept */ }
+  };
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [sort, setSort] = useState({ key: "diff", dir: 1 });
@@ -32436,15 +32454,38 @@ function IkYearCompare({ range, setRange, presets, withRetour, country, search, 
       .then((payload) => { if (requestRef.current === request) { setData(payload); setError(""); } })
       .catch((loadError) => { if (requestRef.current === request) setError(loadError.message); })
       .finally(() => { if (requestRef.current === request) setLoading(false); });
+    setFocusMonth("");
   }, [range.from, range.to]);
+  const monthRequestRef = useRef(0);
+  useEffect(() => {
+    if (!focusMonth) { setMonthData(null); return; }
+    const request = monthRequestRef.current + 1;
+    monthRequestRef.current = request;
+    setMonthLoading(true);
+    apiJson(`/api/inkoop/customers/yoy?from=${focusMonth}&to=${focusMonth}`)
+      .then((payload) => { if (monthRequestRef.current === request) setMonthData(payload); })
+      .catch(() => { if (monthRequestRef.current === request) setMonthData(null); })
+      .finally(() => { if (monthRequestRef.current === request) setMonthLoading(false); });
+  }, [focusMonth]);
   const hoofd = groupMode === "hoofd";
   const mainLabelOf = ikGroupLabelOf(data?.group_list);
   const labelOf = (key) => (hoofd ? key || IK_NO_HOOFDGROEP : mainLabelOf(key));
   const groupsOf = (entry) => (hoofd ? entry?.hgroups : entry?.groups) || {};
   const months = ikMonthsBetween(range.from, range.to);
   const words = search.toLowerCase().split(/\s+/).filter(Boolean);
+  const keepCustomer = (customer) => (withRetour || !customer.is_retour)
+    && !hiddenBw.includes(String(customer.bw || "").toUpperCase())
+    && (!country || (customer.land || "?") === country)
+    && words.every((word) => `${customer.code} ${customer.name} ${customer.city} ${customer.land}`.toLowerCase().includes(word));
+  // The BW values there are (with their customers), for the type chips.
+  const bwCounts = {};
+  for (const customer of data?.customers || []) {
+    const bw = String(customer.bw || "").toUpperCase();
+    bwCounts[bw] = (bwCounts[bw] || 0) + 1;
+  }
   const customers = (data?.customers || [])
     .filter((customer) => withRetour || !customer.is_retour)
+    .filter((customer) => !hiddenBw.includes(String(customer.bw || "").toUpperCase()))
     .filter((customer) => !country || (customer.land || "?") === country)
     .filter((customer) => words.every((word) => `${customer.code} ${customer.name} ${customer.city} ${customer.land}`.toLowerCase().includes(word)))
     .map((customer) => ({ ...customer, now: customer.pieces[0], last: customer.pieces[1], diff: customer.pieces[0] - customer.pieces[1] }));
@@ -32472,7 +32513,9 @@ function IkYearCompare({ range, setRange, presets, withRetour, country, search, 
   const monthRows = months.map((month) => ({ month, now: sum((customer) => customer.months?.[month]?.[0] || 0), last: sum((customer) => customer.months?.[month]?.[1] || 0) }));
   const monthMax = Math.max(1, ...monthRows.flatMap((row) => [row.now, row.last]));
   const groupTotals = {};
-  for (const customer of customers) for (const [key, [now, last]] of Object.entries(groupsOf(customer))) {
+  // A month in focus: its own load, the same customer filters.
+  const groupSource = focusMonth && monthData ? (monthData.customers || []).filter(keepCustomer) : customers;
+  for (const customer of groupSource) for (const [key, [now, last]] of Object.entries(groupsOf(customer))) {
     const entry = groupTotals[key] || (groupTotals[key] = [0, 0]);
     entry[0] += now;
     entry[1] += last;
@@ -32481,7 +32524,13 @@ function IkYearCompare({ range, setRange, presets, withRetour, country, search, 
     .sort((left, right) => Math.max(right.now, right.last) - Math.max(left.now, left.last));
   const groupMax = Math.max(1, ...groupRows.flatMap((row) => [row.now, row.last]));
   const stored = data?.sales_lines;
-  const covered = (from, to) => Boolean(stored?.first_date && stored.first_date <= from && stored.last_date >= to);
+  // A few days' slack at both ends (1 January, a Sunday: no sales), and
+  // never past today.
+  const shiftDay = (iso, days) => { const date = new Date(`${iso}T12:00:00Z`); date.setUTCDate(date.getUTCDate() + days); return date.toISOString().slice(0, 10); };
+  const covered = (from, to) => {
+    const end = to > localDateIso() ? localDateIso() : to;
+    return Boolean(stored?.first_date && stored.first_date <= shiftDay(from, 7) && stored.last_date >= shiftDay(end, -7));
+  };
   const head = (key, label, extra = "") => (
     <th className={extra} aria-sort={sort.key === key ? (sort.dir < 0 ? "descending" : "ascending") : "none"}>
       <button type="button" className="link-button" onClick={() => setSort((current) => ({ key, dir: current.key === key ? -current.dir : key === "name" || key === "land" || key === "diff" || key === "pct" ? 1 : -1 }))}>
@@ -32527,8 +32576,9 @@ function IkYearCompare({ range, setRange, presets, withRetour, country, search, 
                 <thead><tr><th>Month</th><th className="num">This period</th><th className="num">Last year</th><th className="num">Change</th><th aria-label="Bars" /></tr></thead>
                 <tbody>
                   {monthRows.map((row) => (
-                    <tr key={row.month}>
-                      <td>{ikMonthLabel(row.month)} <span className="muted">vs {ikMonthLabel(ikMonthShift(row.month, -12))}</span></td>
+                    <tr key={row.month} className={`clickable-row${focusMonth === row.month ? " selected-row" : ""}`} onClick={() => setFocusMonth(focusMonth === row.month ? "" : row.month)}
+                      title={focusMonth === row.month ? "Click again: the whole period in the group table" : "Click: the group table shows this month only"} aria-pressed={focusMonth === row.month}>
+                      <td>{focusMonth === row.month ? "▶ " : ""}{ikMonthLabel(row.month)} <span className="muted">vs {ikMonthLabel(ikMonthShift(row.month, -12))}</span></td>
                       <td className="num">{ikPieces(row.now)}</td><td className="num muted">{ikPieces(row.last)}</td>
                       <td className="num"><IkYoyDelta now={row.now} last={row.last} /></td>
                       <td className="ik-yoy-barcell"><IkYoyBars now={row.now} last={row.last} max={monthMax} /></td>
@@ -32538,8 +32588,11 @@ function IkYearCompare({ range, setRange, presets, withRetour, country, search, 
               </table>
             </div>
             <div>
-              <h4>Per {hoofd ? "Hoofdgroep" : "main group"}</h4>
-              <div className="ik-yoy-scroll">
+              <h4>
+                Per {hoofd ? "Hoofdgroep" : "main group"}
+                {focusMonth ? <> -- <strong>{ikMonthLabel(focusMonth)} vs {ikMonthLabel(ikMonthShift(focusMonth, -12))}</strong> <button type="button" className="link-button" onClick={() => setFocusMonth("")} title="Back to the whole period">✕ whole period</button></> : <span className="muted"> -- whole period (click a month to focus)</span>}
+              </h4>
+              <div className="ik-yoy-scroll" style={focusMonth && (monthLoading || !monthData) ? { opacity: 0.4 } : undefined} aria-busy={Boolean(focusMonth && monthLoading)}>
                 <table className="data-table ik-table">
                   <thead><tr><th>Group</th><th className="num">This period</th><th className="num">Last year</th><th className="num">Change</th><th aria-label="Bars" /></tr></thead>
                   <tbody>
@@ -32556,7 +32609,20 @@ function IkYearCompare({ range, setRange, presets, withRetour, country, search, 
               </div>
             </div>
           </div>
-          <div className="ik-filter-group" role="group" aria-label="Customers" style={{ margin: "10px 0 6px" }}>
+          <div className="ik-filter-group" role="group" aria-label="Customer type" style={{ margin: "10px 0 0" }}>
+            <span className="muted" title="Connect's BW (betaalwijze) of the customer in the klant gegevens export. Click a type to leave it out of every table (kept in this browser); Bunches and Mix are our own internal accounts and are left out at first.">Customer type:</span>
+            {Object.keys(bwCounts).sort((left, right) => (left || "~").localeCompare(right || "~")).map((bw) => {
+              const hidden = hiddenBw.includes(bw);
+              return (
+                <button key={bw || "-"} type="button" className={`ik-chip${hidden ? "" : " on"}`} aria-pressed={!hidden}
+                  onClick={() => setHiddenBw(hidden ? hiddenBw.filter((item) => item !== bw) : [...hiddenBw, bw])}
+                  title={hidden ? "Left out -- click to show" : "Shown -- click to leave out"}>
+                  {hidden ? "✕ " : ""}{bw ? `${bw} · ` : ""}{IK_CUSTOMER_BW_LABELS[bw] || bw} <span className="muted">{bwCounts[bw]}</span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="ik-filter-group" role="group" aria-label="Customers" style={{ margin: "6px 0 6px" }}>
             {[["all", "All"], ["down", "▼ Buying less (-20%+)"], ["lost", "✗ Stopped"], ["up", "▲ Buying more (+20%+)"], ["new", "New"]].map(([key, label]) => (
               <button key={key} type="button" className={`ik-chip${filter === key ? " on" : ""}`} aria-pressed={filter === key} onClick={() => setFilter(key)}>{label} <span className="muted">{kinds[key].length}</span></button>
             ))}

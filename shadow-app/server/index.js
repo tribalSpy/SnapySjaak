@@ -15315,7 +15315,7 @@ async function inkoopCustomerNaming() {
     const entry = resolveInkoopCustomer(code, state.customer_map || {}) || {};
     const place = placeByCode.get(String(code).toUpperCase()) || {};
     return {
-      code, name: entry.name || "", land: entry.land || place.country || "", gebied: entry.gebied || "", bw: entry.bw || "", is_retour: Boolean(entry.is_retour),
+      code, name: entry.name || "", land: entry.land || place.country || "", gebied: entry.gebied || "", bw: entry.bw || "", type: entry.type || "", is_retour: Boolean(entry.is_retour),
       known: Boolean(entry.name), city: place.city || "", postcode: place.postcode || "", departement: place.departement || "",
     };
   };
@@ -15678,7 +15678,7 @@ async function buildInkoopCustomerYoy(range) {
     add(groups, main, year, pieces);
     if (!customers.has(code)) {
       const info = naming.customerOf(code);
-      customers.set(code, { code, name: info.name, land: info.land, city: info.city, is_retour: info.is_retour, known: info.known, pieces: pair(), months: {}, hgroups: {}, groups: {} });
+      customers.set(code, { code, name: info.name, land: info.land, city: info.city, bw: info.bw, type: info.type, is_retour: info.is_retour, known: info.known, pieces: pair(), months: {}, hgroups: {}, groups: {} });
     }
     const customer = customers.get(code);
     customer.pieces[year] += pieces;
