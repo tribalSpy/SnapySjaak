@@ -4116,6 +4116,22 @@ function UkdocsPage({ currentUser, onNavigate }) {
   const auditOverviewStats = useMemo(() => buildUkdocsAuditOverviewStats(state), [state]);
   const selectedUkdocsCustomer = customers.find((item) => item.id === shipmentDraft.customer_id) || null;
   const selectedPrintCollection = printCollections.find((item) => item.id === shipmentDraft.print_collection_id) || null;
+  // The phyto documents are picked up from Gmail by the Connect number of
+  // the PD keuring: warn before Continue / Generate when it is missing (or
+  // fewer numbers than PD forms). Not for "No phyto needed", nor when the
+  // PD keuring confirmed going on without one.
+  const shipmentConnectWarning = (() => {
+    if (!selectedPrintCollection) return "";
+    const pdType = String(selectedPrintCollection.pd_type || "").trim();
+    if (/no\s*phyto/i.test(pdType) || /^no\b/i.test(pdType)) return "";
+    if (selectedPrintCollection.no_connect_confirmed?.confirmed || selectedPrintCollection.step_plan_skips?.reference_connect) return "";
+    const connect = formatConnectReference(String(selectedPrintCollection.reference_connect || shipmentDraft.reference_connect || ""));
+    const count = ukdocsPrintSplitTokens(connect).length;
+    const forms = String(selectedPrintCollection.pd_form || "").split(/[\s,;+/&]+/).filter((part) => part && !/^(geen|none|-)$/i.test(part)).length;
+    if (!count) return "No Connect number is filled in on the PD keuring for this sending -- without it no phyto documents are picked up from Gmail. Fill it in under PD keuring (Reference connect).";
+    if (forms > 1 && count < forms) return `Only ${count} Connect number(s) for ${forms} PD forms (${selectedPrintCollection.pd_form}) on the PD keuring -- the phyto documents of the missing one(s) are not picked up from Gmail.`;
+    return "";
+  })();
   const availablePrintCollections = useMemo(
     () => printCollections.filter((item) => String(item.shipment_date || "").slice(0, 10) === shipmentLoadDate && item.collection_type !== "stock_control"),
     [printCollections, shipmentLoadDate],
@@ -5137,7 +5153,8 @@ function UkdocsPage({ currentUser, onNavigate }) {
       return false;
     }
     const extraText = extraInvoiceText ? `\nExtra part (ADM) -- factuur tracking only, not on the documents: ${extraInvoiceText}` : "";
-    return window.confirm(`Invoice number(s): ${invoiceText}${extraText}\n\nDo you want to ${actionLabel}?`);
+    const connectText = shipmentConnectWarning ? `\n\n⚠ ${shipmentConnectWarning}` : "";
+    return window.confirm(`Invoice number(s): ${invoiceText}${extraText}${connectText}\n\nDo you want to ${actionLabel}?`);
   }
 
   const extraUploadedCount = Object.values(shipmentDraft.extra_uploaded_files || {}).filter((item) => item?.file_name).length;
@@ -5290,6 +5307,7 @@ function UkdocsPage({ currentUser, onNavigate }) {
                 </details>
               </div>
               {selectedPrintCollection && <div className="notice">Selected sending: {selectedPrintCollection.city_name || "-"} | connect {selectedPrintCollection.reference_connect || "-"} | hub {selectedPrintCollection.hub_code || "-"} | PD {selectedPrintCollection.pd_form || "-"}</div>}
+              {shipmentConnectWarning && <div className="notice danger" role="alert">⚠ {shipmentConnectWarning}</div>}
 
               <div className="ukdocs-upload-grid">
             {UKDOCS_CATEGORY_DEFINITIONS.map((category) => {
