@@ -295,6 +295,7 @@ import {
   hideTaskSources,
 } from "./tasks.js";
 import { createCampaignRoutes, runCampaignDeadlineTasks } from "./campaigns.js";
+import { createSalesRoutes, createSalesPublicRoutes, SALES_PT_LANDS } from "./sales.js";
 import { attachRadioSocket, sendRadioCommand, getRadioStatus, RADIO_ACTIONS } from "./radio.js";
 import { createMediaRoutes, createMediaAgentRoutes, handleMediaJobResult, handleMediaJobFail, requeueStaleMediaJobs } from "./media.js";
 import { createSocialRoutes, createSocialAgentRoutes, queueDueSocialPosts, queueSocialStatsJob } from "./social.js";
@@ -1296,6 +1297,7 @@ const allPermissions = [
   // without a login.
   "methode_b:view",
   "radio:view",
+  "sales:view",
 ];
 const PERMISSIONS = {
   PHOTOS_VIEW: "photos:view",
@@ -1326,6 +1328,7 @@ const PERMISSIONS = {
   CAMPAIGN_MANAGE: "campaign:manage",
   METHODE_B_VIEW: "methode_b:view",
   RADIO_VIEW: "radio:view",
+  SALES_VIEW: "sales:view",
 };
 const roleDefaultPermissions = {
   admin: allPermissions,
@@ -8082,6 +8085,42 @@ const handleMediaAgentRoute = createMediaAgentRoutes({
     return true;
   },
 });
+
+// Sales manager (server/sales.js). The PT Connect customers come from the
+// klant gegevens (customer_map, land PT / P / PRT / PORTUGAL) with their
+// place (kept 5 minutes); emails go with the SMTP of the Fust settings.
+let salesPtCustomerCache = null;
+async function salesPtCustomers() {
+  if (salesPtCustomerCache && Date.now() - salesPtCustomerCache.at < 5 * 60 * 1000) return salesPtCustomerCache.list;
+  const [state, places] = await Promise.all([readInkoopState(), getInkoopCustomerPlaces().catch(() => [])]);
+  const placeByCode = new Map(places.map((row) => [String(row.code).toUpperCase(), row]));
+  const list = Object.entries(state.customer_map || {})
+    .filter(([, entry]) => SALES_PT_LANDS.has(String(entry?.land || "").trim().toUpperCase()) && !entry?.is_retour)
+    .map(([code, entry]) => {
+      const place = placeByCode.get(String(code).toUpperCase()) || {};
+      return { code: String(code).toUpperCase(), name: String(entry?.name || ""), city: String(place.city || ""), postcode: String(place.postcode || ""), gebied: String(entry?.gebied || "") };
+    })
+    .sort((left, right) => (left.name || left.code).localeCompare(right.name || right.code));
+  salesPtCustomerCache = { at: Date.now(), list };
+  return list;
+}
+async function sendSalesEmail({ recipients, subject, body }) {
+  const settings = await readFustSettings();
+  if (!settings?.smtp_host || !settings?.smtp_username || !settings?.smtp_password || !settings?.smtp_from) {
+    return { ok: false, reason: "SMTP is not fully configured" };
+  }
+  try {
+    await runPythonBridge(["email-send"], JSON.stringify({
+      recipients, subject, body, attachments: [],
+      smtp: { host: settings.smtp_host, port: settings.smtp_port, username: settings.smtp_username, password: settings.smtp_password, from: settings.smtp_from, starttls: settings.smtp_starttls },
+    }));
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, reason: error instanceof Error ? error.message : String(error) };
+  }
+}
+const handleSalesRoute = createSalesRoutes({ sendJson, readRequestJson, requirePermission, PERMISSIONS, ptCustomers: salesPtCustomers, sendEmail: sendSalesEmail, readUsers });
+const handleSalesPublicRoute = createSalesPublicRoutes({ sendJson, readRequestJson, sendEmail: sendSalesEmail });
 
 // Campagnes (server/campaigns.js). The Hoofdgroep of an article name comes
 // from the same mapping as Klant inzicht (kept 10 minutes); the Connect
@@ -26557,6 +26596,11 @@ async function handleApi(req, res, url) {
     return;
   }
 
+  // Sales manager: a shop's own intake form through its one-time link.
+  if (await handleSalesPublicRoute(req, res, url)) {
+    return;
+  }
+
   if (url.pathname === "/api/public/clock/scan" && req.method === "POST") {
     const body = await readRequestJson(req);
     const code = String(body.code || "").trim().toUpperCase();
@@ -27529,6 +27573,11 @@ async function handleApi(req, res, url) {
     return;
   }
   if (CAMPAIGNS_ENABLED && await handleSocialRoute(req, res, url, requestUser)) {
+    return;
+  }
+
+  // Sales manager (/api/sales...).
+  if (await handleSalesRoute(req, res, url, requestUser)) {
     return;
   }
 

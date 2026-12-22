@@ -7303,6 +7303,105 @@ const databaseMigrations = [
       updated_at timestamptz NOT NULL DEFAULT now()
     )
   `,
+  // ---- Sales manager (server/sales.js): accounts (prospects + PT Connect
+  // customers once used), intake forms (one-time shop link: only its sha256
+  // is kept), visits and follow-ups.
+  `
+    CREATE TABLE IF NOT EXISTS sales_accounts (
+      id bigserial PRIMARY KEY,
+      status text NOT NULL DEFAULT 'prospect',
+      connect_code text NOT NULL DEFAULT '',
+      name text NOT NULL DEFAULT '',
+      legal_form text NOT NULL DEFAULT '',
+      nif text NOT NULL DEFAULT '',
+      address text NOT NULL DEFAULT '',
+      postcode text NOT NULL DEFAULT '',
+      city text NOT NULL DEFAULT '',
+      district text NOT NULL DEFAULT '',
+      country text NOT NULL DEFAULT 'PT',
+      phone text NOT NULL DEFAULT '',
+      mobile text NOT NULL DEFAULT '',
+      email text NOT NULL DEFAULT '',
+      website text NOT NULL DEFAULT '',
+      contact_name text NOT NULL DEFAULT '',
+      contact_position text NOT NULL DEFAULT '',
+      owner text NOT NULL DEFAULT '',
+      salesman text NOT NULL DEFAULT '',
+      notes text NOT NULL DEFAULT '',
+      created_by text NOT NULL DEFAULT '',
+      created_at timestamptz NOT NULL DEFAULT now(),
+      updated_at timestamptz NOT NULL DEFAULT now()
+    )
+  `,
+  "CREATE INDEX IF NOT EXISTS sales_accounts_code_idx ON sales_accounts (upper(connect_code))",
+  `
+    CREATE TABLE IF NOT EXISTS sales_intakes (
+      id bigserial PRIMARY KEY,
+      account_id bigint REFERENCES sales_accounts(id) ON DELETE SET NULL,
+      status text NOT NULL DEFAULT 'draft',
+      data jsonb NOT NULL DEFAULT '{}'::jsonb,
+      signature_png text NOT NULL DEFAULT '',
+      signed_name text NOT NULL DEFAULT '',
+      signed_position text NOT NULL DEFAULT '',
+      signed_date date,
+      authority_to_sign boolean NOT NULL DEFAULT false,
+      token_hash text NOT NULL DEFAULT '',
+      token_expires_at timestamptz,
+      sent_to_email text NOT NULL DEFAULT '',
+      submitted_at timestamptz,
+      submitted_ip text NOT NULL DEFAULT '',
+      approved_by text NOT NULL DEFAULT '',
+      approved_at timestamptz,
+      review_note text NOT NULL DEFAULT '',
+      created_by text NOT NULL DEFAULT '',
+      created_at timestamptz NOT NULL DEFAULT now(),
+      updated_at timestamptz NOT NULL DEFAULT now()
+    )
+  `,
+  "CREATE INDEX IF NOT EXISTS sales_intakes_token_idx ON sales_intakes (token_hash) WHERE token_hash <> ''",
+  `
+    CREATE TABLE IF NOT EXISTS sales_visits (
+      id bigserial PRIMARY KEY,
+      account_id bigint NOT NULL REFERENCES sales_accounts(id) ON DELETE CASCADE,
+      planned_date date NOT NULL,
+      planned_time text NOT NULL DEFAULT '',
+      salesman text NOT NULL DEFAULT '',
+      purpose text NOT NULL DEFAULT '',
+      status text NOT NULL DEFAULT 'planned',
+      report text NOT NULL DEFAULT '',
+      outcome text NOT NULL DEFAULT '',
+      done_at timestamptz,
+      created_by text NOT NULL DEFAULT '',
+      created_at timestamptz NOT NULL DEFAULT now(),
+      updated_at timestamptz NOT NULL DEFAULT now()
+    )
+  `,
+  "CREATE INDEX IF NOT EXISTS sales_visits_date_idx ON sales_visits (planned_date)",
+  "CREATE INDEX IF NOT EXISTS sales_visits_account_idx ON sales_visits (account_id)",
+  `
+    CREATE TABLE IF NOT EXISTS sales_followups (
+      id bigserial PRIMARY KEY,
+      account_id bigint NOT NULL REFERENCES sales_accounts(id) ON DELETE CASCADE,
+      visit_id bigint REFERENCES sales_visits(id) ON DELETE SET NULL,
+      due_date date,
+      assigned_to text NOT NULL DEFAULT '',
+      text text NOT NULL DEFAULT '',
+      task_id bigint,
+      done_at timestamptz,
+      done_by text NOT NULL DEFAULT '',
+      created_by text NOT NULL DEFAULT '',
+      created_at timestamptz NOT NULL DEFAULT now()
+    )
+  `,
+  "CREATE INDEX IF NOT EXISTS sales_followups_account_idx ON sales_followups (account_id)",
+  `
+    CREATE TABLE IF NOT EXISTS sales_settings (
+      key text PRIMARY KEY,
+      value jsonb NOT NULL DEFAULT '{}'::jsonb,
+      updated_by text NOT NULL DEFAULT '',
+      updated_at timestamptz NOT NULL DEFAULT now()
+    )
+  `,
   // ---- Campagnes media (server/media.js) -- made on the BEAST PC.
   `
     CREATE TABLE IF NOT EXISTS media_themes (

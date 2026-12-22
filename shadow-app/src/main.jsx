@@ -6,6 +6,7 @@ import { FRANCE_DEPARTEMENTS, FRANCE_REGIONS, FRANCE_VIEWBOX } from "./france-de
 import "./styles.css";
 import CampaignsPage from "./CampaignsPage.jsx";
 import RadioPage from "./RadioPage.jsx";
+import SalesManagerPage, { PublicIntakePage } from "./SalesManagerPage.jsx";
 
 // Night mode (the lamp, top right): kept per browser, set before the first
 // paint so a page never flashes white. The colours come from styles.css
@@ -88,6 +89,8 @@ const PERMISSIONS = {
   METHODE_B_VIEW: "methode_b:view",
   // Radio & Alarm: the warehouse laptop's radio, timer, alarms, emergency.
   RADIO_VIEW: "radio:view",
+  // Sales manager (Portugal first): visits, follow-ups, intake forms.
+  SALES_VIEW: "sales:view",
 };
 const ALL_PERMISSIONS = Object.values(PERMISSIONS);
 const DEFAULT_PERMISSIONS_BY_ROLE = {
@@ -114,6 +117,7 @@ const PAGE_DEFINITIONS = [
   { key: "pdstepplan", label: "PD Step Plan", permission: PERMISSIONS.PD_KEURING_VIEW },
   { key: "inkoop", label: "Inkoop Controle", permission: PERMISSIONS.INKOOP_VIEW },
   { key: "campaigns", label: "Campagnes", permission: PERMISSIONS.CAMPAIGN_VIEW },
+  { key: "sales", label: "Sales manager", permission: PERMISSIONS.SALES_VIEW },
   { key: "clock", label: "Inklokken", permission: PERMISSIONS.CLOCK_VIEW },
   { key: "radio", label: "Radio & Alarm", permission: PERMISSIONS.RADIO_VIEW },
   { key: "users", label: "Users", permission: PERMISSIONS.USERS_MANAGE },
@@ -292,6 +296,11 @@ function pageHeading(page) {
       return {
         title: "Radio & Alarm",
         caption: "",
+      };
+    case "sales":
+      return {
+        title: "Sales manager",
+        caption: "Portugal: shop visits and their reports, follow-ups, and new-account intake forms (in the app or by a link the shop fills in itself).",
       };
     case "shelfcount":
       return {
@@ -13237,6 +13246,8 @@ function App() {
   const publicClockMode = normalizedPathname === "/inklokken";
   // The hall TV: no login, like /inklokken.
   const methodBMode = normalizedPathname === "/methode-b" || normalizedPathname === "/method-b";
+  // A shop's own intake form (Sales manager): no login, the token is the key.
+  const intakeToken = (rawPathname.match(/^\/intake\/([A-Za-z0-9_-]{20,100})\/?$/) || [])[1] || "";
   const [page, setPage] = useState("dashboard");
   // Pages the PD Step Plan sent you to show a bar back to the plan.
   const [fromStepPlan, setFromStepPlan] = useState(false);
@@ -13287,7 +13298,7 @@ function App() {
   const syncRunning = syncStatus?.state === "running";
 
   useEffect(() => {
-    if (publicClockMode || methodBMode) {
+    if (publicClockMode || methodBMode || intakeToken) {
       setAuth({ loading: false, user: null, setupRequired: false });
       return;
     }
@@ -13306,7 +13317,7 @@ function App() {
         }
       })
       .catch(() => setAuth({ loading: false, user: null, setupRequired: false }));
-  }, [publicClockMode, methodBMode]);
+  }, [publicClockMode, methodBMode, intakeToken]);
 
   useEffect(() => {
     if (!dateWasManuallySelected && data?.selected_date) {
@@ -13375,6 +13386,10 @@ function App() {
 
   if (methodBMode) {
     return <MethodBScreen />;
+  }
+
+  if (intakeToken) {
+    return <PublicIntakePage token={intakeToken} apiJson={apiJson} />;
   }
 
   if (publicClockMode) {
@@ -13558,6 +13573,7 @@ function App() {
         {page === "pipelinemonitor" && <UkdocsPipelineMonitorPage currentUser={auth.user} onNavigate={setPage} />}
         {page === "shelfcount" && <ShelfCountPage currentUser={auth.user} />}
         {page === "radio" && <RadioPage apiJson={apiJson} />}
+        {page === "sales" && <SalesManagerPage apiJson={apiJson} currentUser={auth.user} />}
         {page === "ericdocs" && <EricDocsPage currentUser={auth.user} />}
         {page === "pdkeuring" && <PdKeuringPage currentUser={auth.user} />}
         {page === "pdstepplan" && <PdStepPlanPage onNavigate={(next) => { setFromStepPlan(true); setPage(next); }} />}

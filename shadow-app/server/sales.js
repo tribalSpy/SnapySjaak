@@ -1,0 +1,658 @@
+// Sales manager (Portugal first): new-account intake forms (filled in the
+// app during a visit, or by the shop itself through a one-time link without
+// a login), shop visits with their reports, and follow-ups (also a task in
+// the Tasks widget). Everything lives in its own sales_* tables
+// (server/db.js); the PT Connect customers are only read (customer_map).
+// Phase 2 adds the customer database with the district map, sales history,
+// Fust uit and transport.
+import crypto from "node:crypto";
+import { dbQuery, isDatabaseEnabled } from "./db.js";
+import { createSystemTask } from "./tasks.js";
+
+export const SALES_ACCOUNT_STATUSES = ["prospect", "active", "lost"];
+export const SALES_INTAKE_STATUSES = ["draft", "sent", "submitted", "approved", "rejected"];
+export const SALES_VISIT_STATUSES = ["planned", "done", "cancelled"];
+export const SALES_PT_LANDS = new Set(["PT", "P", "PRT", "PORTUGAL"]);
+const INTAKE_LINK_DAYS = 14;
+
+// The form's fields (all text) -- anything else in a posted form is dropped.
+export const SALES_INTAKE_FIELDS = [
+  "legal_form", "company_name", "trading_name", "nif", "address", "postcode", "city", "district",
+  "owner", "contact_name", "contact_position", "phone", "mobile", "email", "website",
+  "iban", "bic", "payment_method", "notes",
+];
+
+function text(value, max = 500) {
+  return String(value ?? "").trim().slice(0, max);
+}
+function isoDay(value) {
+  const day = text(value, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : "";
+}
+function hhmm(value) {
+  const time = text(value, 5);
+  return /^\d{2}:\d{2}$/.test(time) ? time : "";
+}
+function id(value) {
+  const number = Number(value);
+  return Number.isInteger(number) && number > 0 ? number : 0;
+}
+export function hashIntakeToken(token) {
+  return crypto.createHash("sha256").update(String(token || "")).digest("hex");
+}
+
+// ---- Checks (also used by the page) ---------------------------------------
+// Portuguese NIF: 9 digits, the last a mod-11 check digit.
+export function validPtNif(value) {
+  const digits = String(value || "").replace(/\s+/g, "");
+  if (!/^\d{9}$/.test(digits)) return false;
+  let sum = 0;
+  for (let index = 0; index < 8; index += 1) sum += Number(digits[index]) * (9 - index);
+  const rest = 11 - (sum % 11);
+  return (rest >= 10 ? 0 : rest) === Number(digits[8]);
+}
+// IBAN: mod 97 = 1.
+export function validIban(value) {
+  const iban = String(value || "").replace(/\s+/g, "").toUpperCase();
+  if (!/^[A-Z]{2}\d{2}[A-Z0-9]{10,30}$/.test(iban)) return false;
+  const moved = `${iban.slice(4)}${iban.slice(0, 4)}`.replace(/[A-Z]/g, (letter) => String(letter.charCodeAt(0) - 55));
+  let rest = 0;
+  for (const digit of moved) rest = (rest * 10 + Number(digit)) % 97;
+  return rest === 1;
+}
+
+function cleanIntakeData(source) {
+  const data = {};
+  for (const key of SALES_INTAKE_FIELDS) data[key] = text(source?.[key], key === "notes" || key === "address" ? 1000 : 200);
+  data.nif = data.nif.replace(/\s+/g, "");
+  data.iban = data.iban.replace(/\s+/g, "").toUpperCase();
+  data.bic = data.bic.replace(/\s+/g, "").toUpperCase();
+  return data;
+}
+
+// A signature: a small PNG data URL (the canvas drawing), else empty.
+function cleanSignature(value) {
+  const signature = String(value || "");
+  return /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(signature) && signature.length < 250000 ? signature : "";
+}
+
+// What a submitted form still lacks (the shop sees it before it can send).
+export function intakeProblems(data, signature, signedName) {
+  const problems = [];
+  if (!data.company_name) problems.push("company name");
+  if (!validPtNif(data.nif)) problems.push("a valid NIF (9 digits)");
+  if (!data.address || !/^\d{4}-\d{3}$/.test(data.postcode) || !data.city) problems.push("address, postcode (0000-000) and city");
+  if (!data.contact_name) problems.push("contact person");
+  if (!data.email.includes("@")) problems.push("email address");
+  if (data.iban && !validIban(data.iban)) problems.push("a valid IBAN (or leave it empty)");
+  if (!signature) problems.push("signature");
+  if (!signedName) problems.push("the name of who signs");
+  return problems;
+}
+
+// ---- Rows -----------------------------------------------------------------
+function accountRow(row) {
+  return row ? { ...row, id: Number(row.id) } : null;
+}
+function intakeRow(row, { withSignature = false } = {}) {
+  if (!row) return null;
+  const out = { ...row, id: Number(row.id), account_id: row.account_id ? Number(row.account_id) : null, has_signature: Boolean(row.signature_png) };
+  delete out.token_hash;
+  if (!withSignature) delete out.signature_png;
+  return out;
+}
+function visitRow(row) {
+  return row ? { ...row, id: Number(row.id), account_id: Number(row.account_id) } : null;
+}
+function followupRow(row) {
+  if (!row) return null;
+  const done = Boolean(row.done_at) || row.task_status === "done";
+  return { ...row, id: Number(row.id), account_id: Number(row.account_id), visit_id: row.visit_id ? Number(row.visit_id) : null, done };
+}
+
+const ACCOUNT_COLUMNS = ["status", "connect_code", "name", "legal_form", "nif", "address", "postcode", "city", "district", "phone", "mobile", "email",
+  "website", "contact_name", "contact_position", "owner", "salesman", "notes"];
+function cleanAccount(source, current = {}) {
+  const out = {};
+  for (const key of ACCOUNT_COLUMNS) {
+    const value = source?.[key] === undefined ? current[key] : source[key];
+    out[key] = text(value, key === "notes" || key === "address" ? 2000 : 200);
+  }
+  out.status = SALES_ACCOUNT_STATUSES.includes(out.status) ? out.status : "prospect";
+  out.connect_code = out.connect_code.toUpperCase();
+  return out;
+}
+
+// ---- Settings -------------------------------------------------------------
+function normalizeSettings(value) {
+  const source = value && typeof value === "object" ? value : {};
+  return {
+    seller_name: text(source.seller_name, 200) || "Sjaak van der Vijver B.V.",
+    seller_address: text(source.seller_address, 400) || "Jupiter 322, 2675 LW Honselersdijk, Netherlands",
+    seller_phone: text(source.seller_phone, 80),
+    seller_email: text(source.seller_email, 120),
+    seller_vat: text(source.seller_vat, 60),
+    bank_text: text(source.bank_text, 600),
+    logo: text(source.logo, 200) || "/logosjaak.png",
+    terms_url: text(source.terms_url, 300),
+    notify_emails: text(source.notify_emails, 600),
+  };
+}
+async function readSalesSettings() {
+  if (!isDatabaseEnabled()) return normalizeSettings(null);
+  const result = await dbQuery("SELECT value FROM sales_settings WHERE key = 'config'");
+  return normalizeSettings(result.rows[0]?.value);
+}
+async function writeSalesSettings(value, by) {
+  const normalized = normalizeSettings(value);
+  await dbQuery(
+    `INSERT INTO sales_settings (key, value, updated_by, updated_at) VALUES ('config', $1, $2, now())
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = now()`,
+    [JSON.stringify(normalized), by || ""],
+  );
+  return normalized;
+}
+// What the shop sees of our settings (no notification addresses).
+function publicSettings(settings) {
+  const { notify_emails: _hidden, ...rest } = settings;
+  return rest;
+}
+
+// ---- Accounts -------------------------------------------------------------
+async function insertAccount(fields, by) {
+  const clean = cleanAccount(fields);
+  const result = await dbQuery(
+    `INSERT INTO sales_accounts (${ACCOUNT_COLUMNS.join(", ")}, created_by)
+     VALUES (${ACCOUNT_COLUMNS.map((_, index) => `$${index + 1}`).join(", ")}, $${ACCOUNT_COLUMNS.length + 1}) RETURNING *`,
+    [...ACCOUNT_COLUMNS.map((key) => clean[key]), by || ""],
+  );
+  return accountRow(result.rows[0]);
+}
+async function updateAccount(accountId, fields) {
+  const current = (await dbQuery("SELECT * FROM sales_accounts WHERE id = $1", [accountId])).rows[0];
+  if (!current) return null;
+  const clean = cleanAccount(fields, current);
+  const result = await dbQuery(
+    `UPDATE sales_accounts SET ${ACCOUNT_COLUMNS.map((key, index) => `${key} = $${index + 2}`).join(", ")}, updated_at = now() WHERE id = $1 RETURNING *`,
+    [accountId, ...ACCOUNT_COLUMNS.map((key) => clean[key])],
+  );
+  return accountRow(result.rows[0]);
+}
+// A PT Connect customer gets its account row the first time it is used.
+async function accountForConnectCode(code, ptCustomers, by) {
+  const key = text(code, 40).toUpperCase();
+  if (!key) return null;
+  const existing = (await dbQuery("SELECT * FROM sales_accounts WHERE upper(connect_code) = $1 ORDER BY id LIMIT 1", [key])).rows[0];
+  if (existing) return accountRow(existing);
+  const customer = (await ptCustomers()).find((entry) => entry.code === key);
+  if (!customer) return null;
+  return insertAccount({ status: "active", connect_code: key, name: customer.name || key, city: customer.city, postcode: customer.postcode }, by);
+}
+
+// ---- Follow-up tasks (best effort) -----------------------------------------
+async function taskForFollowup(followup, accountName, by) {
+  if (!followup.assigned_to) return null;
+  try {
+    const row = await createSystemTask({
+      assignee_user: followup.assigned_to,
+      title: `Sales follow-up: ${accountName} -- ${followup.text.slice(0, 120)}`,
+      body: followup.text,
+      due_date: followup.due_date || null,
+      priority: "normal",
+      source: "sales",
+      source_key: `sales-followup:${followup.id}`,
+      link: { page: "sales", tab: "followups", followup_id: followup.id },
+      created_by: by || "system",
+    });
+    if (row?.id) await dbQuery("UPDATE sales_followups SET task_id = $2 WHERE id = $1", [followup.id, row.id]);
+    return row;
+  } catch (error) {
+    console.error("Sales follow-up task not made:", error?.message || error);
+    return null;
+  }
+}
+async function closeFollowupTask(taskId, by) {
+  if (!taskId) return;
+  try {
+    await dbQuery("UPDATE app_tasks SET status = 'done', done_by = $2, done_at = now(), updated_at = now() WHERE id = $1 AND status IN ('open', 'in_progress')", [taskId, by || ""]);
+  } catch (error) {
+    console.error("Sales follow-up task not closed:", error?.message || error);
+  }
+}
+
+// ---- Emails ----------------------------------------------------------------
+function recipientsOf(textValue) {
+  return [...new Set(String(textValue || "").split(/[\s,;]+/).map((entry) => entry.trim().toLowerCase()).filter((entry) => entry.includes("@")))];
+}
+function linkBase(req) {
+  const proto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim() || (req.socket?.encrypted ? "https" : "http");
+  const host = String(req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0].trim();
+  return host ? `${proto}://${host}` : "";
+}
+
+// ---------------------------------------------------------------------------
+// HTTP (logged in)
+
+export function createSalesRoutes({ sendJson, readRequestJson, requirePermission, PERMISSIONS, ptCustomers, sendEmail, readUsers }) {
+  return async function handleSalesRoute(req, res, url, requestUser) {
+    const pathname = url.pathname;
+    if (pathname !== "/api/sales" && !pathname.startsWith("/api/sales/")) return false;
+    if (!requirePermission(res, requestUser, PERMISSIONS.SALES_VIEW)) return true;
+    if (!isDatabaseEnabled()) {
+      sendJson(res, 503, { error: "The sales manager needs the database" });
+      return true;
+    }
+    const by = requestUser.username;
+    const method = req.method;
+    let match;
+    try {
+      // ---- Settings + lists for the page
+      if (pathname === "/api/sales/settings") {
+        if (method === "GET") {
+          const users = (await readUsers()).map((user) => user.username).sort();
+          sendJson(res, 200, { settings: await readSalesSettings(), users, statuses: { account: SALES_ACCOUNT_STATUSES, intake: SALES_INTAKE_STATUSES, visit: SALES_VISIT_STATUSES } });
+          return true;
+        }
+        if (method === "PUT") {
+          sendJson(res, 200, { settings: await writeSalesSettings(await readRequestJson(req), by) });
+          return true;
+        }
+      }
+
+      // ---- Accounts (prospects + PT Connect customers to pick from)
+      if (pathname === "/api/sales/accounts" && method === "GET") {
+        const [rows, customers] = await Promise.all([
+          dbQuery(`SELECT a.*,
+              (SELECT max(planned_date) FROM sales_visits v WHERE v.account_id = a.id AND v.status = 'done') AS last_visit,
+              (SELECT min(planned_date) FROM sales_visits v WHERE v.account_id = a.id AND v.status = 'planned') AS next_visit,
+              (SELECT count(*)::int FROM sales_followups f LEFT JOIN app_tasks t ON t.id = f.task_id WHERE f.account_id = a.id AND f.done_at IS NULL AND COALESCE(t.status, '') <> 'done') AS open_followups
+            FROM sales_accounts a ORDER BY a.name`),
+          ptCustomers(),
+        ]);
+        const linked = new Set(rows.rows.map((row) => String(row.connect_code || "").toUpperCase()).filter(Boolean));
+        sendJson(res, 200, { accounts: rows.rows.map(accountRow), connect_customers: customers.filter((customer) => !linked.has(customer.code)) });
+        return true;
+      }
+      if (pathname === "/api/sales/accounts" && method === "POST") {
+        const body = await readRequestJson(req);
+        const account = body?.connect_code && !body?.name
+          ? await accountForConnectCode(body.connect_code, ptCustomers, by)
+          : await insertAccount(body, by);
+        if (!account) {
+          sendJson(res, 400, { error: "Give a name (or a PT Connect customer code)" });
+          return true;
+        }
+        sendJson(res, 200, { account });
+        return true;
+      }
+      if ((match = pathname.match(/^\/api\/sales\/accounts\/(\d+)$/))) {
+        const accountId = id(match[1]);
+        if (method === "GET") {
+          const [account, visits, followups, intakes] = await Promise.all([
+            dbQuery("SELECT * FROM sales_accounts WHERE id = $1", [accountId]),
+            dbQuery("SELECT * FROM sales_visits WHERE account_id = $1 ORDER BY planned_date DESC, planned_time DESC", [accountId]),
+            dbQuery("SELECT f.*, t.status AS task_status FROM sales_followups f LEFT JOIN app_tasks t ON t.id = f.task_id WHERE f.account_id = $1 ORDER BY f.due_date NULLS LAST, f.id", [accountId]),
+            dbQuery("SELECT * FROM sales_intakes WHERE account_id = $1 ORDER BY id DESC", [accountId]),
+          ]);
+          if (!account.rows[0]) {
+            sendJson(res, 404, { error: "No such account" });
+            return true;
+          }
+          sendJson(res, 200, { account: accountRow(account.rows[0]), visits: visits.rows.map(visitRow), followups: followups.rows.map(followupRow), intakes: intakes.rows.map((row) => intakeRow(row)) });
+          return true;
+        }
+        if (method === "PATCH") {
+          const account = await updateAccount(accountId, await readRequestJson(req));
+          sendJson(res, account ? 200 : 404, account ? { account } : { error: "No such account" });
+          return true;
+        }
+      }
+
+      // ---- Visits
+      if (pathname === "/api/sales/visits" && method === "GET") {
+        const from = isoDay(url.searchParams.get("from"));
+        const to = isoDay(url.searchParams.get("to"));
+        const salesman = text(url.searchParams.get("salesman"), 80);
+        const params = [];
+        const where = [];
+        if (from) { params.push(from); where.push(`v.planned_date >= $${params.length}`); }
+        if (to) { params.push(to); where.push(`v.planned_date <= $${params.length}`); }
+        if (salesman) { params.push(salesman); where.push(`v.salesman = $${params.length}`); }
+        const rows = await dbQuery(
+          `SELECT v.*, a.name AS account_name, a.city AS account_city, a.connect_code AS account_code, a.status AS account_status
+           FROM sales_visits v JOIN sales_accounts a ON a.id = v.account_id ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+           ORDER BY v.planned_date, v.planned_time, v.id LIMIT 2000`,
+          params,
+        );
+        sendJson(res, 200, { visits: rows.rows.map(visitRow) });
+        return true;
+      }
+      if (pathname === "/api/sales/visits" && method === "POST") {
+        const body = await readRequestJson(req);
+        let accountId = id(body?.account_id);
+        if (!accountId && body?.connect_code) accountId = (await accountForConnectCode(body.connect_code, ptCustomers, by))?.id || 0;
+        const day = isoDay(body?.planned_date);
+        if (!accountId || !day) {
+          sendJson(res, 400, { error: "Pick a customer and a date" });
+          return true;
+        }
+        const result = await dbQuery(
+          `INSERT INTO sales_visits (account_id, planned_date, planned_time, salesman, purpose, status, created_by)
+           VALUES ($1, $2, $3, $4, $5, 'planned', $6) RETURNING *`,
+          [accountId, day, hhmm(body?.planned_time), text(body?.salesman, 80) || by, text(body?.purpose, 1000), by],
+        );
+        sendJson(res, 200, { visit: visitRow(result.rows[0]) });
+        return true;
+      }
+      if ((match = pathname.match(/^\/api\/sales\/visits\/(\d+)$/)) && method === "PATCH") {
+        const visitId = id(match[1]);
+        const body = await readRequestJson(req);
+        const current = (await dbQuery("SELECT * FROM sales_visits WHERE id = $1", [visitId])).rows[0];
+        if (!current) {
+          sendJson(res, 404, { error: "No such visit" });
+          return true;
+        }
+        const pick = (key, clean) => (body?.[key] === undefined ? current[key] : clean(body[key]));
+        const status = SALES_VISIT_STATUSES.includes(body?.status) ? body.status : current.status;
+        const result = await dbQuery(
+          `UPDATE sales_visits SET planned_date = $2, planned_time = $3, salesman = $4, purpose = $5, status = $6, report = $7, outcome = $8,
+             done_at = CASE WHEN $6 = 'done' AND done_at IS NULL THEN now() WHEN $6 <> 'done' THEN NULL ELSE done_at END, updated_at = now()
+           WHERE id = $1 RETURNING *`,
+          [visitId, pick("planned_date", isoDay) || current.planned_date, pick("planned_time", hhmm), pick("salesman", (value) => text(value, 80)),
+            pick("purpose", (value) => text(value, 1000)), status, pick("report", (value) => text(value, 8000)), pick("outcome", (value) => text(value, 200))],
+        );
+        sendJson(res, 200, { visit: visitRow(result.rows[0]) });
+        return true;
+      }
+
+      // ---- Follow-ups
+      if (pathname === "/api/sales/followups" && method === "GET") {
+        const assigned = text(url.searchParams.get("assigned_to"), 80);
+        const params = [];
+        let where = "";
+        if (assigned) { params.push(assigned); where = "WHERE f.assigned_to = $1"; }
+        const rows = await dbQuery(
+          `SELECT f.*, t.status AS task_status, a.name AS account_name, a.city AS account_city
+           FROM sales_followups f JOIN sales_accounts a ON a.id = f.account_id LEFT JOIN app_tasks t ON t.id = f.task_id ${where}
+           ORDER BY (f.done_at IS NOT NULL OR COALESCE(t.status, '') = 'done'), f.due_date NULLS LAST, f.id DESC LIMIT 2000`,
+          params,
+        );
+        sendJson(res, 200, { followups: rows.rows.map(followupRow) });
+        return true;
+      }
+      if (pathname === "/api/sales/followups" && method === "POST") {
+        const body = await readRequestJson(req);
+        const accountId = id(body?.account_id);
+        const note = text(body?.text, 2000);
+        if (!accountId || !note) {
+          sendJson(res, 400, { error: "A follow-up needs a customer and what to do" });
+          return true;
+        }
+        const result = await dbQuery(
+          `INSERT INTO sales_followups (account_id, visit_id, due_date, assigned_to, text, created_by) VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
+          [accountId, id(body?.visit_id) || null, isoDay(body?.due_date) || null, text(body?.assigned_to, 80), note, by],
+        );
+        const followup = followupRow(result.rows[0]);
+        const account = (await dbQuery("SELECT name FROM sales_accounts WHERE id = $1", [accountId])).rows[0];
+        await taskForFollowup(followup, account?.name || "customer", by);
+        sendJson(res, 200, { followup });
+        return true;
+      }
+      if ((match = pathname.match(/^\/api\/sales\/followups\/(\d+)$/)) && method === "PATCH") {
+        const followupId = id(match[1]);
+        const body = await readRequestJson(req);
+        const current = (await dbQuery("SELECT * FROM sales_followups WHERE id = $1", [followupId])).rows[0];
+        if (!current) {
+          sendJson(res, 404, { error: "No such follow-up" });
+          return true;
+        }
+        const done = body?.done === true;
+        const reopen = body?.done === false;
+        const result = await dbQuery(
+          `UPDATE sales_followups SET due_date = $2, text = $3,
+             done_at = CASE WHEN $4 THEN COALESCE(done_at, now()) WHEN $5 THEN NULL ELSE done_at END,
+             done_by = CASE WHEN $4 THEN $6 WHEN $5 THEN '' ELSE done_by END
+           WHERE id = $1 RETURNING *`,
+          [followupId, body?.due_date === undefined ? current.due_date : isoDay(body.due_date) || null, body?.text === undefined ? current.text : text(body.text, 2000) || current.text, done, reopen, by],
+        );
+        if (done) await closeFollowupTask(current.task_id, by);
+        sendJson(res, 200, { followup: followupRow(result.rows[0]) });
+        return true;
+      }
+
+      // ---- Intakes
+      if (pathname === "/api/sales/intakes" && method === "GET") {
+        const rows = await dbQuery(
+          `SELECT i.*, a.name AS account_name FROM sales_intakes i LEFT JOIN sales_accounts a ON a.id = i.account_id ORDER BY i.id DESC LIMIT 1000`,
+        );
+        sendJson(res, 200, { intakes: rows.rows.map((row) => intakeRow(row)) });
+        return true;
+      }
+      if (pathname === "/api/sales/intakes" && method === "POST") {
+        const body = await readRequestJson(req, 600 * 1024);
+        const data = cleanIntakeData(body?.data);
+        const signature = cleanSignature(body?.signature_png);
+        const submit = body?.submit === true;
+        const signedName = text(body?.signed_name, 120);
+        if (submit) {
+          const problems = intakeProblems(data, signature, signedName);
+          if (problems.length) {
+            sendJson(res, 400, { error: `Still needed: ${problems.join(", ")}` });
+            return true;
+          }
+        }
+        const result = await dbQuery(
+          `INSERT INTO sales_intakes (account_id, status, data, signature_png, signed_name, signed_position, signed_date, authority_to_sign, submitted_at, created_by)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, ${submit ? "now()" : "NULL"}, $9) RETURNING *`,
+          [id(body?.account_id) || null, submit ? "submitted" : "draft", JSON.stringify(data), signature, signedName, text(body?.signed_position, 120),
+            isoDay(body?.signed_date) || null, body?.authority_to_sign === true, by],
+        );
+        sendJson(res, 200, { intake: intakeRow(result.rows[0], { withSignature: true }) });
+        return true;
+      }
+      if ((match = pathname.match(/^\/api\/sales\/intakes\/(\d+)$/))) {
+        const intakeId = id(match[1]);
+        const current = (await dbQuery("SELECT * FROM sales_intakes WHERE id = $1", [intakeId])).rows[0];
+        if (!current) {
+          sendJson(res, 404, { error: "No such intake" });
+          return true;
+        }
+        if (method === "GET") {
+          sendJson(res, 200, { intake: intakeRow(current, { withSignature: true }) });
+          return true;
+        }
+        if (method === "PATCH") {
+          if (["approved", "rejected"].includes(current.status)) {
+            sendJson(res, 409, { error: "This intake is closed" });
+            return true;
+          }
+          const body = await readRequestJson(req, 600 * 1024);
+          const data = body?.data ? cleanIntakeData(body.data) : current.data;
+          const signature = body?.signature_png === undefined ? current.signature_png : cleanSignature(body.signature_png);
+          const signedName = body?.signed_name === undefined ? current.signed_name : text(body.signed_name, 120);
+          const submit = body?.submit === true;
+          if (submit) {
+            const problems = intakeProblems(data, signature, signedName);
+            if (problems.length) {
+              sendJson(res, 400, { error: `Still needed: ${problems.join(", ")}` });
+              return true;
+            }
+          }
+          const result = await dbQuery(
+            `UPDATE sales_intakes SET data = $2, signature_png = $3, signed_name = $4, signed_position = $5, signed_date = $6, authority_to_sign = $7,
+               account_id = $8, status = CASE WHEN $9 THEN 'submitted' ELSE status END, submitted_at = CASE WHEN $9 THEN now() ELSE submitted_at END, updated_at = now()
+             WHERE id = $1 RETURNING *`,
+            [intakeId, JSON.stringify(data), signature, signedName, body?.signed_position === undefined ? current.signed_position : text(body.signed_position, 120),
+              body?.signed_date === undefined ? current.signed_date : isoDay(body.signed_date) || null,
+              body?.authority_to_sign === undefined ? current.authority_to_sign : body.authority_to_sign === true,
+              body?.account_id === undefined ? current.account_id : id(body.account_id) || null, submit],
+          );
+          sendJson(res, 200, { intake: intakeRow(result.rows[0], { withSignature: true }) });
+          return true;
+        }
+      }
+      // A one-time link for the shop, emailed (or only shown, without an address).
+      if ((match = pathname.match(/^\/api\/sales\/intakes\/(\d+)\/send$/)) && method === "POST") {
+        const intakeId = id(match[1]);
+        const body = await readRequestJson(req);
+        const current = (await dbQuery("SELECT * FROM sales_intakes WHERE id = $1", [intakeId])).rows[0];
+        if (!current || ["submitted", "approved", "rejected"].includes(current.status)) {
+          sendJson(res, 409, { error: "Only a draft or a sent intake can get a new link" });
+          return true;
+        }
+        const email = text(body?.email, 160).toLowerCase();
+        const token = crypto.randomBytes(32).toString("base64url");
+        const expires = new Date(Date.now() + INTAKE_LINK_DAYS * 24 * 60 * 60 * 1000).toISOString();
+        await dbQuery(
+          "UPDATE sales_intakes SET token_hash = $2, token_expires_at = $3, sent_to_email = $4, status = 'sent', updated_at = now() WHERE id = $1",
+          [intakeId, hashIntakeToken(token), expires, email],
+        );
+        const link = `${linkBase(req)}/intake/${token}`;
+        let emailed = false;
+        let emailError = "";
+        if (email.includes("@")) {
+          const settings = await readSalesSettings();
+          const result = await sendEmail({
+            recipients: [email],
+            subject: `${settings.seller_name} -- Pedido de abertura de conta / Account application`,
+            body: [
+              "Olá,",
+              "",
+              `Para abrir a sua conta com ${settings.seller_name}, preencha e assine o formulário neste link (válido ${INTAKE_LINK_DAYS} dias):`,
+              link,
+              "",
+              `To open your account with ${settings.seller_name}, please fill in and sign the form at the link above (valid ${INTAKE_LINK_DAYS} days).`,
+              "",
+              settings.seller_name,
+              [settings.seller_phone, settings.seller_email].filter(Boolean).join(" · "),
+            ].join("\n"),
+          });
+          emailed = result.ok;
+          emailError = result.ok ? "" : result.reason || "not sent";
+        }
+        console.log(`Sales intake ${intakeId}: link made by ${by}${email ? ` for ${email}` : ""}${emailed ? " (emailed)" : ""}`);
+        sendJson(res, 200, { link, expires_at: expires, emailed, email_error: emailError });
+        return true;
+      }
+      // Approve: the form becomes (or updates) the shop's account.
+      if ((match = pathname.match(/^\/api\/sales\/intakes\/(\d+)\/(approve|reject)$/)) && method === "POST") {
+        const intakeId = id(match[1]);
+        const current = (await dbQuery("SELECT * FROM sales_intakes WHERE id = $1", [intakeId])).rows[0];
+        if (!current || current.status !== "submitted") {
+          sendJson(res, 409, { error: "Only a submitted intake can be approved or rejected" });
+          return true;
+        }
+        if (match[2] === "reject") {
+          const body = await readRequestJson(req);
+          await dbQuery("UPDATE sales_intakes SET status = 'rejected', approved_by = $2, approved_at = now(), review_note = $3, token_hash = '', updated_at = now() WHERE id = $1",
+            [intakeId, by, text(body?.note, 1000)]);
+          sendJson(res, 200, { ok: true });
+          return true;
+        }
+        const data = current.data || {};
+        const fields = {
+          name: data.trading_name || data.company_name, legal_form: data.legal_form, nif: data.nif, address: data.address, postcode: data.postcode,
+          city: data.city, district: data.district, phone: data.phone, mobile: data.mobile, email: data.email, website: data.website,
+          contact_name: data.contact_name, contact_position: data.contact_position, owner: data.owner,
+        };
+        const account = current.account_id
+          ? await updateAccount(Number(current.account_id), fields)
+          : await insertAccount({ ...fields, status: "prospect", salesman: current.created_by }, by);
+        await dbQuery("UPDATE sales_intakes SET status = 'approved', account_id = $2, approved_by = $3, approved_at = now(), token_hash = '', updated_at = now() WHERE id = $1",
+          [intakeId, account?.id || null, by]);
+        sendJson(res, 200, { account });
+        return true;
+      }
+    } catch (error) {
+      sendJson(res, 500, { error: error instanceof Error ? error.message : String(error) });
+      return true;
+    }
+    sendJson(res, 404, { error: "Unknown sales route" });
+    return true;
+  };
+}
+
+// ---------------------------------------------------------------------------
+// HTTP (no login): the shop's own form through its one-time link.
+
+const publicHits = new Map();
+function rateLimited(req) {
+  const ip = String(req.headers["x-forwarded-for"] || req.socket?.remoteAddress || "").split(",")[0].trim() || "?";
+  const now = Date.now();
+  const hits = (publicHits.get(ip) || []).filter((at) => now - at < 10 * 60 * 1000);
+  hits.push(now);
+  publicHits.set(ip, hits);
+  if (publicHits.size > 5000) publicHits.clear();
+  return { limited: hits.length > 60, ip };
+}
+
+export function createSalesPublicRoutes({ sendJson, readRequestJson, sendEmail }) {
+  return async function handleSalesPublicRoute(req, res, url) {
+    const match = url.pathname.match(/^\/api\/public\/sales-intake\/([A-Za-z0-9_-]{20,100})$/);
+    if (!match) return false;
+    const { limited, ip } = rateLimited(req);
+    if (limited) {
+      sendJson(res, 429, { error: "Too many requests -- try again in a few minutes" });
+      return true;
+    }
+    if (!isDatabaseEnabled()) {
+      sendJson(res, 503, { error: "Not available right now" });
+      return true;
+    }
+    try {
+      const row = (await dbQuery("SELECT * FROM sales_intakes WHERE token_hash = $1", [hashIntakeToken(match[1])])).rows[0];
+      const expired = row && (!row.token_expires_at || new Date(row.token_expires_at).getTime() < Date.now());
+      if (!row || expired || row.status !== "sent") {
+        const done = row && ["submitted", "approved"].includes(row.status);
+        sendJson(res, done ? 409 : 404, { error: done ? "Este formulário já foi enviado. Obrigado! / This form has already been sent. Thank you!" : "Link inválido ou expirado / This link is not valid or has expired" });
+        return true;
+      }
+      const settings = publicSettings(await readSalesSettings());
+      if (req.method === "GET") {
+        sendJson(res, 200, { settings, data: row.data || {}, signed_name: row.signed_name || "", signed_position: row.signed_position || "", expires_at: row.token_expires_at });
+        return true;
+      }
+      if (req.method === "POST") {
+        const body = await readRequestJson(req, 400 * 1024);
+        const data = cleanIntakeData(body?.data);
+        const signature = cleanSignature(body?.signature_png);
+        const signedName = text(body?.signed_name, 120);
+        const problems = intakeProblems(data, signature, signedName);
+        if (problems.length) {
+          sendJson(res, 400, { error: `Falta / Still needed: ${problems.join(", ")}` });
+          return true;
+        }
+        await dbQuery(
+          `UPDATE sales_intakes SET data = $2, signature_png = $3, signed_name = $4, signed_position = $5, signed_date = $6, authority_to_sign = $7,
+             status = 'submitted', submitted_at = now(), submitted_ip = $8, token_hash = '', updated_at = now() WHERE id = $1 AND status = 'sent'`,
+          [row.id, JSON.stringify(data), signature, signedName, text(body?.signed_position, 120), isoDay(body?.signed_date) || new Date().toISOString().slice(0, 10),
+            body?.authority_to_sign === true, ip],
+        );
+        // Tell the sales team (best effort).
+        const full = await readSalesSettings();
+        const recipients = recipientsOf(full.notify_emails);
+        if (recipients.length) {
+          sendEmail({
+            recipients,
+            subject: `New account application: ${data.trading_name || data.company_name} (${data.city})`,
+            body: [
+              `${data.company_name}${data.trading_name ? ` (${data.trading_name})` : ""} sent their account application.`,
+              `NIF ${data.nif} · ${data.address}, ${data.postcode} ${data.city}${data.district ? ` (${data.district})` : ""}`,
+              `Contact: ${data.contact_name}${data.contact_position ? `, ${data.contact_position}` : ""} · ${data.phone || data.mobile} · ${data.email}`,
+              "",
+              "Review and approve it in SnappySjaak › Sales manager › New accounts.",
+            ].join("\n"),
+          }).catch(() => {});
+        }
+        console.log(`Sales intake ${row.id}: submitted by the shop (${data.company_name})`);
+        sendJson(res, 200, { ok: true });
+        return true;
+      }
+      sendJson(res, 405, { error: "Method not allowed" });
+      return true;
+    } catch (error) {
+      sendJson(res, 500, { error: error instanceof Error ? error.message : String(error) });
+      return true;
+    }
+  };
+}

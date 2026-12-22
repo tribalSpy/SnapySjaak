@@ -6042,3 +6042,60 @@ td.ik-grower-cheap { background: rgba(0, 158, 115, 0.16); color: #3ddc97; font-w
 .ik-yoy-bars > i { display: block; height: 5px; border-radius: 0 3px 3px 0; min-width: 1px; }
 .ik-yoy-barcell { width: 28%; }
 .ik-yoy-detail > td { background: var(--ik-track, rgba(0,0,0,0.03)); }
+
+/* Sales manager (SalesManagerPage.jsx) */
+.sm-page { display: flex; flex-direction: column; gap: 10px; }
+.sm-tab { display: flex; flex-direction: column; gap: 10px; }
+.sm-plan, .sm-followup-add { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.sm-picker { display: inline-flex; flex-direction: column; gap: 4px; min-width: 260px; }
+.sm-picker select { min-width: 260px; }
+.sm-week-bar { align-items: center; }
+.sm-week { display: grid; grid-template-columns: repeat(7, minmax(120px, 1fr)); gap: 6px; }
+.sm-day { border: 1px solid var(--ik-track, rgba(127,127,127,0.25)); border-radius: 6px; padding: 6px; min-height: 90px; display: flex; flex-direction: column; gap: 4px; }
+.sm-day.today { border-color: #2a78d6; }
+.sm-day-head { font-size: 0.8rem; font-weight: 600; }
+.sm-visit { display: flex; flex-direction: column; align-items: flex-start; text-align: left; padding: 4px 6px; border-radius: 4px; border: 1px solid rgba(42,120,214,0.4); background: rgba(42,120,214,0.08); cursor: pointer; }
+.sm-visit small { opacity: 0.75; }
+.sm-visit.done { border-color: rgba(21,128,61,0.5); background: rgba(21,128,61,0.08); }
+.sm-visit.cancelled { opacity: 0.5; text-decoration: line-through; }
+.sm-editor { border: 1px solid var(--ik-track, rgba(127,127,127,0.3)); border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+.sm-editor-head { display: flex; gap: 8px; align-items: baseline; }
+.sm-editor-head .link-button { margin-left: auto; }
+.sm-wide { grid-column: 1 / -1; }
+.sm-status { display: inline-block; padding: 0 6px; border-radius: 8px; font-size: 0.75rem; background: rgba(127,127,127,0.15); }
+.sm-status.submitted, .sm-status.planned, .sm-status.prospect { background: rgba(42,120,214,0.18); }
+.sm-status.approved, .sm-status.done, .sm-status.active { background: rgba(21,128,61,0.18); }
+.sm-status.rejected, .sm-status.cancelled, .sm-status.lost { background: rgba(185,28,28,0.15); }
+.sm-history { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+.sm-history-row { padding: 3px 0; border-bottom: 1px solid rgba(127,127,127,0.15); }
+.sm-link-box { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; }
+.sm-link-box label { display: flex; flex-direction: column; gap: 4px; }
+.sm-inline { display: flex; gap: 6px; }
+.sm-link { width: min(520px, 100%); }
+/* The intake form (also the shop's public page) */
+.sm-intake { max-width: 860px; display: flex; flex-direction: column; gap: 10px; }
+.sm-intake-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+.sm-intake-logo { max-height: 70px; max-width: 320px; background: #fff; padding: 4px; border-radius: 4px; }
+.sm-intake-seller { display: flex; flex-direction: column; text-align: right; font-size: 0.85rem; }
+.sm-intake h3 small { display: block; font-weight: 400; opacity: 0.7; font-size: 0.8rem; }
+.sm-fieldset { border: 1px solid rgba(127,127,127,0.3); border-radius: 6px; padding: 8px 10px; }
+.sm-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px 12px; }
+.sm-grid label, .sm-grid > div { display: flex; flex-direction: column; gap: 3px; }
+.sm-bi { display: flex; flex-direction: column; line-height: 1.15; }
+.sm-bi small { opacity: 0.65; font-size: 0.72rem; }
+.sm-radio-row { display: flex; flex-wrap: wrap; gap: 8px 18px; }
+.sm-radio, .sm-check { display: flex !important; flex-direction: row !important; gap: 6px; align-items: flex-start; }
+.sm-check small { opacity: 0.7; }
+.sm-bank { white-space: pre-wrap; font-size: 0.8rem; margin: 4px 0; padding: 6px; background: rgba(127,127,127,0.1); border-radius: 4px; }
+.sm-signature { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+.sm-signature canvas { width: min(600px, 100%); height: auto; aspect-ratio: 600 / 180; border: 1px dashed rgba(127,127,127,0.6); border-radius: 4px; background: #fff; }
+.sm-public { max-width: 900px; margin: 0 auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+@media (max-width: 700px) {
+  .sm-week { grid-template-columns: 1fr; }
+  .sm-intake-seller { text-align: left; }
+}
+@media print {
+  body * { visibility: hidden; }
+  .sm-intake, .sm-intake * { visibility: visible; }
+  .sm-intake { position: absolute; left: 0; top: 0; width: 100%; color: #000; }
+}
