@@ -420,7 +420,8 @@ async function buildCustomerList({ connectCustomers, customerFigures, fresh }) {
 
 // ---- Possible customers (OpenStreetMap) ---------------------------------------
 // Around every town where we have a customer (its Connect card, or an active /
-// submitted account): the florists, garden centres and (if asked) deco shops
+// submitted account): the florists and garden centres / plant shops (deco-only
+// shops are left out: in OpenStreetMap they are mostly furniture stores)
 // within the radius, from OpenStreetMap. Each becomes an account with status
 // "lead" (a possible customer) and its place, kind and the customer it was
 // found near; found again later, only empty details are filled in (a lead
@@ -428,7 +429,7 @@ async function buildCustomerList({ connectCustomers, customerFigures, fresh }) {
 // sent out (Nominatim, to find the town) and a point + radius (Overpass) --
 // never a customer's name. One run at a time, in the background; Nominatim
 // asks for at most one request a second, Overpass for some patience.
-const LEAD_KINDS = { florist: "florist", garden_centre: "garden centre", interior_decoration: "deco" };
+const LEAD_KINDS = { florist: "florist", garden_centre: "garden centre" };
 const LEAD_HEADERS = { "User-Agent": "SnappySjaak-sales/1.0 (internal sales tool)", Accept: "application/json" };
 const OVERPASS_URLS = ["https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter"];
 // A name that is only the kind of shop says nothing about which shop it is.

@@ -1215,10 +1215,10 @@ function CustomerDetail({ row, range, lastYear, onMakeAccount, onSetStatus, onOp
   );
 }
 
-// Find possible customers: florists / garden centres / deco shops within a
+// Find possible customers: florists / garden centres / plant shops within a
 // radius of our customers' towns, from OpenStreetMap (runs on the server;
 // they are saved as accounts with status "possible customer").
-const LEAD_KIND_OPTIONS = [["florist", "Florists"], ["garden_centre", "Garden centres / plant shops"], ["interior_decoration", "Deco shops (many are furniture stores)"]];
+const LEAD_KIND_OPTIONS = [["florist", "Florists"], ["garden_centre", "Garden centres / plant shops"]];
 function LeadFinder({ apiJson, setError, setMessage, onClose, onDone }) {
   const [radius, setRadius] = useState(30);
   const [kinds, setKinds] = useState(["florist", "garden_centre"]);
