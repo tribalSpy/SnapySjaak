@@ -131,3 +131,18 @@ export const PT_ES_BORDER = [
   [41.67, -6.25], [41.45, -6.40], [41.05, -6.90], [40.80, -6.85], [40.35, -6.85], [40.05, -6.95], [39.66, -7.53], [39.40, -7.30],
   [39.05, -7.00], [38.88, -7.15], [38.45, -7.30], [38.20, -6.95], [37.95, -7.25], [37.55, -7.50], [37.20, -7.40],
 ];
+
+// The district (PT) / province (ES) whose capital is nearest to a point --
+// for a possible customer from OpenStreetMap that has no postcode.
+export function nearestArea(country, lat, lon) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+  const places = country === "ES"
+    ? ES_PROVINCES.map(([code, name, placeLat, placeLon]) => ({ key: `ES-${code}`, name, lat: placeLat, lon: placeLon }))
+    : Object.entries(PT_DISTRICT_PLACES).map(([name, [placeLat, placeLon]]) => ({ key: `PT-${name}`, name, lat: placeLat, lon: placeLon }));
+  let best = null;
+  for (const place of places) {
+    const distance = (place.lat - lat) ** 2 + ((place.lon - lon) * Math.cos((lat * Math.PI) / 180)) ** 2;
+    if (!best || distance < best.distance) best = { ...place, distance };
+  }
+  return best ? { country, key: best.key, name: best.name, lat: best.lat, lon: best.lon, how: "position" } : null;
+}

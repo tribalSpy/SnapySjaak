@@ -7334,6 +7334,27 @@ const databaseMigrations = [
     )
   `,
   "CREATE INDEX IF NOT EXISTS sales_accounts_code_idx ON sales_accounts (upper(connect_code))",
+  // Possible customers found online (OpenStreetMap) near our customers:
+  // status 'lead', where they are, what kind of shop, and the customer they
+  // were found near. source_ref = "osm:node/123" (one account per shop).
+  "ALTER TABLE sales_accounts ADD COLUMN IF NOT EXISTS lat double precision",
+  "ALTER TABLE sales_accounts ADD COLUMN IF NOT EXISTS lon double precision",
+  "ALTER TABLE sales_accounts ADD COLUMN IF NOT EXISTS source text NOT NULL DEFAULT ''",
+  "ALTER TABLE sales_accounts ADD COLUMN IF NOT EXISTS source_ref text NOT NULL DEFAULT ''",
+  "ALTER TABLE sales_accounts ADD COLUMN IF NOT EXISTS shop_kind text NOT NULL DEFAULT ''",
+  "ALTER TABLE sales_accounts ADD COLUMN IF NOT EXISTS near_customer text NOT NULL DEFAULT ''",
+  "ALTER TABLE sales_accounts ADD COLUMN IF NOT EXISTS near_km real",
+  "CREATE UNIQUE INDEX IF NOT EXISTS sales_accounts_source_ref_idx ON sales_accounts (source_ref) WHERE source_ref <> ''",
+  // Where a customer's town is (Nominatim), so each town is looked up once.
+  `
+    CREATE TABLE IF NOT EXISTS sales_geo_cache (
+      key text PRIMARY KEY,
+      lat double precision,
+      lon double precision,
+      label text NOT NULL DEFAULT '',
+      looked_up_at timestamptz NOT NULL DEFAULT now()
+    )
+  `,
   `
     CREATE TABLE IF NOT EXISTS sales_intakes (
       id bigserial PRIMARY KEY,

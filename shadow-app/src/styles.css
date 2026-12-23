@@ -6162,3 +6162,8 @@ td.ik-grower-cheap { background: rgba(0, 158, 115, 0.16); color: #3ddc97; font-w
   .sm-intake, .sm-intake * { visibility: visible; }
   .sm-intake { position: absolute; left: 0; top: 0; width: 100%; color: #000; }
 }
+/* Possible customers (OpenStreetMap) on the sales maps */
+.sm-map-lead { fill: #a855f7; stroke: rgba(255,255,255,0.85); stroke-width: 0.8; cursor: pointer; opacity: 0.85; }
+.sm-map-lead:hover { opacity: 1; stroke-width: 1.6; }
+.sm-key.lead { background: #a855f7; width: 8px; height: 8px; }
+.sm-status.lead { background: rgba(168,85,247,0.2); }

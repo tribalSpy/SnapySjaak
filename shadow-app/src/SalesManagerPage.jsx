@@ -4,7 +4,7 @@
 // light accounts list and the settings. Server: server/sales.js.
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { PT_DISTRICTS, ptDistrictForPostcode, validIban, validPtNif } from "./pt-districts.js";
-import { IBERIA_ISLANDS, IBERIA_OUTLINE, PT_ES_BORDER, locateCustomer } from "./iberia-geo.js";
+import { IBERIA_ISLANDS, IBERIA_OUTLINE, PT_ES_BORDER, locateCustomer, nearestArea } from "./iberia-geo.js";
 
 const TABS = [
   ["dashboard", "Dashboard"],
@@ -407,6 +407,7 @@ function DashboardTab({ apiJson, currentUser, meta, setError, chooseTab }) {
   const [followups, setFollowups] = useState([]);
   const [span, setSpan] = useState("week");
   const [who, setWho] = useState("");
+  const [showLeads, setShowLeads] = useState(true);
   const today = localIso();
   const monday = mondayOf(today);
   const sunday = addDays(monday, 6);
@@ -435,6 +436,7 @@ function DashboardTab({ apiJson, currentUser, meta, setError, chooseTab }) {
     const connect = list.filter((row) => !row.account_only);
     const buying = connect.filter((row) => row.value > 0);
     const statusCount = (status) => list.filter((row) => (row.members.some((member) => member.sales?.status === status))).length;
+    const leads = list.filter((row) => row.status === "lead" && row.lead && Number.isFinite(row.lead.lat));
     return (
       <div className="sm-dash-country" key={country}>
         <div className="sm-dash-country-head">
@@ -449,7 +451,14 @@ function DashboardTab({ apiJson, currentUser, meta, setError, chooseTab }) {
           <div><strong>{statusCount("prospect")}</strong><span>prospects</span></div>
           <div className={statusCount("submitted") ? "warn" : ""}><strong>{statusCount("submitted")}</strong><span>waiting for control</span></div>
         </div>
-        <IberiaCustomerMap areas={[...areasOf(list).values()]} frame={country} compact hint="Hover a bubble for the area" />
+        <IberiaCustomerMap
+          areas={[...areasOf(list).values()]}
+          leads={showLeads ? leads.map((row) => ({ key: row.key, lat: row.lead.lat, lon: row.lead.lon, name: row.name, kind: row.lead.kind, km: row.lead.km, near: row.lead.near })) : []}
+          frame={country} compact hint="Hover a bubble for the area" />
+        <div className="sm-map-caption">
+          <span><i className="sm-key buying" /> buying</span> <span><i className="sm-key pending" /> waiting for control</span> <span><i className="sm-key" /> not buying</span>
+          {" "}<button type="button" className="link-button" onClick={() => chooseTab("customers")}><i className="sm-key lead" /> {leads.length} possible customers</button>
+        </div>
       </div>
     );
   };
@@ -470,6 +479,7 @@ function DashboardTab({ apiJson, currentUser, meta, setError, chooseTab }) {
         <div className="ik-filter-group">
           <button type="button" className={`ik-chip${span === "today" ? " on" : ""}`} onClick={() => setSpan("today")}>Today</button>
           <button type="button" className={`ik-chip${span === "week" ? " on" : ""}`} onClick={() => setSpan("week")}>This week</button>
+          <label className="sm-check"><input type="checkbox" checked={showLeads} onChange={(event) => setShowLeads(event.target.checked)} /> Possible customers on the maps</label>
           <select value={who} onChange={(event) => setWho(event.target.value)} aria-label="Whose planning">
             <option value="">Everyone</option>
             {currentUser?.username && <option value={currentUser.username}>Mine</option>}
@@ -920,17 +930,19 @@ function groupCustomers(customers, perCompany) {
         hgroups.set(name, entry);
       }
     }
-    const located = members.map((member) => locateCustomer(member)).find(Boolean) || null;
+    const located = members.map((member) => locateCustomer(member) || (member.lead ? nearestArea(member.country, member.lead.lat, member.lead.lon) : null)).find(Boolean) || null;
     const salesOf = members.map((member) => member.sales).filter(Boolean);
     const visits = salesOf.map((entry) => dayOnly(entry.last_visit)).filter(Boolean).sort();
     const nexts = salesOf.map((entry) => dayOnly(entry.next_visit)).filter(Boolean).sort();
     const card = members.find((member) => member.card)?.card || null;
     const accountStatuses = salesOf.map((entry) => entry.status);
-    const status = accountStatuses.includes("submitted") ? "submitted"
+    const status = members.every((member) => member.account_only) && accountStatuses[0] === "lead" ? "lead"
+      : accountStatuses.includes("submitted") ? "submitted"
       : members.some((member) => !member.account_only) ? (value > 0 ? "buying" : "customer")
         : accountStatuses[0] || "prospect";
     return {
       status,
+      lead: members.find((member) => member.lead)?.lead || null,
       account_only: members.every((member) => member.account_only),
       key,
       members,
@@ -992,7 +1004,7 @@ function mapProjector(frame) {
 // Areas: { key, name, country, lat, lon, value, count, buying, pending, prospects, names }.
 // Blue = bought in the period, amber ring = a signed form waiting for the
 // financial control, grey = no purchases yet (prospects, quiet customers).
-function IberiaCustomerMap({ areas, selected, onSelect, frame = "all", compact = false, hint = "Click a bubble to filter the table." }) {
+function IberiaCustomerMap({ areas, leads = [], onLead, selected, onSelect, frame = "all", compact = false, hint = "Click a bubble to filter the table." }) {
   const [hover, setHover] = useState(null);
   const map = mapProjector(MAP_FRAMES[frame] || MAP_FRAMES.all);
   const scaleUp = compact && frame === "PT" ? 0.55 : 1;
@@ -1012,6 +1024,14 @@ function IberiaCustomerMap({ areas, selected, onSelect, frame = "all", compact =
       <path d={map.ring(IBERIA_OUTLINE)} className="sm-map-land" />
       {IBERIA_ISLANDS.map((ring, index) => <path key={index} d={map.ring(ring)} className="sm-map-land" />)}
       <path d={map.ring(PT_ES_BORDER, false)} className="sm-map-border" />
+      {leads.filter((lead) => map.inside(lead.lat, lead.lon)).map((lead) => {
+        const [x, y] = map.project(lead.lat, lead.lon);
+        return (
+          <circle key={lead.key} cx={x} cy={y} r={compact ? 2.6 : 3.4} className="sm-map-lead" onClick={() => onLead?.(lead.key)}>
+            <title>{`${lead.name} · ${lead.kind || "shop"}${lead.km !== null && lead.km !== undefined ? ` · ${lead.km} km from ${lead.near}` : ""}`}</title>
+          </circle>
+        );
+      })}
       {[...onMap].sort((left, right) => right.value - left.value).map((area) => {
         const [x, y] = map.project(area.lat, area.lon);
         const r = radius(area);
@@ -1044,6 +1064,7 @@ function IberiaCustomerMap({ areas, selected, onSelect, frame = "all", compact =
           <span><i className="sm-key buying" /> bought in the period</span>
           <span><i className="sm-key pending" /> signed form, waiting for the financial control</span>
           <span><i className="sm-key" /> no purchases yet</span>
+          {leads.length > 0 && <span><i className="sm-key lead" /> possible customer ({leads.length}, OpenStreetMap)</span>}
           <span className="muted">Size = purchase value. {hint}</span>
         </div>
         {shown ? (
@@ -1070,7 +1091,7 @@ function IberiaCustomerMap({ areas, selected, onSelect, frame = "all", compact =
 function areasOf(rows) {
   const areaMap = new Map();
   for (const row of rows) {
-    if (!row.place) continue;
+    if (!row.place || row.status === "lead") continue;
     const entry = areaMap.get(row.place.key) || { ...row.place, value: 0, count: 0, buying: false, pending: 0, prospects: 0, names: [] };
     entry.value += row.value;
     entry.count += 1;
@@ -1101,7 +1122,7 @@ function MonthBars({ months, range }) {
   );
 }
 
-function CustomerDetail({ row, range, lastYear, onMakeAccount, onOpenAccounts, onClose }) {
+function CustomerDetail({ row, range, lastYear, onMakeAccount, onSetStatus, onOpenAccounts, onClose }) {
   const change = yoyChange(row.yoy);
   return (
     <div className="sm-cust-detail">
@@ -1149,6 +1170,18 @@ function CustomerDetail({ row, range, lastYear, onMakeAccount, onOpenAccounts, o
               <dt>Payment term</dt><dd>{row.card.payment_term || "—"}{row.card.currency ? ` · ${row.card.currency}` : ""}</dd>
               {row.card.notes?.length > 0 && <><dt>Remarks</dt><dd>{row.card.notes.join(" ")}</dd></>}
             </dl>
+          ) : row.lead ? (
+            <dl className="sm-card">
+              <dt>Kind</dt><dd>{row.lead.kind || "shop"} <span className="muted">(OpenStreetMap)</span></dd>
+              <dt>Address</dt><dd>{[row.members[0].address, `${row.postcode} ${row.city}`.trim()].filter(Boolean).join(", ") || "not in OpenStreetMap"}{" "}
+                {Number.isFinite(row.lead.lat) && <a href={`https://www.google.com/maps/search/?api=1&query=${row.lead.lat},${row.lead.lon}`} target="_blank" rel="noreferrer">Google Maps ↗</a>}</dd>
+              <dt>Area</dt><dd>{row.place ? row.place.name : "—"}</dd>
+              <dt>Near</dt><dd>{row.lead.near}{row.lead.km !== null ? ` · ${row.lead.km} km` : ""}</dd>
+              {row.members[0].phone && <><dt>Phone</dt><dd>{row.members[0].phone}</dd></>}
+              {row.members[0].email && <><dt>Email</dt><dd>{row.members[0].email}</dd></>}
+              {row.lead.website && <><dt>Website</dt><dd><a href={/^https?:/i.test(row.lead.website) ? row.lead.website : `https://${row.lead.website}`} target="_blank" rel="noreferrer">{row.lead.website}</a></dd></>}
+              {row.lead.notes && <><dt>Notes</dt><dd>{row.lead.notes}</dd></>}
+            </dl>
           ) : row.account_only ? (
             <dl className="sm-card">
               <dt>Address</dt><dd>{row.members[0].address}<br />{row.postcode} {row.city}</dd>
@@ -1166,6 +1199,12 @@ function CustomerDetail({ row, range, lastYear, onMakeAccount, onOpenAccounts, o
               {row.sales.open_followups ? ` · ${row.sales.open_followups} open follow-up${row.sales.open_followups === 1 ? "" : "s"}` : ""}
               {row.sales.salesman ? ` · ${row.sales.salesman}` : ""}
               {" "}<button type="button" className="link-button" onClick={onOpenAccounts}>Open in Accounts</button>
+              {row.status === "lead" && (
+                <span className="row-actions">
+                  <button type="button" className="primary" onClick={() => onSetStatus(row, "prospect")}>Make prospect</button>
+                  <button type="button" onClick={() => onSetStatus(row, "lost")}>Not interesting</button>
+                </span>
+              )}
             </p>
           ) : (
             <p className="muted">No sales account yet. {row.codes[0] && <button type="button" onClick={() => onMakeAccount(row.codes[0])}>Make account</button>}</p>
@@ -1176,10 +1215,86 @@ function CustomerDetail({ row, range, lastYear, onMakeAccount, onOpenAccounts, o
   );
 }
 
-const STATUS_LABEL = { buying: "buying", customer: "customer", submitted: "waiting for control", prospect: "prospect", active: "active", lost: "lost" };
+// Find possible customers: florists / garden centres / deco shops within a
+// radius of our customers' towns, from OpenStreetMap (runs on the server;
+// they are saved as accounts with status "possible customer").
+const LEAD_KIND_OPTIONS = [["florist", "Florists"], ["garden_centre", "Garden centres / plant shops"], ["interior_decoration", "Deco shops (many are furniture stores)"]];
+function LeadFinder({ apiJson, setError, setMessage, onClose, onDone }) {
+  const [radius, setRadius] = useState(30);
+  const [kinds, setKinds] = useState(["florist", "garden_centre"]);
+  const [countries, setCountries] = useState(["PT", "ES"]);
+  const [status, setStatus] = useState(null);
+  const wasRunning = useRef(false);
+  const handlers = useRef({ setError, setMessage, onDone });
+  handlers.current = { setError, setMessage, onDone };
+  const poll = useCallback(() => apiJson("/api/sales/leads/search").then((payload) => {
+    const { setError, setMessage, onDone } = handlers.current;
+    setStatus(payload);
+    if (wasRunning.current && !payload.job?.running) {
+      wasRunning.current = false;
+      const job = payload.job || {};
+      if (job.error) setError(`Search stopped: ${job.error}`);
+      else setMessage(`Possible customers: ${job.added} new, ${job.updated} already known (updated), around ${job.centres} places.${job.problems?.length ? ` Not everything worked: ${job.problems.slice(0, 4).join("; ")}` : ""}`);
+      onDone();
+    }
+    if (payload.job?.running) wasRunning.current = true;
+    return payload;
+  }).catch((loadError) => handlers.current.setError(loadError.message)), [apiJson]);
+  useEffect(() => { poll(); }, [poll]);
+  useEffect(() => {
+    if (!status?.job?.running) return undefined;
+    const timer = setInterval(poll, 3000);
+    return () => clearInterval(timer);
+  }, [status?.job?.running, poll]);
+  const toggle = (list, setList, key) => setList(list.includes(key) ? list.filter((entry) => entry !== key) : [...list, key]);
+  async function start() {
+    try {
+      const payload = await apiJson("/api/sales/leads/search", { method: "POST", body: JSON.stringify({ radius_km: Number(radius), kinds, countries }) });
+      wasRunning.current = true;
+      setStatus((current) => ({ ...(current || {}), job: payload.job }));
+    } catch (startError) {
+      setError(startError.message);
+    }
+  }
+  const job = status?.job;
+  const running = Boolean(job?.running);
+  return (
+    <div className="sm-cust-detail">
+      <div className="sm-cust-head">
+        <div>
+          <h3>Find possible customers</h3>
+          <div className="muted">Shops near the towns of our customers, from OpenStreetMap. Saved as accounts with status "possible customer" -- make one a prospect and plan a visit. Found again later, nothing you changed is overwritten.</div>
+        </div>
+        <button type="button" className="link-button" onClick={onClose}>✕</button>
+      </div>
+      <div className="sm-plan">
+        <label className="sm-check">Radius <input type="number" min={2} max={50} value={radius} onChange={(event) => setRadius(event.target.value)} style={{ width: 70 }} disabled={running} /> km</label>
+        {LEAD_KIND_OPTIONS.map(([key, label]) => (
+          <label key={key} className="sm-check"><input type="checkbox" checked={kinds.includes(key)} onChange={() => toggle(kinds, setKinds, key)} disabled={running} /> {label}</label>
+        ))}
+        {["PT", "ES"].map((key) => (
+          <label key={key} className="sm-check"><input type="checkbox" checked={countries.includes(key)} onChange={() => toggle(countries, setCountries, key)} disabled={running} /> {COUNTRY_LABEL[key]}</label>
+        ))}
+        <button type="button" className="primary" onClick={start} disabled={running || !kinds.length || !countries.length}>{running ? "Searching…" : "Search"}</button>
+      </div>
+      {job && (job.running || job.finished_at) && (
+        <div className="muted">
+          {job.step}{job.running ? "…" : ""}
+          {job.towns ? ` · towns ${job.towns_done}/${job.towns}` : ""}
+          {job.centres ? ` · searched ${job.centres_done}/${job.centres}` : ""}
+          {job.found ? ` · ${job.found} shops found` : ""}
+          {!job.running && job.finished_at ? ` · last run ${shortDay(job.finished_at)} by ${job.by}: ${job.added} new, ${job.updated} updated` : ""}
+        </div>
+      )}
+      {status?.leads && <div className="muted">In the database now: {Object.entries(status.leads).map(([key, amount]) => `${amount} ${COUNTRY_LABEL[key] || key}`).join(", ") || "none"}. Data © OpenStreetMap contributors.</div>}
+    </div>
+  );
+}
+
+const STATUS_LABEL = { lead: "possible customer", buying: "buying", customer: "customer", submitted: "waiting for control", prospect: "prospect", active: "active", lost: "lost" };
 const CUSTOMER_SORTS = {
   name: (row) => row.name.toLowerCase(),
-  status: (row) => ["submitted", "buying", "customer", "active", "prospect", "lost"].indexOf(row.status),
+  status: (row) => ["submitted", "buying", "customer", "active", "prospect", "lead", "lost"].indexOf(row.status),
   area: (row) => `${row.country}${row.place?.name || "~"}`,
   value: (row) => row.value,
   pieces: (row) => row.pieces,
@@ -1200,6 +1315,10 @@ function CustomersTab({ apiJson, setError, setMessage, reloadAccounts, chooseTab
   const [sort, setSort] = useState({ key: "value", dir: -1 });
   const [openKey, setOpenKey] = useState("");
   const [uploading, setUploading] = useState(false);
+  // Customers + accounts / possible customers (OpenStreetMap) / everything.
+  const [show, setShow] = useState("customers");
+  const [leadsOnMap, setLeadsOnMap] = useState(true);
+  const [finder, setFinder] = useState(null);
   const fileRef = useRef(null);
   const load = useCallback((fresh = false) => {
     setLoading(true);
@@ -1243,11 +1362,27 @@ function CustomersTab({ apiJson, setError, setMessage, reloadAccounts, chooseTab
     }
   }
 
+  async function setAccountStatus(row, status) {
+    try {
+      await apiJson(`/api/sales/accounts/${row.members[0].account_id}`, { method: "PATCH", body: JSON.stringify({ status }) });
+      setMessage(status === "prospect" ? `${row.name} is now a prospect -- plan a visit in Visits.` : `${row.name} marked as not interesting.`);
+      reloadAccounts();
+      await load();
+    } catch (saveError) {
+      setError(saveError.message);
+    }
+  }
+
   const customers = data?.customers || [];
   const grouped = groupCustomers(customers.filter((customer) => !customer.is_retour), perCompany);
   const words = search.toLowerCase().split(/\s+/).filter(Boolean);
-  const base = grouped
-    .filter((row) => !country || row.country === country)
+  const inCountry = grouped.filter((row) => !country || row.country === country);
+  const leadRows = inCountry.filter((row) => row.status === "lead" && row.lead);
+  const leadDots = (show !== "customers" || leadsOnMap)
+    ? leadRows.filter((row) => Number.isFinite(row.lead.lat)).map((row) => ({ key: row.key, lat: row.lead.lat, lon: row.lead.lon, name: row.name, kind: row.lead.kind, km: row.lead.km, near: row.lead.near }))
+    : [];
+  const base = inCountry
+    .filter((row) => (show === "all" ? true : show === "leads" ? row.status === "lead" : row.status !== "lead" && row.members.every((member) => member.sales?.status !== "lost" || !member.account_only)))
     .filter((row) => !onlyBuying || row.value > 0)
     .filter((row) => words.every((word) => `${row.name} ${row.name2} ${row.codes.join(" ")} ${row.city} ${row.postcode} ${row.place?.name || ""}`.toLowerCase().includes(word)));
   // The map shows what the other filters leave; a clicked area then filters the table.
@@ -1279,6 +1414,13 @@ function CustomersTab({ apiJson, setError, setMessage, reloadAccounts, chooseTab
           <button key={key || "all"} type="button" className={`ik-chip${country === key ? " on" : ""}`} onClick={() => { setCountry(key); setArea(""); }}>{key ? COUNTRY_LABEL[key] : "PT + ES"}</button>
         ))}
         <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search name, code, city, postcode, area…" />
+        <select value={show} onChange={(event) => { setShow(event.target.value); setArea(""); }} aria-label="Show">
+          <option value="customers">Customers + accounts</option>
+          <option value="leads">Possible customers ({leadRows.length})</option>
+          <option value="all">All</option>
+        </select>
+        {show === "customers" && leadRows.length > 0 && <label className="sm-check"><input type="checkbox" checked={leadsOnMap} onChange={(event) => setLeadsOnMap(event.target.checked)} /> Possible customers on the map</label>}
+        <button type="button" onClick={() => setFinder({})}>Find possible customers</button>
         <label className="sm-check"><input type="checkbox" checked={onlyBuying} onChange={(event) => setOnlyBuying(event.target.checked)} /> Only buying</label>
         <label className="sm-check"><input type="checkbox" checked={perCompany} onChange={(event) => setPerCompany(event.target.checked)} /> One row per company (same Rekening)</label>
         <button type="button" onClick={() => fileRef.current?.click()} disabled={uploading}>{uploading ? "Uploading…" : "Upload Connect customer cards"}</button>
@@ -1293,9 +1435,10 @@ function CustomersTab({ apiJson, setError, setMessage, reloadAccounts, chooseTab
         {data?.figures_error ? `Klant inzicht figures failed: ${data.figures_error}` : ""}
       </div>
       {data && !customers.length && <div className="notice">No PT / ES customers yet. Upload Connect's customer cards (klantkaart print, CSV) for Portugal and Spain.</div>}
-      {areas.length > 0 && <IberiaCustomerMap areas={areas} selected={area} onSelect={setArea} />}
+      {finder && <LeadFinder apiJson={apiJson} setError={setError} setMessage={setMessage} onClose={() => setFinder(null)} onDone={() => { load(); reloadAccounts(); setShow("leads"); }} />}
+      {(areas.length > 0 || leadDots.length > 0) && <IberiaCustomerMap areas={show === "leads" ? [] : areas} leads={leadDots} onLead={(key) => setOpenKey(key)} selected={area} onSelect={setArea} />}
       {area && <div className="notice">Showing {areaMap.get(area)?.name || area} only. <button type="button" className="link-button" onClick={() => setArea("")}>Show all</button></div>}
-      {open && <CustomerDetail key={open.key} row={open} range={data?.range} lastYear={data?.last_year} onMakeAccount={makeAccount} onOpenAccounts={() => chooseTab("accounts")} onClose={() => setOpenKey("")} />}
+      {open && <CustomerDetail key={open.key} row={open} range={data?.range} lastYear={data?.last_year} onMakeAccount={makeAccount} onSetStatus={setAccountStatus} onOpenAccounts={() => chooseTab("accounts")} onClose={() => setOpenKey("")} />}
       <div className="table-scroll">
         <table className="data-table sm-cust-table">
           <thead>
@@ -1325,7 +1468,7 @@ function CustomersTab({ apiJson, setError, setMessage, reloadAccounts, chooseTab
                   <td><span className={`sm-status ${row.status}`}>{STATUS_LABEL[row.status] || row.status}</span></td>
                   <td>
                     {row.city}{row.postcode ? ` ${row.postcode}` : ""}
-                    <div className="muted small">{row.place ? `${row.place.name}, ${row.country}` : row.country}</div>
+                    <div className="muted small">{row.place ? `${row.place.name}, ${row.country}` : row.country}{row.lead ? ` · ${row.lead.kind}${row.lead.km !== null ? `, ${row.lead.km} km from ${row.lead.near}` : ""}` : ""}</div>
                   </td>
                   <td className="num">{row.value ? euro(row.value) : "—"}</td>
                   <td className="num">{row.pieces ? count(row.pieces) : "—"}</td>
@@ -1355,7 +1498,8 @@ function CustomersTab({ apiJson, setError, setMessage, reloadAccounts, chooseTab
 // ---- Accounts ------------------------------------------------------------------
 function AccountsTab({ apiJson, accounts, reloadAccounts, setError, setMessage, meta }) {
   const [search, setSearch] = useState("");
-  const [status, setStatus] = useState("");
+  // Possible customers (OpenStreetMap) can be hundreds: hidden unless asked.
+  const [status, setStatus] = useState("!lead");
   const [openId, setOpenId] = useState(0);
   const [detail, setDetail] = useState(null);
   const [adding, setAdding] = useState(false);
@@ -1366,7 +1510,7 @@ function AccountsTab({ apiJson, accounts, reloadAccounts, setError, setMessage, 
   }, [openId, apiJson, setError]);
   const words = search.toLowerCase().split(/\s+/).filter(Boolean);
   const list = accounts.accounts
-    .filter((account) => !status || account.status === status)
+    .filter((account) => !status || (status === "!lead" ? account.status !== "lead" : account.status === status))
     .filter((account) => words.every((word) => `${account.name} ${account.city} ${account.connect_code} ${account.district}`.toLowerCase().includes(word)));
   async function add(event) {
     event.preventDefault();
@@ -1395,8 +1539,9 @@ function AccountsTab({ apiJson, accounts, reloadAccounts, setError, setMessage, 
       <div className="ik-filter-group">
         <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search name, city, code, district…" />
         <select value={status} onChange={(event) => setStatus(event.target.value)} aria-label="Status">
+          <option value="!lead">All but possible customers</option>
           <option value="">All</option>
-          {(meta.statuses?.account || []).map((entry) => <option key={entry} value={entry}>{entry}</option>)}
+          {(meta.statuses?.account || []).map((entry) => <option key={entry} value={entry}>{entry === "lead" ? "possible customer" : entry}</option>)}
         </select>
         <button type="button" onClick={() => setAdding(!adding)}>+ Prospect</button>
         <span className="muted">{accounts.accounts.length} accounts · {accounts.connect_customers.length} PT / ES Connect customers not used yet (they get an account when you plan a visit)</span>
