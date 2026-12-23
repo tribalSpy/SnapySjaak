@@ -7,6 +7,7 @@ import { PT_DISTRICTS, ptDistrictForPostcode, validIban, validPtNif } from "./pt
 import { IBERIA_ISLANDS, IBERIA_OUTLINE, PT_ES_BORDER, locateCustomer } from "./iberia-geo.js";
 
 const TABS = [
+  ["dashboard", "Dashboard"],
   ["visits", "Visits"],
   ["followups", "Follow-ups"],
   ["intakes", "New accounts"],
@@ -354,13 +355,10 @@ function pickedToBody(picked) {
 // The page
 
 export default function SalesManagerPage({ apiJson, currentUser }) {
-  const [tab, setTab] = useState(() => {
-    try { const kept = window.localStorage.getItem("sales-tab"); return TABS.some(([key]) => key === kept) ? kept : "visits"; } catch { return "visits"; }
-  });
-  const chooseTab = (next) => {
-    setTab(next);
-    try { window.localStorage.setItem("sales-tab", next); } catch { /* not kept */ }
-  };
+  // The dashboard is the home page: the page always opens on it (a task link
+  // in the widget can open another tab).
+  const [tab, setTab] = useState("dashboard");
+  const chooseTab = (next) => setTab(TABS.some(([key]) => key === next) ? next : "dashboard");
   const [meta, setMeta] = useState({ settings: null, users: [] });
   const [accounts, setAccounts] = useState({ accounts: [], connect_customers: [] });
   const [error, setError] = useState("");
@@ -388,6 +386,7 @@ export default function SalesManagerPage({ apiJson, currentUser }) {
       </div>
       {error && <div className="notice danger" role="alert">{error} <button type="button" className="link-button" onClick={() => setError("")}>✕</button></div>}
       {message && <div className="notice">{message} <button type="button" className="link-button" onClick={() => setMessage("")}>✕</button></div>}
+      {tab === "dashboard" && <DashboardTab {...shared} chooseTab={chooseTab} />}
       {tab === "visits" && <VisitsTab {...shared} />}
       {tab === "followups" && <FollowupsTab {...shared} />}
       {tab === "intakes" && <IntakesTab {...shared} />}
@@ -395,6 +394,121 @@ export default function SalesManagerPage({ apiJson, currentUser }) {
       {tab === "accounts" && <AccountsTab {...shared} />}
       {tab === "settings" && <SettingsTab {...shared} onSaved={loadMeta} />}
     </section>
+  );
+}
+
+// ---- Dashboard (the sales manager's home) ------------------------------------
+// Per country: customers, who is buying, purchase value, accounts by status and
+// the signed forms waiting for the financial control, each on a small map; and
+// what is planned today / this week: visits and follow-ups (with the overdue).
+function DashboardTab({ apiJson, currentUser, meta, setError, chooseTab }) {
+  const [data, setData] = useState(null);
+  const [visits, setVisits] = useState([]);
+  const [followups, setFollowups] = useState([]);
+  const [span, setSpan] = useState("week");
+  const [who, setWho] = useState("");
+  const today = localIso();
+  const monday = mondayOf(today);
+  const sunday = addDays(monday, 6);
+  useEffect(() => {
+    apiJson("/api/sales/customers").then(setData).catch((loadError) => setError(loadError.message));
+    apiJson("/api/sales/followups").then((payload) => setFollowups(payload.followups || [])).catch((loadError) => setError(loadError.message));
+  }, [apiJson, setError]);
+  useEffect(() => {
+    apiJson(`/api/sales/visits?${new URLSearchParams({ from: monday, to: sunday })}`).then((payload) => setVisits(payload.visits || [])).catch((loadError) => setError(loadError.message));
+  }, [apiJson, monday, sunday, setError]);
+
+  const rows = groupCustomers((data?.customers || []).filter((customer) => !customer.is_retour), true);
+  const end = span === "today" ? today : sunday;
+  const start = span === "today" ? today : monday;
+  const mine = (person) => !who || person === who;
+  const dayVisits = visits
+    .filter((visit) => visit.status !== "cancelled" && dayOnly(visit.planned_date) >= start && dayOnly(visit.planned_date) <= end && mine(visit.salesman))
+    .sort((left, right) => `${dayOnly(left.planned_date)} ${left.planned_time || ""}`.localeCompare(`${dayOnly(right.planned_date)} ${right.planned_time || ""}`));
+  const openFollowups = followups
+    .filter((row) => !row.done && mine(row.assigned_to))
+    .filter((row) => !row.due_date || dayOnly(row.due_date) <= end)
+    .sort((left, right) => (dayOnly(left.due_date) || "9999").localeCompare(dayOnly(right.due_date) || "9999"));
+  const waiting = rows.filter((row) => row.status === "submitted");
+  const countryBox = (country) => {
+    const list = rows.filter((row) => row.country === country);
+    const connect = list.filter((row) => !row.account_only);
+    const buying = connect.filter((row) => row.value > 0);
+    const statusCount = (status) => list.filter((row) => (row.members.some((member) => member.sales?.status === status))).length;
+    return (
+      <div className="sm-dash-country" key={country}>
+        <div className="sm-dash-country-head">
+          <h3>{COUNTRY_LABEL[country]}</h3>
+          <button type="button" className="link-button" onClick={() => chooseTab("customers")}>Customers ›</button>
+        </div>
+        <div className="sm-kpis">
+          <div><strong>{connect.length}</strong><span>customers</span></div>
+          <div><strong>{buying.length}</strong><span>buying</span></div>
+          <div><strong>{euro(buying.reduce((sum, row) => sum + row.value, 0))}</strong><span>purchase 12 m</span></div>
+          <div><strong>{statusCount("active")}</strong><span>active accounts</span></div>
+          <div><strong>{statusCount("prospect")}</strong><span>prospects</span></div>
+          <div className={statusCount("submitted") ? "warn" : ""}><strong>{statusCount("submitted")}</strong><span>waiting for control</span></div>
+        </div>
+        <IberiaCustomerMap areas={[...areasOf(list).values()]} frame={country} compact hint="Hover a bubble for the area" />
+      </div>
+    );
+  };
+  const visitLine = (visit) => (
+    <li key={`v${visit.id}`}>
+      <span className="sm-dash-when">{span === "week" ? `${niceDay(visit.planned_date)} ` : ""}{visit.planned_time || ""}</span>
+      <strong>{visit.account_name}</strong>
+      <span className="muted">{[visit.account_city, visit.salesman, visit.purpose, visit.status === "done" ? "done" : ""].filter(Boolean).join(" · ")}</span>
+    </li>
+  );
+  return (
+    <div className="sm-tab">
+      <div className="sm-dash-countries">
+        {countryBox("PT")}
+        {countryBox("ES")}
+      </div>
+      <div className="sm-dash-plan">
+        <div className="ik-filter-group">
+          <button type="button" className={`ik-chip${span === "today" ? " on" : ""}`} onClick={() => setSpan("today")}>Today</button>
+          <button type="button" className={`ik-chip${span === "week" ? " on" : ""}`} onClick={() => setSpan("week")}>This week</button>
+          <select value={who} onChange={(event) => setWho(event.target.value)} aria-label="Whose planning">
+            <option value="">Everyone</option>
+            {currentUser?.username && <option value={currentUser.username}>Mine</option>}
+            {(meta.users || []).filter((user) => user !== currentUser?.username).map((user) => <option key={user} value={user}>{user}</option>)}
+          </select>
+        </div>
+        <div className="sm-dash-lists">
+          <div>
+            <h4>Visits {span === "today" ? "today" : "this week"} <span className="muted">({dayVisits.length})</span> <button type="button" className="link-button" onClick={() => chooseTab("visits")}>Plan ›</button></h4>
+            {dayVisits.length ? <ul className="sm-dash-list">{dayVisits.map(visitLine)}</ul> : <p className="muted">Nothing planned.</p>}
+          </div>
+          <div>
+            <h4>Follow-ups due <span className="muted">({openFollowups.length})</span> <button type="button" className="link-button" onClick={() => chooseTab("followups")}>All ›</button></h4>
+            {openFollowups.length ? (
+              <ul className="sm-dash-list">
+                {openFollowups.slice(0, 40).map((row) => {
+                  const due = dayOnly(row.due_date);
+                  return (
+                    <li key={`f${row.id}`} className={due && due < today ? "overdue" : ""}>
+                      <span className="sm-dash-when">{due ? (due < today ? `overdue ${shortDay(due)}` : niceDay(due)) : "no date"}</span>
+                      <strong>{row.account_name}</strong>
+                      <span className="muted">{[row.text, row.assigned_to].filter(Boolean).join(" · ")}</span>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : <p className="muted">No follow-ups due.</p>}
+          </div>
+          <div>
+            <h4>Waiting for the financial control <span className="muted">({waiting.length})</span> <button type="button" className="link-button" onClick={() => chooseTab("intakes")}>New accounts ›</button></h4>
+            {waiting.length ? (
+              <ul className="sm-dash-list">
+                {waiting.map((row) => <li key={row.key}><strong>{row.name}</strong><span className="muted">{[row.city, COUNTRY_LABEL[row.country], row.sales?.salesman].filter(Boolean).join(" · ")}</span></li>)}
+              </ul>
+            ) : <p className="muted">None.</p>}
+          </div>
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -619,8 +733,11 @@ function IntakesTab({ apiJson, meta, accounts, reloadAccounts, setError, setMess
         ? await apiJson(`/api/sales/intakes/${open.id}`, { method: "PATCH", body })
         : await apiJson("/api/sales/intakes", { method: "POST", body });
       setOpen(payload.intake);
-      setMessage(submit ? "Intake signed and submitted -- approve it to make the account." : "Intake saved as draft.");
+      setMessage(submit
+        ? `Signed and submitted -- saved in Accounts and Customers as "waiting for control" (not active yet). ${payload.emailed ? "The control address got the email." : `The control email was not sent (${payload.email_error || "unknown"}).`} Activate it here once the financial control is done.`
+        : "Intake saved as draft.");
       load();
+      if (submit) reloadAccounts();
       return payload.intake;
     } catch (saveError) {
       setError(saveError.message);
@@ -644,7 +761,7 @@ function IntakesTab({ apiJson, meta, accounts, reloadAccounts, setError, setMess
     if (note === null) return;
     try {
       await apiJson(`/api/sales/intakes/${open.id}/${action}`, { method: "POST", body: JSON.stringify({ note }) });
-      setMessage(action === "approve" ? "Approved -- the account is in Accounts." : "Rejected.");
+      setMessage(action === "approve" ? "Activated -- the customer is active for purchases." : "Rejected -- its account is back to prospect.");
       setOpen(null);
       load();
       reloadAccounts();
@@ -712,9 +829,10 @@ function IntakesTab({ apiJson, meta, accounts, reloadAccounts, setError, setMess
           <div className="row-actions">
             {editable && <button type="button" onClick={() => save(false)}>Save draft</button>}
             {editable && <button type="button" className="primary" disabled={problems.length > 0} onClick={() => save(true)}>Signed -- submit</button>}
-            {open.status === "submitted" && <button type="button" className="primary" onClick={() => review("approve")}>✓ Approve (make the account)</button>}
+            {open.status === "submitted" && <span className="sm-warn">Waiting for the financial control -- the account is saved as submitted, not active.</span>}
+            {open.status === "submitted" && <button type="button" className="primary" onClick={() => { if (window.confirm("Is the financial control done? The customer becomes active for purchases.")) review("approve"); }}>✓ Activate (financial control OK)</button>}
             {open.status === "submitted" && <button type="button" onClick={() => review("reject")}>Reject</button>}
-            {open.status === "approved" && <span className="muted">Approved by {open.approved_by} {niceDay(open.approved_at)}</span>}
+            {open.status === "approved" && <span className="muted">Activated by {open.approved_by} {niceDay(open.approved_at)}</span>}
             {open.status === "rejected" && <span className="muted">Rejected by {open.approved_by}{open.review_note ? `: ${open.review_note}` : ""}</span>}
           </div>
         </div>
@@ -770,7 +888,7 @@ function fileToBase64(file) {
 function groupCustomers(customers, perCompany) {
   const groups = new Map();
   for (const customer of customers) {
-    const key = perCompany && customer.account_number ? `A${customer.account_number}` : `C${customer.code}`;
+    const key = customer.account_only ? `S${customer.account_id}` : perCompany && customer.account_number ? `A${customer.account_number}` : `C${customer.code}`;
     const group = groups.get(key) || { key, members: [] };
     group.members.push(customer);
     groups.set(key, group);
@@ -807,10 +925,16 @@ function groupCustomers(customers, perCompany) {
     const visits = salesOf.map((entry) => dayOnly(entry.last_visit)).filter(Boolean).sort();
     const nexts = salesOf.map((entry) => dayOnly(entry.next_visit)).filter(Boolean).sort();
     const card = members.find((member) => member.card)?.card || null;
+    const accountStatuses = salesOf.map((entry) => entry.status);
+    const status = accountStatuses.includes("submitted") ? "submitted"
+      : members.some((member) => !member.account_only) ? (value > 0 ? "buying" : "customer")
+        : accountStatuses[0] || "prospect";
     return {
+      status,
+      account_only: members.every((member) => member.account_only),
       key,
       members,
-      codes: members.map((member) => member.code).sort(),
+      codes: members.map((member) => member.code).filter(Boolean).sort(),
       name: card?.name || lead.name,
       name2: card?.name2 || lead.name2 || "",
       country: lead.country,
@@ -846,62 +970,92 @@ function yoyChange(yoy) {
   return { label: `${change > 0 ? "+" : ""}${Math.round(change)}%`, tone: change >= 5 ? "up" : change <= -5 ? "down" : "flat" };
 }
 
-const MAP_BOUNDS = { west: -9.8, east: 4.5, north: 44.0, south: 35.8 };
+// The map's frame: all of Iberia, or one country (the dashboard).
+const MAP_FRAMES = {
+  all: { west: -9.8, east: 4.5, north: 44.0, south: 35.8 },
+  PT: { west: -9.75, east: -6.0, north: 42.25, south: 36.85 },
+  ES: { west: -9.5, east: 4.5, north: 44.0, south: 35.9 },
+};
 const MAP_SCALE = 60;
 const MAP_COS = Math.cos((40 * Math.PI) / 180);
-function project(lat, lon) {
-  return [(lon - MAP_BOUNDS.west) * MAP_COS * MAP_SCALE, (MAP_BOUNDS.north - lat) * MAP_SCALE];
+function mapProjector(frame) {
+  const project = (lat, lon) => [(lon - frame.west) * MAP_COS * MAP_SCALE, (frame.north - lat) * MAP_SCALE];
+  return {
+    project,
+    width: (frame.east - frame.west) * MAP_COS * MAP_SCALE,
+    height: (frame.north - frame.south) * MAP_SCALE,
+    ring: (ring, close = true) => ring.map(([lat, lon], index) => `${index ? "L" : "M"}${project(lat, lon).map((value) => value.toFixed(1)).join(" ")}`).join(" ") + (close ? " Z" : ""),
+    inside: (lat, lon) => lon >= frame.west && lon <= frame.east && lat >= frame.south && lat <= frame.north,
+  };
 }
-const MAP_WIDTH = (MAP_BOUNDS.east - MAP_BOUNDS.west) * MAP_COS * MAP_SCALE;
-const MAP_HEIGHT = (MAP_BOUNDS.north - MAP_BOUNDS.south) * MAP_SCALE;
-const ringPath = (ring, close = true) => ring.map(([lat, lon], index) => `${index ? "L" : "M"}${project(lat, lon).map((value) => value.toFixed(1)).join(" ")}`).join(" ") + (close ? " Z" : "");
 
-function IberiaCustomerMap({ areas, selected, onSelect }) {
+// Areas: { key, name, country, lat, lon, value, count, buying, pending, prospects, names }.
+// Blue = bought in the period, amber ring = a signed form waiting for the
+// financial control, grey = no purchases yet (prospects, quiet customers).
+function IberiaCustomerMap({ areas, selected, onSelect, frame = "all", compact = false, hint = "Click a bubble to filter the table." }) {
   const [hover, setHover] = useState(null);
-  const onMap = areas.filter((area) => area.lon >= MAP_BOUNDS.west && area.lon <= MAP_BOUNDS.east && area.lat >= MAP_BOUNDS.south && area.lat <= MAP_BOUNDS.north);
+  const map = mapProjector(MAP_FRAMES[frame] || MAP_FRAMES.all);
+  const scaleUp = compact && frame === "PT" ? 0.55 : 1;
+  const onMap = areas.filter((area) => map.inside(area.lat, area.lon));
   const offMap = areas.filter((area) => !onMap.includes(area));
   const max = Math.max(1, ...onMap.map((area) => area.value));
-  const radius = (area) => 5 + Math.sqrt(area.value / max) * 24;
+  const radius = (area) => (5 + Math.sqrt(area.value / max) * 24) * scaleUp;
   const shown = hover ? areas.find((area) => area.key === hover) : null;
+  const describe = (area) => [
+    `${area.count} customer${area.count === 1 ? "" : "s"}`,
+    area.value ? euro(area.value) : "",
+    area.pending ? `${area.pending} waiting for control` : "",
+    area.prospects ? `${area.prospects} prospect${area.prospects === 1 ? "" : "s"}` : "",
+  ].filter(Boolean).join(" · ");
+  const svg = (
+    <svg viewBox={`0 0 ${map.width.toFixed(0)} ${map.height.toFixed(0)}`} role="img" aria-label="Customers per district (Portugal) and province (Spain), sized by purchase value">
+      <path d={map.ring(IBERIA_OUTLINE)} className="sm-map-land" />
+      {IBERIA_ISLANDS.map((ring, index) => <path key={index} d={map.ring(ring)} className="sm-map-land" />)}
+      <path d={map.ring(PT_ES_BORDER, false)} className="sm-map-border" />
+      {[...onMap].sort((left, right) => right.value - left.value).map((area) => {
+        const [x, y] = map.project(area.lat, area.lon);
+        const r = radius(area);
+        const isOn = selected === area.key;
+        return (
+          <g key={area.key} className={`sm-map-dot${area.buying ? " buying" : ""}${area.pending ? " pending" : ""}${isOn ? " on" : ""}`}
+            onMouseEnter={() => setHover(area.key)} onMouseLeave={() => setHover(null)} onClick={() => onSelect?.(isOn ? "" : area.key)}>
+            <circle cx={x} cy={y} r={r + 6 * scaleUp} style={{ fill: "transparent", stroke: "none" }} />
+            <circle cx={x} cy={y} r={r} className="sm-map-bubble" />
+            {r >= 10 * scaleUp && <text x={x} y={y + 4 * scaleUp} textAnchor="middle" style={{ fontSize: `${11 * scaleUp}px` }}>{area.count}</text>}
+            <title>{`${area.name}: ${describe(area)}`}</title>
+          </g>
+        );
+      })}
+    </svg>
+  );
+  if (compact) {
+    return (
+      <div className="sm-map compact">
+        {svg}
+        <div className="sm-map-caption">{shown ? <><strong>{shown.name}</strong> · {describe(shown)}</> : <span className="muted">{hint}</span>}</div>
+      </div>
+    );
+  }
   return (
     <div className="sm-map">
-      <svg viewBox={`0 0 ${MAP_WIDTH.toFixed(0)} ${MAP_HEIGHT.toFixed(0)}`} role="img" aria-label="Customers per district (Portugal) and province (Spain), sized by purchase value">
-        <path d={ringPath(IBERIA_OUTLINE)} className="sm-map-land" />
-        {IBERIA_ISLANDS.map((ring, index) => <path key={index} d={ringPath(ring)} className="sm-map-land" />)}
-        <path d={ringPath(PT_ES_BORDER, false)} className="sm-map-border" />
-        <text x={project(39.6, -8.6)[0]} y={project(39.6, -8.6)[1]} className="sm-map-country">PORTUGAL</text>
-        <text x={project(40.2, -3.6)[0]} y={project(40.2, -3.6)[1]} className="sm-map-country">SPAIN</text>
-        {[...onMap].sort((left, right) => right.value - left.value).map((area) => {
-          const [x, y] = project(area.lat, area.lon);
-          const r = radius(area);
-          const isOn = selected === area.key;
-          return (
-            <g key={area.key} className={`sm-map-dot${area.buying ? " buying" : ""}${isOn ? " on" : ""}`}
-              onMouseEnter={() => setHover(area.key)} onMouseLeave={() => setHover(null)} onClick={() => onSelect(isOn ? "" : area.key)}>
-              <circle cx={x} cy={y} r={r + 6} className="sm-map-hit" />
-              <circle cx={x} cy={y} r={r} />
-              {r >= 10 && <text x={x} y={y + 4} textAnchor="middle">{area.count}</text>}
-              <title>{`${area.name}: ${area.count} customer${area.count === 1 ? "" : "s"} · ${euro(area.value)}`}</title>
-            </g>
-          );
-        })}
-      </svg>
+      {svg}
       <div className="sm-map-side">
         <div className="sm-map-legend">
           <span><i className="sm-key buying" /> bought in the period</span>
-          <span><i className="sm-key" /> no purchases</span>
-          <span className="muted">Size = purchase value. Click a bubble to filter the table.</span>
+          <span><i className="sm-key pending" /> signed form, waiting for the financial control</span>
+          <span><i className="sm-key" /> no purchases yet</span>
+          <span className="muted">Size = purchase value. {hint}</span>
         </div>
         {shown ? (
           <div className="sm-map-info">
             <strong>{shown.name}</strong> <span className="muted">{COUNTRY_LABEL[shown.country]}</span>
-            <div>{shown.count} customer{shown.count === 1 ? "" : "s"} · {euro(shown.value)}</div>
+            <div>{describe(shown)}</div>
             <ul>{shown.names.slice(0, 8).map((name) => <li key={name}>{name}</li>)}</ul>
           </div>
         ) : (
           <div className="sm-map-areas">
-            {[...areas].sort((left, right) => right.value - left.value).slice(0, 12).map((area) => (
-              <button type="button" key={area.key} className={`link-button${selected === area.key ? " on" : ""}`} onClick={() => onSelect(selected === area.key ? "" : area.key)}>
+            {[...areas].sort((left, right) => right.value - left.value || right.count - left.count).slice(0, 12).map((area) => (
+              <button type="button" key={area.key} className={`link-button${selected === area.key ? " on" : ""}`} onClick={() => onSelect?.(selected === area.key ? "" : area.key)}>
                 {area.name} <span className="muted">{area.count} · {euro(area.value)}</span>
               </button>
             ))}
@@ -911,6 +1065,22 @@ function IberiaCustomerMap({ areas, selected, onSelect }) {
       </div>
     </div>
   );
+}
+// Rows (grouped customers) -> map areas.
+function areasOf(rows) {
+  const areaMap = new Map();
+  for (const row of rows) {
+    if (!row.place) continue;
+    const entry = areaMap.get(row.place.key) || { ...row.place, value: 0, count: 0, buying: false, pending: 0, prospects: 0, names: [] };
+    entry.value += row.value;
+    entry.count += 1;
+    entry.buying = entry.buying || row.value > 0;
+    if (row.status === "submitted") entry.pending += 1;
+    if (row.status === "prospect") entry.prospects += 1;
+    entry.names.push(row.name);
+    areaMap.set(row.place.key, entry);
+  }
+  return areaMap;
 }
 
 function MonthBars({ months, range }) {
@@ -939,7 +1109,8 @@ function CustomerDetail({ row, range, lastYear, onMakeAccount, onOpenAccounts, o
         <div>
           <h3>{row.name}</h3>
           {row.name2 && <div className="muted">{row.name2}</div>}
-          <div className="muted">{row.codes.join(" · ")}{row.account_number ? ` · Rekening ${row.account_number}` : ""} · {COUNTRY_LABEL[row.country]}</div>
+          <div className="muted">{row.codes.join(" · ") || "No Connect code yet"}{row.account_number ? ` · Rekening ${row.account_number}` : ""} · {COUNTRY_LABEL[row.country]} · <span className={`sm-status ${row.status}`}>{STATUS_LABEL[row.status] || row.status}</span></div>
+          {row.status === "submitted" && <div className="sm-warn">Signed form in -- not active for purchases until the financial control is done and it is activated in New accounts.</div>}
         </div>
         <button type="button" className="link-button" onClick={onClose}>✕</button>
       </div>
@@ -978,6 +1149,14 @@ function CustomerDetail({ row, range, lastYear, onMakeAccount, onOpenAccounts, o
               <dt>Payment term</dt><dd>{row.card.payment_term || "—"}{row.card.currency ? ` · ${row.card.currency}` : ""}</dd>
               {row.card.notes?.length > 0 && <><dt>Remarks</dt><dd>{row.card.notes.join(" ")}</dd></>}
             </dl>
+          ) : row.account_only ? (
+            <dl className="sm-card">
+              <dt>Address</dt><dd>{row.members[0].address}<br />{row.postcode} {row.city}</dd>
+              <dt>Area</dt><dd>{row.place ? row.place.name : "not found"}</dd>
+              {row.members[0].phone && <><dt>Phone</dt><dd>{row.members[0].phone}</dd></>}
+              {row.members[0].email && <><dt>Email</dt><dd>{row.members[0].email}</dd></>}
+              {row.name2 && <><dt>Contact</dt><dd>{row.name2}</dd></>}
+            </dl>
           ) : <p className="muted">No Connect card uploaded for this customer yet.</p>}
           <h4>Sales</h4>
           {row.sales ? (
@@ -989,7 +1168,7 @@ function CustomerDetail({ row, range, lastYear, onMakeAccount, onOpenAccounts, o
               {" "}<button type="button" className="link-button" onClick={onOpenAccounts}>Open in Accounts</button>
             </p>
           ) : (
-            <p className="muted">No sales account yet. <button type="button" onClick={() => onMakeAccount(row.codes[0])}>Make account</button></p>
+            <p className="muted">No sales account yet. {row.codes[0] && <button type="button" onClick={() => onMakeAccount(row.codes[0])}>Make account</button>}</p>
           )}
         </div>
       </div>
@@ -997,8 +1176,10 @@ function CustomerDetail({ row, range, lastYear, onMakeAccount, onOpenAccounts, o
   );
 }
 
+const STATUS_LABEL = { buying: "buying", customer: "customer", submitted: "waiting for control", prospect: "prospect", active: "active", lost: "lost" };
 const CUSTOMER_SORTS = {
   name: (row) => row.name.toLowerCase(),
+  status: (row) => ["submitted", "buying", "customer", "active", "prospect", "lost"].indexOf(row.status),
   area: (row) => `${row.country}${row.place?.name || "~"}`,
   value: (row) => row.value,
   pieces: (row) => row.pieces,
@@ -1070,16 +1251,7 @@ function CustomersTab({ apiJson, setError, setMessage, reloadAccounts, chooseTab
     .filter((row) => !onlyBuying || row.value > 0)
     .filter((row) => words.every((word) => `${row.name} ${row.name2} ${row.codes.join(" ")} ${row.city} ${row.postcode} ${row.place?.name || ""}`.toLowerCase().includes(word)));
   // The map shows what the other filters leave; a clicked area then filters the table.
-  const areaMap = new Map();
-  for (const row of base) {
-    if (!row.place) continue;
-    const entry = areaMap.get(row.place.key) || { ...row.place, value: 0, count: 0, buying: false, names: [] };
-    entry.value += row.value;
-    entry.count += 1;
-    entry.buying = entry.buying || row.value > 0;
-    entry.names.push(row.name);
-    areaMap.set(row.place.key, entry);
-  }
+  const areaMap = areasOf(base);
   const areas = [...areaMap.values()];
   const sortValue = CUSTOMER_SORTS[sort.key] || CUSTOMER_SORTS.value;
   const list = base
@@ -1129,6 +1301,7 @@ function CustomersTab({ apiJson, setError, setMessage, reloadAccounts, chooseTab
           <thead>
             <tr>
               {header("name", "Customer")}
+              {header("status", "Status")}
               {header("area", "Place")}
               {header("value", "Purchase €", "num")}
               {header("pieces", "Pieces", "num")}
@@ -1147,8 +1320,9 @@ function CustomersTab({ apiJson, setError, setMessage, reloadAccounts, chooseTab
                 <tr key={row.key} className={`clickable-row${openKey === row.key ? " selected-row" : ""}`} onClick={() => setOpenKey(openKey === row.key ? "" : row.key)}>
                   <td>
                     <strong>{row.name}</strong>
-                    <div className="muted small">{row.codes.join(" · ")}</div>
+                    <div className="muted small">{row.codes.join(" · ") || "no Connect code yet"}</div>
                   </td>
+                  <td><span className={`sm-status ${row.status}`}>{STATUS_LABEL[row.status] || row.status}</span></td>
                   <td>
                     {row.city}{row.postcode ? ` ${row.postcode}` : ""}
                     <div className="muted small">{row.place ? `${row.place.name}, ${row.country}` : row.country}</div>
@@ -1169,7 +1343,7 @@ function CustomersTab({ apiJson, setError, setMessage, reloadAccounts, chooseTab
           </tbody>
           {list.length > 0 && (
             <tfoot>
-              <tr><td colSpan={2}>{list.length} {perCompany ? "companies" : "customers"}</td><td className="num">{euro(totals.value)}</td><td className="num">{count(totals.pieces)}</td><td colSpan={6} /></tr>
+              <tr><td colSpan={3}>{list.length} {perCompany ? "companies" : "customers"}</td><td className="num">{euro(totals.value)}</td><td className="num">{count(totals.pieces)}</td><td colSpan={6} /></tr>
             </tfoot>
           )}
         </table>
@@ -1350,7 +1524,8 @@ function SettingsTab({ apiJson, meta, setError, setMessage, onSaved }) {
         {input("seller_vat", "VAT number")}
         {input("logo", "Logo", "/logosjaak.png")}
         {input("terms_url", "Link to the general terms", "https://…")}
-        {input("notify_emails", "Notify when a shop submits (emails, comma separated)")}
+        {input("control_emails", "Financial control: gets every signed form to process (emails, comma separated)", "support@…")}
+        {input("notify_emails", "Also notify when a form is signed (emails, comma separated)")}
         <label className="sm-wide"><span>Bank details shown for a bank transfer</span><textarea rows={3} value={draft.bank_text || ""} onChange={(event) => setDraft({ ...draft, bank_text: event.target.value })} placeholder={"IBAN …\nBIC …"} /></label>
       </div>
       <div className="row-actions"><button type="button" className="primary" onClick={save}>Save settings</button></div>

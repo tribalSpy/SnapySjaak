@@ -6095,17 +6095,39 @@ td.ik-grower-cheap { background: rgba(0, 158, 115, 0.16); color: #3ddc97; font-w
 .sm-map svg { width: 100%; max-height: 520px; display: block; }
 .sm-map-land { fill: var(--ik-track, #e3e8ee); stroke: rgba(127,127,127,0.55); stroke-width: 1; stroke-linejoin: round; }
 .sm-map-border { fill: none; stroke: rgba(127,127,127,0.7); stroke-width: 1.2; stroke-dasharray: 4 3; }
-.sm-map-country { font-size: 13px; letter-spacing: 3px; fill: rgba(127,127,127,0.65); text-anchor: middle; pointer-events: none; }
 .sm-map-dot { cursor: pointer; }
-.sm-map-dot circle { fill: rgba(127,127,127,0.45); stroke: var(--card-bg, #fff); stroke-width: 2; }
-.sm-map-dot.buying circle { fill: rgba(42,120,214,0.72); }
-.sm-map-dot.on circle, .sm-map-dot:hover circle { stroke: #1f2937; stroke-width: 2.5; }
-.sm-map-dot circle.sm-map-hit { fill: transparent; stroke: none; }
+.sm-map-dot .sm-map-bubble { fill: rgba(127,127,127,0.5); stroke: rgba(255,255,255,0.85); stroke-width: 1.5; }
+.sm-map-dot.buying .sm-map-bubble { fill: rgba(42,120,214,0.78); }
+.sm-map-dot.pending .sm-map-bubble { stroke: #f59e0b; stroke-width: 3; }
+.sm-map-dot.on .sm-map-bubble, .sm-map-dot:hover .sm-map-bubble { stroke: #f8fafc; stroke-width: 3; }
 .sm-map-dot text { font-size: 11px; font-weight: 600; fill: #fff; pointer-events: none; }
 .sm-map-side { display: flex; flex-direction: column; gap: 8px; font-size: 0.86rem; }
 .sm-map-legend { display: flex; flex-direction: column; gap: 3px; }
 .sm-key { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: rgba(127,127,127,0.45); vertical-align: middle; margin-right: 4px; }
-.sm-key.buying { background: rgba(42,120,214,0.72); }
+.sm-key.buying { background: rgba(42,120,214,0.78); }
+.sm-key.pending { background: transparent; border: 3px solid #f59e0b; box-sizing: border-box; }
+.sm-map.compact { display: flex; flex-direction: column; gap: 4px; }
+.sm-map.compact svg { max-height: 300px; }
+.sm-map-caption { font-size: 0.8rem; min-height: 1.3em; }
+.sm-status.buying { background: rgba(42,120,214,0.18); }
+.sm-status.customer { background: rgba(127,127,127,0.15); }
+.sm-status.submitted { background: rgba(245,158,11,0.22); }
+.sm-dash-countries { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 12px; }
+.sm-dash-country { border: 1px solid var(--ik-track, rgba(127,127,127,0.3)); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+.sm-dash-country-head { display: flex; justify-content: space-between; align-items: baseline; }
+.sm-dash-country-head h3 { margin: 0; }
+.sm-kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.sm-kpis > div { display: flex; flex-direction: column; padding: 6px 8px; border-radius: 6px; background: rgba(127,127,127,0.08); }
+.sm-kpis strong { font-size: 1.1rem; font-variant-numeric: tabular-nums; }
+.sm-kpis span { font-size: 0.75rem; opacity: 0.75; }
+.sm-kpis > div.warn { background: rgba(245,158,11,0.18); }
+.sm-dash-plan { display: flex; flex-direction: column; gap: 8px; }
+.sm-dash-lists { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+.sm-dash-lists h4 { margin: 0 0 4px; }
+.sm-dash-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.sm-dash-list li { display: flex; flex-wrap: wrap; gap: 2px 8px; padding: 4px 6px; border-radius: 4px; background: rgba(127,127,127,0.06); font-size: 0.86rem; }
+.sm-dash-list li.overdue { background: rgba(185,28,28,0.12); }
+.sm-dash-when { font-variant-numeric: tabular-nums; opacity: 0.8; min-width: 90px; }
 .sm-map-info ul { margin: 4px 0 0; padding-left: 16px; }
 .sm-map-areas { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
 .sm-map-areas .link-button.on { font-weight: 700; }

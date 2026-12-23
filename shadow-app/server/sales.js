@@ -10,7 +10,9 @@ import crypto from "node:crypto";
 import { dbQuery, isDatabaseEnabled } from "./db.js";
 import { createSystemTask } from "./tasks.js";
 
-export const SALES_ACCOUNT_STATUSES = ["prospect", "active", "lost"];
+// "submitted": a signed new-account form is in, waiting for the financial
+// control; only "Activate" (after that check) makes it active for purchases.
+export const SALES_ACCOUNT_STATUSES = ["prospect", "submitted", "active", "lost"];
 export const SALES_INTAKE_STATUSES = ["draft", "sent", "submitted", "approved", "rejected"];
 export const SALES_VISIT_STATUSES = ["planned", "done", "cancelled"];
 // Connect writes the land as "POR" / "SPA" (klant gegevens and the cards).
@@ -146,6 +148,9 @@ function normalizeSettings(value) {
     logo: text(source.logo, 200) || "/logosjaak.png",
     terms_url: text(source.terms_url, 300),
     notify_emails: text(source.notify_emails, 600),
+    // Where a signed new-account form goes for processing and the financial
+    // control before the customer is activated (e.g. support@...).
+    control_emails: text(source.control_emails, 600),
   };
 }
 async function readSalesSettings() {
@@ -332,17 +337,17 @@ async function importCustomerCards(buffer, fileName, by) {
 async function buildCustomerList({ connectCustomers, customerFigures, fresh }) {
   const [cards, accounts, customers, figures] = await Promise.all([
     dbQuery("SELECT code, account, country, data, imported_at FROM sales_customer_cards"),
-    dbQuery(`SELECT a.id, a.name, a.status, a.salesman, upper(a.connect_code) AS code,
+    dbQuery(`SELECT a.id, a.name, a.status, a.salesman, upper(COALESCE(a.connect_code, '')) AS code, a.address, a.postcode, a.city, a.district, a.phone, a.email, a.contact_name,
         (SELECT max(planned_date) FROM sales_visits v WHERE v.account_id = a.id AND v.status = 'done') AS last_visit,
         (SELECT min(planned_date) FROM sales_visits v WHERE v.account_id = a.id AND v.status = 'planned') AS next_visit,
         (SELECT count(*)::int FROM sales_visits v WHERE v.account_id = a.id AND v.status = 'done') AS visits,
         (SELECT count(*)::int FROM sales_followups f LEFT JOIN app_tasks t ON t.id = f.task_id WHERE f.account_id = a.id AND f.done_at IS NULL AND COALESCE(t.status, '') <> 'done') AS open_followups
-      FROM sales_accounts a WHERE COALESCE(a.connect_code, '') <> ''`),
+      FROM sales_accounts a`),
     connectCustomers(),
     customerFigures({ fresh }).catch((error) => ({ error: error instanceof Error ? error.message : String(error), by_code: {} })),
   ]);
   const cardByCode = new Map(cards.rows.map((row) => [row.code, row]));
-  const accountByCode = new Map(accounts.rows.map((row) => [row.code, row]));
+  const accountByCode = new Map(accounts.rows.filter((row) => row.code).map((row) => [row.code, row]));
   const connectByCode = new Map(customers.map((row) => [row.code, row]));
   const figureByCode = figures.by_code || {};
   const codes = new Set([...cardByCode.keys(), ...connectByCode.keys(), ...Object.keys(figureByCode)]);
@@ -376,6 +381,24 @@ async function buildCustomerList({ connectCustomers, customerFigures, fresh }) {
         account_id: Number(account.id), status: account.status, salesman: account.salesman || "", last_visit: account.last_visit, next_visit: account.next_visit,
         visits: account.visits || 0, open_followups: account.open_followups || 0,
       } : null,
+    });
+  }
+  // Accounts without a Connect code yet: prospects and signed forms waiting
+  // for the financial control ("submitted"). Their country from the postcode
+  // (0000-000 Portugal, 00000 Spain; the form is Portuguese, so else PT).
+  for (const account of accounts.rows) {
+    if (account.code && (cardByCode.has(account.code) || connectByCode.has(account.code) || figureByCode[account.code])) continue;
+    const postcode = String(account.postcode || "").trim();
+    const country = /^\d{5}$/.test(postcode) ? "ES" : "PT";
+    rows.push({
+      code: account.code || "", account_id: Number(account.id), account_only: true, account_number: "", country,
+      name: account.name || `Account ${account.id}`, name2: account.contact_name || "", address: account.address || "", postcode, city: account.city || "",
+      district: account.district || "", phone: account.phone || "", email: account.email || "",
+      address2: "", postcode2: "", city2: "", card: null, card_imported_at: null, gebied: "", type: "", is_retour: false, figures: null,
+      sales: {
+        account_id: Number(account.id), status: account.status, salesman: account.salesman || "", last_visit: account.last_visit, next_visit: account.next_visit,
+        visits: account.visits || 0, open_followups: account.open_followups || 0,
+      },
     });
   }
   rows.sort((left, right) => (right.figures?.value || 0) - (left.figures?.value || 0) || left.name.localeCompare(right.name));
@@ -428,6 +451,74 @@ function linkBase(req) {
   const proto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim() || (req.socket?.encrypted ? "https" : "http");
   const host = String(req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0].trim();
   return host ? `${proto}://${host}` : "";
+}
+
+// ---- A signed form is in ----------------------------------------------------
+// The form becomes (or updates) its account at once, as "submitted" -- in
+// Accounts and Customers, not active for purchases -- and the control
+// address(es) in the settings get an email with everything needed to set the
+// customer up in Connect and run the financial control. Activate (New
+// accounts) makes it active afterwards. An account that is already active
+// stays active (only its details are updated). Best effort on the email.
+function accountFieldsOfIntake(data) {
+  return {
+    name: data.trading_name || data.company_name, legal_form: data.legal_form, nif: data.nif, address: data.address, postcode: data.postcode,
+    city: data.city, district: data.district, phone: data.phone, mobile: data.mobile, email: data.email, website: data.website,
+    contact_name: data.contact_name, contact_position: data.contact_position, owner: data.owner,
+  };
+}
+async function intakeSubmitted(intakeId, { by, sendEmail, source, base }) {
+  const intake = (await dbQuery("SELECT * FROM sales_intakes WHERE id = $1", [intakeId])).rows[0];
+  if (!intake || intake.status !== "submitted") return { account: null, emailed: false };
+  const data = intake.data || {};
+  const fields = accountFieldsOfIntake(data);
+  let account = null;
+  const current = intake.account_id ? (await dbQuery("SELECT * FROM sales_accounts WHERE id = $1", [intake.account_id])).rows[0] : null;
+  if (current) {
+    account = await updateAccount(Number(current.id), { ...fields, status: current.status === "active" ? "active" : "submitted" });
+  } else {
+    account = await insertAccount({ ...fields, status: "submitted", salesman: intake.created_by || "" }, by || intake.created_by || "shop");
+  }
+  if (account?.id) await dbQuery("UPDATE sales_intakes SET account_id = $2, updated_at = now() WHERE id = $1", [intakeId, account.id]);
+  const settings = await readSalesSettings();
+  const recipients = [...new Set([...recipientsOf(settings.control_emails), ...recipientsOf(settings.notify_emails)])];
+  let emailed = false;
+  let emailError = recipients.length ? "" : "no control email in Sales manager › Settings";
+  if (recipients.length) {
+    const line = (label, value) => (value ? `${label}: ${value}` : "");
+    const result = await sendEmail({
+      recipients,
+      subject: `New account to check: ${data.trading_name || data.company_name} (${data.city}) -- intake #${intakeId}`,
+      body: [
+        `A signed new-account form came in (${source === "shop" ? "filled in by the shop through its link" : `filled in by ${by}`}).`,
+        `The account is saved as SUBMITTED -- not active for purchases until the financial control is done and it is activated in`,
+        `SnappySjaak › Sales manager › New accounts (intake #${intakeId}).`,
+        "",
+        line("Company", data.company_name),
+        line("Trading name", data.trading_name),
+        line("Legal form", data.legal_form),
+        line("NIF", data.nif),
+        line("Address", [data.address, `${data.postcode || ""} ${data.city || ""}`.trim(), data.district].filter(Boolean).join(", ")),
+        line("Owner", data.owner),
+        line("Contact", [data.contact_name, data.contact_position].filter(Boolean).join(", ")),
+        line("Phone", [data.phone, data.mobile].filter(Boolean).join(" / ")),
+        line("Email", data.email),
+        line("Website", data.website),
+        line("IBAN", data.iban),
+        line("BIC", data.bic),
+        line("Payment", data.payment_method),
+        line("Notes", data.notes),
+        line("Signed by", [intake.signed_name, intake.signed_position, intake.signed_date ? String(intake.signed_date).slice(0, 10) : ""].filter(Boolean).join(", ")),
+        line("Salesman", intake.created_by),
+        "",
+        base ? `Open: ${base}/` : "",
+      ].filter((entry, index, all) => entry !== "" || (all[index - 1] !== "" && index > 0)).join("\n"),
+    }).catch((error) => ({ ok: false, reason: error?.message || String(error) }));
+    emailed = Boolean(result?.ok);
+    emailError = result?.ok ? "" : result?.reason || "not sent";
+  }
+  console.log(`Sales intake ${intakeId}: submitted (${source}), account ${account?.id || "-"} submitted${emailed ? ", control emailed" : ` (${emailError})`}`);
+  return { account, emailed, email_error: emailError };
 }
 
 // ---------------------------------------------------------------------------
@@ -667,7 +758,10 @@ export function createSalesRoutes({ sendJson, readRequestJson, requirePermission
           [id(body?.account_id) || null, submit ? "submitted" : "draft", JSON.stringify(data), signature, signedName, text(body?.signed_position, 120),
             isoDay(body?.signed_date) || null, body?.authority_to_sign === true, by],
         );
-        sendJson(res, 200, { intake: intakeRow(result.rows[0], { withSignature: true }) });
+        let made = {};
+        if (submit) made = await intakeSubmitted(Number(result.rows[0].id), { by, sendEmail, source: "app", base: linkBase(req) });
+        const saved = (await dbQuery("SELECT * FROM sales_intakes WHERE id = $1", [result.rows[0].id])).rows[0];
+        sendJson(res, 200, { intake: intakeRow(saved, { withSignature: true }), account: made.account || null, emailed: Boolean(made.emailed), email_error: made.email_error || "" });
         return true;
       }
       if ((match = pathname.match(/^\/api\/sales\/intakes\/(\d+)$/))) {
@@ -707,7 +801,10 @@ export function createSalesRoutes({ sendJson, readRequestJson, requirePermission
               body?.authority_to_sign === undefined ? current.authority_to_sign : body.authority_to_sign === true,
               body?.account_id === undefined ? current.account_id : id(body.account_id) || null, submit],
           );
-          sendJson(res, 200, { intake: intakeRow(result.rows[0], { withSignature: true }) });
+          let made = {};
+          if (submit) made = await intakeSubmitted(intakeId, { by, sendEmail, source: "app", base: linkBase(req) });
+          const saved = (await dbQuery("SELECT * FROM sales_intakes WHERE id = $1", [intakeId])).rows[0];
+          sendJson(res, 200, { intake: intakeRow(saved || result.rows[0], { withSignature: true }), account: made.account || null, emailed: Boolean(made.emailed), email_error: made.email_error || "" });
           return true;
         }
       }
@@ -766,20 +863,20 @@ export function createSalesRoutes({ sendJson, readRequestJson, requirePermission
           const body = await readRequestJson(req);
           await dbQuery("UPDATE sales_intakes SET status = 'rejected', approved_by = $2, approved_at = now(), review_note = $3, token_hash = '', updated_at = now() WHERE id = $1",
             [intakeId, by, text(body?.note, 1000)]);
+          // Not through the control: its account goes back to prospect (an
+          // active one stays active).
+          if (current.account_id) await dbQuery("UPDATE sales_accounts SET status = 'prospect', updated_at = now() WHERE id = $1 AND status = 'submitted'", [current.account_id]);
           sendJson(res, 200, { ok: true });
           return true;
         }
-        const data = current.data || {};
-        const fields = {
-          name: data.trading_name || data.company_name, legal_form: data.legal_form, nif: data.nif, address: data.address, postcode: data.postcode,
-          city: data.city, district: data.district, phone: data.phone, mobile: data.mobile, email: data.email, website: data.website,
-          contact_name: data.contact_name, contact_position: data.contact_position, owner: data.owner,
-        };
+        // Activate (the financial control is done): the account becomes active.
+        const fields = accountFieldsOfIntake(current.data || {});
         const account = current.account_id
-          ? await updateAccount(Number(current.account_id), fields)
-          : await insertAccount({ ...fields, status: "prospect", salesman: current.created_by }, by);
+          ? await updateAccount(Number(current.account_id), { ...fields, status: "active" })
+          : await insertAccount({ ...fields, status: "active", salesman: current.created_by }, by);
         await dbQuery("UPDATE sales_intakes SET status = 'approved', account_id = $2, approved_by = $3, approved_at = now(), token_hash = '', updated_at = now() WHERE id = $1",
           [intakeId, account?.id || null, by]);
+        console.log(`Sales intake ${intakeId}: activated by ${by} (account ${account?.id || "-"})`);
         sendJson(res, 200, { account });
         return true;
       }
@@ -848,22 +945,9 @@ export function createSalesPublicRoutes({ sendJson, readRequestJson, sendEmail }
           [row.id, JSON.stringify(data), signature, signedName, text(body?.signed_position, 120), isoDay(body?.signed_date) || new Date().toISOString().slice(0, 10),
             body?.authority_to_sign === true, ip],
         );
-        // Tell the sales team (best effort).
-        const full = await readSalesSettings();
-        const recipients = recipientsOf(full.notify_emails);
-        if (recipients.length) {
-          sendEmail({
-            recipients,
-            subject: `New account application: ${data.trading_name || data.company_name} (${data.city})`,
-            body: [
-              `${data.company_name}${data.trading_name ? ` (${data.trading_name})` : ""} sent their account application.`,
-              `NIF ${data.nif} · ${data.address}, ${data.postcode} ${data.city}${data.district ? ` (${data.district})` : ""}`,
-              `Contact: ${data.contact_name}${data.contact_position ? `, ${data.contact_position}` : ""} · ${data.phone || data.mobile} · ${data.email}`,
-              "",
-              "Review and approve it in SnappySjaak › Sales manager › New accounts.",
-            ].join("\n"),
-          }).catch(() => {});
-        }
+        // The account (submitted) + the email to the control address.
+        await intakeSubmitted(Number(row.id), { by: "", sendEmail, source: "shop", base: linkBase(req) })
+          .catch((error) => console.error(`Sales intake ${row.id}: account / email failed:`, error?.message || error));
         console.log(`Sales intake ${row.id}: submitted by the shop (${data.company_name})`);
         sendJson(res, 200, { ok: true });
         return true;
