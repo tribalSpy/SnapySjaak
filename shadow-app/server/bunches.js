@@ -377,7 +377,254 @@ function normalizeRunEntry(entry) {
     label: entry?.label == null ? "" : String(entry.label),
     warnings: Array.isArray(entry?.warnings) ? entry.warnings : [],
     result: entry?.result && typeof entry.result === "object" ? entry.result : null,
+    // The parsed dump rows, so the run can be checked and run again after a
+    // fix (kept on the newest runs only, see RUN_ROWS_KEPT).
+    input_rows: Array.isArray(entry?.input_rows) ? entry.input_rows : null,
+    rerun_at: entry?.rerun_at ? String(entry.rerun_at) : "",
   };
+}
+
+const RUN_ROWS_KEPT = 30;
+
+// ---- APE lookup and the check table ----------------------------------------
+// An APE belongs to a print-list name (the dump's Naam). Looked up exactly
+// first, then ignoring spaces and upper/lower case, then by the name of the
+// article with the same broncode (Artikel-beheer).
+function apeKey(name) {
+  return String(name || "").toLowerCase().replace(/\s+/g, "");
+}
+
+function buildApeLookup(apeEntries) {
+  const exact = new Map();
+  const loose = new Map();
+  for (const entry of apeEntries || []) {
+    if (!entry?.omschrijving || !(entry.ape > 0)) continue;
+    exact.set(entry.omschrijving, entry.ape);
+    if (!loose.has(apeKey(entry.omschrijving))) loose.set(apeKey(entry.omschrijving), entry.ape);
+  }
+  return (name, article) => {
+    for (const candidate of [name, article?.omschrijving]) {
+      if (!candidate) continue;
+      if (exact.has(candidate)) return exact.get(candidate);
+      const looseValue = loose.get(apeKey(candidate));
+      if (looseValue != null) return looseValue;
+    }
+    return null;
+  };
+}
+
+function editDistance(left, right, limit) {
+  if (Math.abs(left.length - right.length) > limit) return limit + 1;
+  let previous = Array.from({ length: right.length + 1 }, (_, index) => index);
+  for (let i = 1; i <= left.length; i += 1) {
+    const current = [i];
+    let rowMin = i;
+    for (let j = 1; j <= right.length; j += 1) {
+      current[j] = Math.min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (left[i - 1] === right[j - 1] ? 0 : 1));
+      rowMin = Math.min(rowMin, current[j]);
+    }
+    if (rowMin > limit) return limit + 1;
+    previous = current;
+  }
+  return previous[right.length];
+}
+
+// The variant from the name: 5T + kraft -> YBU5K, 10T + plast -> YB10P.
+function variantFromName(name) {
+  const tak = extractTak(name);
+  const digits = String(tak || "").match(/(\d+)/)?.[1];
+  if (!digits) return "";
+  const hoesLetter = extractHoes(name) === "Plast" ? "P" : "K";
+  return digits === "10" ? `YB10${hoesLetter}` : `YBU${digits}${hoesLetter}`;
+}
+
+function commonPrefixLength(left, right) {
+  let index = 0;
+  while (index < left.length && index < right.length && left[index] === right[index]) index += 1;
+  return index;
+}
+
+// The existing article most like this name: the same plast/kraft and stems
+// first, then the longest shared start of the name ("bun rose. l/it ...").
+function closestArticle(name, articles) {
+  const lower = String(name || "").toLowerCase();
+  const tak = extractTak(name);
+  const hoes = extractHoes(name);
+  let best = null;
+  let bestScore = -1;
+  for (const article of articles) {
+    if (!article.active || !article.omschrijving) continue;
+    const prefix = commonPrefixLength(lower, article.omschrijving.toLowerCase());
+    if (prefix < 6) continue;
+    const score = prefix + (extractTak(article.omschrijving) === tak ? 100 : 0) + (extractHoes(article.omschrijving) === hoes ? 200 : 0);
+    if (score > bestScore) {
+      best = article;
+      bestScore = score;
+    }
+  }
+  return best;
+}
+
+function mostCommonApe(name, apeEntries) {
+  const tak = extractTak(name);
+  const hoes = extractHoes(name);
+  const counts = new Map();
+  for (const entry of apeEntries) {
+    if (!(entry.ape > 0) || extractTak(entry.omschrijving) !== tak || extractHoes(entry.omschrijving) !== hoes) continue;
+    counts.set(entry.ape, (counts.get(entry.ape) || 0) + 1);
+  }
+  let best = null;
+  for (const [ape, count] of counts.entries()) {
+    if (best == null || count > counts.get(best)) best = ape;
+  }
+  return best;
+}
+
+// One row per article (broncode + name) in the dump: what is fine, what is
+// missing, and a suggestion for each fix. Nothing is saved.
+export function checkImportRows(rows, state, parseWarnings = []) {
+  const articlesByBroncode = new Map(state.articles.map((article) => [article.broncode, article]));
+  const apeFor = buildApeLookup(state.ape);
+  const groups = new Map();
+  for (const row of rows) {
+    const key = `${row.broncode}|${row.naam}`;
+    const current = groups.get(key) || { broncode: row.broncode, naam: row.naam, hoes: row.hoes, tak: row.tak, lines: 0, bunches: 0 };
+    current.lines += 1;
+    current.bunches += row.som || 0;
+    groups.set(key, current);
+  }
+  const checked = [];
+  for (const group of groups.values()) {
+    const article = articlesByBroncode.get(group.broncode) || null;
+    const problems = [];
+    let articleSuggestion = null;
+    if (!article) {
+      problems.push("new_article");
+      const near = closestArticle(group.naam, state.articles);
+      articleSuggestion = {
+        broncode: group.broncode,
+        omschrijving: group.naam,
+        variant_code: variantFromName(group.naam) || near?.variant_code || "",
+        broncode_inlezen: near ? (near.broncode_inlezen === near.broncode ? group.broncode : near.broncode_inlezen) : group.broncode,
+        afronden: near?.afronden ?? null,
+        zonder_tak: Boolean(near?.zonder_tak),
+        like: near ? `${near.broncode} ${near.omschrijving}` : "",
+      };
+    } else if (!article.active) {
+      problems.push("inactive_article");
+    }
+    const ape = apeFor(group.naam, article);
+    let apeSuggestion = null;
+    if (ape == null) {
+      problems.push("missing_ape");
+      const key = apeKey(group.naam);
+      let nearEntry = null;
+      let nearDistance = 3;
+      for (const entry of state.ape) {
+        const distance = editDistance(key, apeKey(entry.omschrijving), 2);
+        if (distance < nearDistance) {
+          nearEntry = entry;
+          nearDistance = distance;
+        }
+      }
+      const like = closestArticle(group.naam, state.articles.filter((item) => item.broncode !== group.broncode));
+      const likeApe = like ? apeFor(like.omschrijving, like) : null;
+      // A near name still used by an article is kept (that article needs
+      // it): its value is only suggested, never renamed.
+      const nearInUse = nearEntry ? apeNameInUse(state.articles, nearEntry.omschrijving) : false;
+      apeSuggestion = {
+        omschrijving: group.naam,
+        ape: nearEntry?.ape ?? likeApe ?? mostCommonApe(group.naam, state.ape),
+        rename_from: nearEntry && !nearInUse ? nearEntry.omschrijving : "",
+        why: nearEntry
+          ? (nearInUse ? `as the APE of "${nearEntry.omschrijving}" (another article, kept)` : `an APE "${nearEntry.omschrijving}" differs only a little -- probably mistyped`)
+          : likeApe ? `as ${like.omschrijving}` : "most used for this hoes and stems",
+      };
+    }
+    checked.push({
+      broncode: group.broncode,
+      naam: group.naam,
+      hoes: group.hoes,
+      tak: group.tak,
+      lines: group.lines,
+      bunches: group.bunches,
+      article: article ? { omschrijving: article.omschrijving, variant_code: article.variant_code, broncode_inlezen: article.broncode_inlezen, active: article.active } : null,
+      ape,
+      problems,
+      article_suggestion: articleSuggestion,
+      ape_suggestion: apeSuggestion,
+    });
+  }
+  checked.sort((left, right) => (right.problems.length > 0) - (left.problems.length > 0) || left.naam.localeCompare(right.naam));
+  return {
+    rows: checked,
+    skipped: parseWarnings,
+    summary: {
+      input_rows: rows.length,
+      articles: checked.length,
+      ok: checked.filter((row) => !row.problems.length).length,
+      new_article: checked.filter((row) => row.problems.includes("new_article")).length,
+      inactive_article: checked.filter((row) => row.problems.includes("inactive_article")).length,
+      missing_ape: checked.filter((row) => row.problems.includes("missing_ape")).length,
+      skipped: parseWarnings.length,
+    },
+  };
+}
+
+// The table's fixes put into the masters (in memory; the caller saves).
+// Articles: added, or reactivated; an existing article is only changed by a
+// reactivation. APE: set under the dump name; "rename_from" takes the old,
+// mistyped name away only when nothing else already uses the new name.
+function applyFixes(state, fixes, now) {
+  const result = { articles_added: 0, articles_reactivated: 0, ape_set: 0, ape_renamed: 0 };
+  for (const raw of Array.isArray(fixes?.articles) ? fixes.articles : []) {
+    const normalized = normalizeArticleEntry({ ...raw, active: true, updated_at: now });
+    if (normalized.broncode == null || !normalized.omschrijving || !normalized.variant_code) {
+      throw new Error(`Article ${raw?.broncode ?? "?"}: broncode, description and variant are needed -- nothing was saved`);
+    }
+    const existing = state.articles.find((entry) => entry.broncode === normalized.broncode);
+    if (existing) continue;
+    state.articles.push(normalized);
+    result.articles_added += 1;
+  }
+  for (const broncode of Array.isArray(fixes?.reactivate) ? fixes.reactivate : []) {
+    const article = state.articles.find((entry) => entry.broncode === parseInteger(broncode));
+    if (article && !article.active) {
+      article.active = true;
+      article.updated_at = now;
+      result.articles_reactivated += 1;
+    }
+  }
+  for (const raw of Array.isArray(fixes?.ape) ? fixes.ape : []) {
+    const normalized = normalizeApeEntry({ ...raw, updated_at: now });
+    if (!normalized.omschrijving || normalized.ape <= 0) {
+      throw new Error(`APE for "${raw?.omschrijving || "?"}" must be a number above 0 -- nothing was saved`);
+    }
+    const index = state.ape.findIndex((entry) => entry.omschrijving === normalized.omschrijving);
+    const renameFrom = String(raw?.rename_from || "").trim();
+    const oldIndex = renameFrom && renameFrom !== normalized.omschrijving && !apeNameInUse(state.articles, renameFrom)
+      ? state.ape.findIndex((entry) => entry.omschrijving === renameFrom)
+      : -1;
+    if (index >= 0) {
+      state.ape[index] = normalized;
+    } else if (oldIndex >= 0) {
+      state.ape[oldIndex] = normalized;
+      result.ape_renamed += 1;
+    } else {
+      state.ape.push(normalized);
+    }
+    result.ape_set += 1;
+  }
+  return result;
+}
+
+function apeNameInUse(articles, name) {
+  const key = apeKey(name);
+  return articles.some((article) => article.omschrijving === name || apeKey(article.omschrijving) === key);
+}
+
+function runRowsForStorage(rows) {
+  return rows.map(({ article, ...row }) => row);
 }
 
 function csvCell(value) {
@@ -619,7 +866,7 @@ function buildSimplePdf(title, items, dateString) {
 function processData(rows, state) {
   const warnings = [];
   const articlesByBroncode = new Map(state.articles.filter((article) => article.active).map((article) => [article.broncode, article]));
-  const apeByName = new Map(state.ape.map((entry) => [entry.omschrijving, entry.ape]));
+  const apeFor = buildApeLookup(state.ape);
   const enriched = [];
   const missingArticles = new Set();
   for (const row of rows) {
@@ -680,7 +927,7 @@ function processData(rows, state) {
       if (!name) {
         continue;
       }
-      const current = groups.get(name) || { totaal_bossen: 0, lengte: null };
+      const current = groups.get(name) || { totaal_bossen: 0, lengte: null, article: row.article };
       current.totaal_bossen += row.som || 0;
       if (current.lengte == null && row.lengte != null) {
         current.lengte = row.lengte;
@@ -692,7 +939,7 @@ function processData(rows, state) {
       if (current.totaal_bossen <= 0) {
         continue;
       }
-      const ape = apeByName.get(name);
+      const ape = apeFor(name, current.article);
       if (ape == null) {
         missingApe.add(name);
       }
@@ -782,8 +1029,12 @@ function processData(rows, state) {
   };
 }
 
-export function createBunchesService({ statePath, seedDir }) {
+export function createBunchesService({ statePath, seedDir, readJsonFile = null, writeJsonFile = null }) {
+  // The app's guarded file helpers when given (index.js): a save goes to a
+  // new file first and is then put in place, the old one kept as .prev, and
+  // nothing is written over a state file that could not be read.
   async function readJson(filePath, fallback) {
+    if (readJsonFile) return readJsonFile(filePath, fallback);
     try {
       return JSON.parse(await fs.readFile(filePath, "utf8"));
     } catch {
@@ -792,6 +1043,7 @@ export function createBunchesService({ statePath, seedDir }) {
   }
 
   async function writeJson(filePath, payload) {
+    if (writeJsonFile) return writeJsonFile(filePath, payload);
     await fs.mkdir(path.dirname(filePath), { recursive: true });
     await fs.writeFile(filePath, JSON.stringify(payload, null, 2), "utf8");
   }
@@ -870,7 +1122,77 @@ export function createBunchesService({ statePath, seedDir }) {
       label: run.label,
       warnings: run.warnings,
       result: run.result,
+      can_recheck: Array.isArray(run.input_rows) && run.input_rows.length > 0,
+      rerun_at: run.rerun_at,
     };
+  }
+
+  // The masters may only grow from a check-table approve.
+  function guardCounts(before, state) {
+    if (state.articles.length < before.articles || state.ape.length < before.ape || state.runs.length < before.runs) {
+      throw new Error("Stopped: this would remove articles, APE or runs -- nothing was saved");
+    }
+  }
+
+  function pruneRunRows(state) {
+    const newest = [...state.runs].sort((left, right) => right.id - left.id).slice(0, RUN_ROWS_KEPT).map((run) => run.id);
+    for (const run of state.runs) {
+      if (run.input_rows && !newest.includes(run.id)) run.input_rows = null;
+    }
+  }
+
+  function buildRunResult(parsedRows, parseWarnings, state, vertrekDatum) {
+    const result = processData(parsedRows, state);
+    const warnings = [
+      ...parseWarnings.map((message) => ({ type: "parse", message })),
+      ...result.warnings,
+    ];
+    return {
+      warnings,
+      total_som: result.summary.total_som,
+      result: { ...result, warnings, vertrekDatum, generatedAt: new Date().toISOString() },
+    };
+  }
+
+  // The check table for a pasted dump (nothing saved).
+  async function checkImport({ pasteText }) {
+    const state = await readState();
+    const parsed = parsePaste(pasteText);
+    if (!parsed.rows.length) {
+      throw new Error(parsed.warnings.join("; ") || "Geen bruikbare rijen gevonden");
+    }
+    return checkImportRows(parsed.rows, state, parsed.warnings);
+  }
+
+  // The check table for a saved run, from its kept dump rows.
+  async function checkRun(runId) {
+    const state = await readState();
+    const run = state.runs.find((entry) => entry.id === runId);
+    if (!run) throw new Error("Run not found");
+    if (!run.input_rows?.length) throw new Error("This run has no dump rows kept (made before the check table, or one of the older runs) -- paste the dump again in Import.");
+    return checkImportRows(run.input_rows, state);
+  }
+
+  // The fixes saved, then the same run calculated again with its kept rows:
+  // the same id, label and date; the downloads follow.
+  async function rerunImport(runId, fixes) {
+    const state = await readState();
+    const before = { articles: state.articles.length, ape: state.ape.length, runs: state.runs.length };
+    const run = state.runs.find((entry) => entry.id === runId);
+    if (!run) throw new Error("Run not found");
+    if (!run.input_rows?.length) throw new Error("This run has no dump rows kept -- paste the dump again in Import.");
+    const now = new Date().toISOString();
+    const applied = applyFixes(state, fixes, now);
+    const vertrekDatum = run.vertrek_datum || run.result?.vertrekDatum || now.slice(0, 10);
+    const built = buildRunResult(run.input_rows, [], state, vertrekDatum);
+    run.warnings = built.warnings;
+    run.status = built.warnings.length ? "warnings" : "ok";
+    run.total_som = built.total_som;
+    run.result = built.result;
+    run.rerun_at = now;
+    guardCounts(before, state);
+    await writeState(state);
+    return { run: summarizeRun(run), applied };
   }
 
   async function getAppState() {
@@ -890,39 +1212,37 @@ export function createBunchesService({ statePath, seedDir }) {
     };
   }
 
-  async function processImport({ pasteText, vertrekDatum, label, user }) {
+  async function processImport({ pasteText, vertrekDatum, label, user, fixes = null }) {
     const state = await readState();
+    const before = { articles: state.articles.length, ape: state.ape.length, runs: state.runs.length };
     const parsed = parsePaste(pasteText);
     if (!parsed.rows.length) {
       throw new Error(parsed.warnings.join("; ") || "Geen bruikbare rijen gevonden");
     }
-    const result = processData(parsed.rows, state);
-    const warnings = [
-      ...parsed.warnings.map((message) => ({ type: "parse", message })),
-      ...result.warnings,
-    ];
-    const normalizedDate = normalizeDate(vertrekDatum) || new Date().toISOString().slice(0, 10);
+    const now = new Date().toISOString();
+    // The check table's fixes first, in the same save as the run.
+    const applied = fixes ? applyFixes(state, fixes, now) : null;
+    const normalizedDate = normalizeDate(vertrekDatum) || now.slice(0, 10);
+    const built = buildRunResult(parsed.rows, parsed.warnings, state, normalizedDate);
     const run = normalizeRunEntry({
       id: state.next_run_id,
-      created_at: new Date().toISOString(),
+      created_at: now,
       user,
       row_count: parsed.rows.length,
-      total_som: result.summary.total_som,
-      status: warnings.length ? "warnings" : "ok",
+      total_som: built.total_som,
+      status: built.warnings.length ? "warnings" : "ok",
       vertrek_datum: normalizedDate,
       label: String(label || "").trim(),
-      warnings,
-      result: {
-        ...result,
-        warnings,
-        vertrekDatum: normalizedDate,
-        generatedAt: new Date().toISOString(),
-      },
+      warnings: built.warnings,
+      result: built.result,
+      input_rows: runRowsForStorage(parsed.rows),
     });
     state.next_run_id += 1;
     state.runs.unshift(run);
+    pruneRunRows(state);
+    guardCounts(before, state);
     await writeState(state);
-    return summarizeRun(run);
+    return { ...summarizeRun(run), applied };
   }
 
   async function updateRunDate(runId, vertrekDatum) {
@@ -1153,6 +1473,9 @@ export function createBunchesService({ statePath, seedDir }) {
 
   return {
     getAppState,
+    checkImport,
+    checkRun,
+    rerunImport,
     processImport,
     updateRunDate,
     updateRunLabel,

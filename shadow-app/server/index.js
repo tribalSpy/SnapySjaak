@@ -1464,6 +1464,10 @@ const defaultDagFoutjesState = {
 const bunchesService = createBunchesService({
   statePath: bunchesStatePath,
   seedDir: bunchesSeedDir,
+  // The guarded helpers: never over a file that could not be read, saved
+  // via a new file + rename with the old one kept as .prev.
+  readJsonFile: (filePath, fallback) => readJsonFile(filePath, fallback),
+  writeJsonFile: (filePath, payload) => writeJsonFile(filePath, payload),
 });
 
 const cmrPrintDataDirCandidates = [
@@ -27923,8 +27927,49 @@ async function handleApi(req, res, url) {
         vertrekDatum: body.vertrek_datum || "",
         label: body.label || "",
         user: requestUser?.username || "unknown",
+        fixes: body.fixes && typeof body.fixes === "object" ? body.fixes : null,
       });
       sendJson(res, 200, { run });
+    } catch (error) {
+      sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
+    }
+    return;
+  }
+
+  // The check table: every article in the dump, what is fine and what is
+  // missing, with suggestions (nothing saved).
+  if (url.pathname === "/api/bunches/check" && req.method === "POST") {
+    if (!requirePermission(res, requestUser, PERMISSIONS.BUNCHES_VIEW)) {
+      return;
+    }
+    const body = await readRequestJson(req, 10 * 1024 * 1024);
+    try {
+      sendJson(res, 200, await bunchesService.checkImport({ pasteText: body.paste_text || "" }));
+    } catch (error) {
+      sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
+    }
+    return;
+  }
+
+  if (url.pathname.match(/^\/api\/bunches\/runs\/\d+\/check$/) && req.method === "GET") {
+    if (!requirePermission(res, requestUser, PERMISSIONS.BUNCHES_VIEW)) {
+      return;
+    }
+    try {
+      sendJson(res, 200, await bunchesService.checkRun(Number(url.pathname.split("/")[4])));
+    } catch (error) {
+      sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
+    }
+    return;
+  }
+
+  if (url.pathname.match(/^\/api\/bunches\/runs\/\d+\/rerun$/) && req.method === "POST") {
+    if (!requirePermission(res, requestUser, PERMISSIONS.BUNCHES_VIEW)) {
+      return;
+    }
+    const body = await readRequestJson(req, 2 * 1024 * 1024);
+    try {
+      sendJson(res, 200, await bunchesService.rerunImport(Number(url.pathname.split("/")[4]), body.fixes && typeof body.fixes === "object" ? body.fixes : {}));
     } catch (error) {
       sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
     }

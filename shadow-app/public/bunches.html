@@ -295,6 +295,25 @@
     :root[data-theme="dark"] .empty { background: rgba(37, 42, 49, 0.75); }
     :root[data-theme="dark"] .flash.ok { background: #1d3a2e; color: #9be3bf; border-color: #2f6b52; }
     :root[data-theme="dark"] .flash.error { background: #3d2224; color: #f3a5a5; border-color: #7a3b3b; }
+    /* Check table (before a run / run again) */
+    .chk-pill { display: inline-block; border-radius: 999px; padding: 2px 9px; font-size: 0.8rem; font-weight: 700; border: 1px solid var(--line); white-space: nowrap; margin: 1px 2px 1px 0; }
+    .chk-pill.ok { background: #e6f6ee; border-color: #b9dccb; color: #1f6f4a; }
+    .chk-pill.bad { background: #fdeaea; border-color: #e4bbbb; color: #8f2e2e; }
+    .chk-pill.warn { background: #fff4dc; border-color: #ecd6ae; color: #744f0d; }
+    tr.chk-problem td { background: #fffaf0; }
+    .chk-table input[type="text"], .chk-table input[type="number"] { padding: 6px 8px; min-width: 0; }
+    .chk-table input.chk-narrow { width: 90px; }
+    .chk-table input.chk-mid { width: 120px; }
+    .chk-hint { font-size: 0.8rem; color: var(--muted); margin-top: 3px; }
+    .chk-filters { display: flex; flex-wrap: wrap; gap: 6px; }
+    .chk-filters button { border: 1px solid var(--line); background: #fff; border-radius: 999px; padding: 5px 12px; font-weight: 700; cursor: pointer; color: var(--ink); }
+    .chk-filters button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+    :root[data-theme="dark"] .chk-pill.ok { background: #1d3a2e; border-color: #2f6b52; color: #9be3bf; }
+    :root[data-theme="dark"] .chk-pill.bad { background: #3d2224; border-color: #7a3b3b; color: #f3a5a5; }
+    :root[data-theme="dark"] .chk-pill.warn { background: #3a2f17; border-color: #6b5426; color: #f0c674; }
+    :root[data-theme="dark"] tr.chk-problem td { background: #2e2a20; }
+    :root[data-theme="dark"] .chk-filters button { background: #2b313a; }
+    :root[data-theme="dark"] .chk-filters button.on { background: var(--accent); color: #10251c; }
   </style>
   <script>
     // The app's lamp: the same theme as the page around it, also when it is
@@ -357,8 +376,9 @@
             <textarea id="pasteText" placeholder="Paste the bunches export here"></textarea>
           </div>
           <div class="row">
-            <button class="button primary" id="processBtn" type="button">Process import</button>
-            <span class="muted">The run is saved for everyone once processed.</span>
+            <button class="button primary" id="checkBtn" type="button">Check</button>
+            <button class="button" id="processBtn" type="button">Process without check</button>
+            <span class="muted">Check shows every article in the dump first: what is fine, what is new or missing -- fix it in the table, then Approve and continue. The run is saved for everyone once processed.</span>
           </div>
         </article>
 
@@ -367,6 +387,7 @@
           <div id="recentRuns" class="run-list"></div>
         </article>
       </div>
+      <article class="panel stack" id="checkPanelImport" style="margin-top:16px; display:none;"></article>
     </section>
 
     <section id="page-results" class="page">
@@ -382,6 +403,7 @@
           <div id="resultDetail" class="empty">Choose a run first.</div>
         </article>
       </div>
+      <article class="panel stack" id="checkPanelRerun" style="margin-top:16px; display:none;"></article>
     </section>
 
     <section id="page-articles" class="page">
@@ -614,6 +636,7 @@
           <strong>${escapeHtml(warning.type || "warning")}</strong><br>
           ${escapeHtml(warning.message || "")}
           ${Array.isArray(warning.details) && warning.details.length ? `<div class="muted" style="margin-top:6px;">${escapeHtml(warning.details.join(", "))}</div>` : ""}
+          ${run.can_recheck && /^missing_/.test(warning.type || "") ? `<div style="margin-top:6px;"><a href="#" onclick="openRunCheck(${run.id}); return false;">Fix in the check table ↓</a></div>` : ""}
         </div>
       `).join("");
       const yybuSheets = Object.keys(result.yybu_files || {}).sort();
@@ -644,6 +667,10 @@
         <div class="row">
           <button class="button secondary" type="button" onclick="saveRunLabel(${run.id})">Save label</button>
           <button class="button secondary" type="button" onclick="saveRunDate(${run.id})">Save date</button>
+          ${run.can_recheck
+            ? `<button class="button primary" type="button" onclick="openRunCheck(${run.id})">Check and run again</button>`
+            : '<span class="muted">Made before the check table (or an older run): paste the dump again in Import to check it.</span>'}
+          ${run.rerun_at ? `<span class="muted">Run again ${escapeHtml(formatTimestamp(run.rerun_at))}</span>` : ""}
         </div>
         <div class="meta-grid">
           <div class="meta-card"><strong>${result.summary?.input_rows || 0}</strong><span>input rows</span></div>
@@ -778,20 +805,230 @@
       }
     }
 
-    async function processImport() {
+    // ---- Check table ---------------------------------------------------------
+    // One row per article in the dump (from /api/bunches/check or a saved
+    // run's kept rows); the fixes typed in here go with Approve and continue.
+    const check = { mode: "import", runId: null, data: null, edits: {}, filter: "problems" };
+
+    function checkKey(row) { return `${row.broncode}|${row.naam}`; }
+
+    function checkTarget() {
+      return document.getElementById(check.mode === "rerun" ? "checkPanelRerun" : "checkPanelImport");
+    }
+
+    function startCheck(data, mode, runId = null) {
+      check.mode = mode;
+      check.runId = runId;
+      check.data = data;
+      check.edits = {};
+      for (const row of data.rows) {
+        check.edits[checkKey(row)] = {
+          use: true,
+          article: row.article_suggestion ? { ...row.article_suggestion } : null,
+          ape: row.ape_suggestion?.ape ?? "",
+          rename: Boolean(row.ape_suggestion?.rename_from),
+        };
+      }
+      check.filter = data.summary.articles > data.summary.ok ? "problems" : "all";
+      document.getElementById("checkPanelImport").style.display = mode === "import" ? "" : "none";
+      document.getElementById("checkPanelRerun").style.display = mode === "rerun" ? "" : "none";
+      renderCheck();
+      checkTarget().scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+
+    function closeCheck() {
+      check.data = null;
+      document.getElementById("checkPanelImport").style.display = "none";
+      document.getElementById("checkPanelRerun").style.display = "none";
+    }
+
+    function setCheckEdit(key, path, value) {
+      const edit = check.edits[key];
+      if (!edit) return;
+      if (path.startsWith("article.")) {
+        edit.article = { ...(edit.article || {}), [path.slice(8)]: value };
+      } else {
+        edit[path] = value;
+      }
+    }
+
+    function setCheckFilter(filter) {
+      check.filter = filter;
+      renderCheck();
+    }
+
+    function problemPills(row) {
+      if (!row.problems.length) return '<span class="chk-pill ok">OK</span>';
+      const labels = { new_article: ["bad", "New article"], inactive_article: ["warn", "Inactive article"], missing_ape: ["bad", "APE missing"] };
+      return row.problems.map((problem) => {
+        const [kind, label] = labels[problem] || ["warn", problem];
+        return `<span class="chk-pill ${kind}">${label}</span>`;
+      }).join("");
+    }
+
+    function renderCheck() {
+      const target = checkTarget();
+      const data = check.data;
+      if (!data) return;
+      const summary = data.summary;
+      const rows = data.rows.filter((row) => check.filter === "all" || (check.filter === "problems" ? row.problems.length : !row.problems.length));
+      const input = (key, path, value, type = "text", cls = "chk-mid") =>
+        `<input type="${type}" class="${cls}" value="${escapeHtml(value ?? "")}" oninput="setCheckEdit(decodeURIComponent('${encodeURIComponent(key)}'), '${path}', this.value)">`;
+      const body = rows.map((row) => {
+        const key = checkKey(row);
+        const keyArg = `decodeURIComponent('${encodeURIComponent(key)}')`;
+        const edit = check.edits[key] || {};
+        let articleCell;
+        if (row.problems.includes("new_article")) {
+          const article = edit.article || {};
+          articleCell = `
+            <div class="row" style="gap:6px;">
+              <label>Variant<br>${input(key, "article.variant_code", article.variant_code, "text", "chk-narrow")}</label>
+              <label>Inlezen<br>${input(key, "article.broncode_inlezen", article.broncode_inlezen, "number", "chk-mid")}</label>
+              <label>Afronden<br>${input(key, "article.afronden", article.afronden, "number", "chk-narrow")}</label>
+              <label style="align-self:end;"><input type="checkbox" style="width:auto;" ${article.zonder_tak ? "checked" : ""} onchange="setCheckEdit(${keyArg}, 'article.zonder_tak', this.checked)"> zonder tak</label>
+            </div>
+            ${row.article_suggestion?.like ? `<div class="chk-hint">Filled in like ${escapeHtml(row.article_suggestion.like)}</div>` : '<div class="chk-hint">No similar article found -- check the fields.</div>'}`;
+        } else if (row.article) {
+          articleCell = `${escapeHtml(row.article.variant_code)} · inlezen ${escapeHtml(row.article.broncode_inlezen ?? "-")}${row.article.omschrijving !== row.naam ? `<div class="chk-hint">Artikel-beheer: ${escapeHtml(row.article.omschrijving)}</div>` : ""}${row.problems.includes("inactive_article") ? '<div class="chk-hint">Made active again on approve.</div>' : ""}`;
+        } else {
+          articleCell = "-";
+        }
+        let apeCell;
+        if (row.problems.includes("missing_ape")) {
+          const suggestion = row.ape_suggestion || {};
+          apeCell = `${input(key, "ape", edit.ape, "number", "chk-narrow")}
+            <div class="chk-hint">${escapeHtml(suggestion.why || "")}</div>
+            ${suggestion.rename_from ? `<label class="chk-hint"><input type="checkbox" style="width:auto;" ${edit.rename ? "checked" : ""} onchange="setCheckEdit(${keyArg}, 'rename', this.checked)"> replace "${escapeHtml(suggestion.rename_from)}" (mistyped) by this name</label>` : ""}`;
+        } else {
+          apeCell = escapeHtml(row.ape ?? "-");
+        }
+        return `
+          <tr class="${row.problems.length ? "chk-problem" : ""}">
+            <td>${problemPills(row)}</td>
+            <td>${row.broncode}</td>
+            <td><strong>${escapeHtml(row.naam)}</strong></td>
+            <td>${escapeHtml(row.hoes || "-")} · ${escapeHtml(row.tak || "-")}</td>
+            <td class="right">${row.bunches}<div class="chk-hint">${row.lines} line(s)</div></td>
+            <td>${articleCell}</td>
+            <td>${apeCell}</td>
+            <td>${row.problems.length ? `<input type="checkbox" style="width:auto;" ${edit.use ? "checked" : ""} onchange="setCheckEdit(${keyArg}, 'use', this.checked)" title="Save this fix">` : ""}</td>
+          </tr>`;
+      }).join("");
+      const problemsCount = summary.articles - summary.ok;
+      target.innerHTML = `
+        <div class="row" style="justify-content:space-between;">
+          <h2>${check.mode === "rerun" ? `Check run ${check.runId}` : "Check before the run"}</h2>
+          <button class="button" type="button" onclick="closeCheck()">Close</button>
+        </div>
+        <div class="row">
+          <span class="chk-pill ok">${summary.ok} OK</span>
+          ${summary.new_article ? `<span class="chk-pill bad">${summary.new_article} new article(s)</span>` : ""}
+          ${summary.missing_ape ? `<span class="chk-pill bad">${summary.missing_ape} APE missing</span>` : ""}
+          ${summary.inactive_article ? `<span class="chk-pill warn">${summary.inactive_article} inactive</span>` : ""}
+          <span class="muted">${summary.input_rows} dump lines · ${summary.articles} articles</span>
+        </div>
+        ${(data.skipped || []).length ? `<div class="warning"><strong>Skipped lines</strong><div class="muted" style="margin-top:6px;">${escapeHtml(data.skipped.join(" · "))}</div></div>` : ""}
+        <div class="chk-filters">
+          <button type="button" class="${check.filter === "problems" ? "on" : ""}" onclick="setCheckFilter('problems')">To fix (${problemsCount})</button>
+          <button type="button" class="${check.filter === "ok" ? "on" : ""}" onclick="setCheckFilter('ok')">OK (${summary.ok})</button>
+          <button type="button" class="${check.filter === "all" ? "on" : ""}" onclick="setCheckFilter('all')">All (${summary.articles})</button>
+        </div>
+        <div class="table-wrap">
+          <table class="chk-table">
+            <thead><tr><th>Status</th><th>Broncode</th><th>Name (from the dump)</th><th>Hoes · stems</th><th class="right">Bunches</th><th>Article</th><th>APE</th><th title="Save this fix">Fix</th></tr></thead>
+            <tbody>${body || '<tr><td colspan="8" class="muted">Nothing here.</td></tr>'}</tbody>
+          </table>
+        </div>
+        <div class="row">
+          <button class="button primary" type="button" onclick="approveCheck()">${problemsCount ? "Approve and continue" : "Continue"}</button>
+          <span class="muted">Ticked fixes are saved in Artikel-beheer / APE first, then the run is ${check.mode === "rerun" ? "calculated again" : "made"} and the files are ready to download. Rows left unticked are left out and listed as before.</span>
+        </div>`;
+    }
+
+    function collectFixes() {
+      const fixes = { articles: [], ape: [], reactivate: [] };
+      for (const row of check.data.rows) {
+        if (!row.problems.length) continue;
+        const edit = check.edits[checkKey(row)];
+        if (!edit?.use) continue;
+        if (row.problems.includes("new_article") && edit.article) {
+          fixes.articles.push({
+            broncode: row.broncode,
+            omschrijving: String(edit.article.omschrijving || row.naam).trim(),
+            variant_code: String(edit.article.variant_code || "").trim(),
+            broncode_inlezen: edit.article.broncode_inlezen === "" ? null : edit.article.broncode_inlezen,
+            afronden: edit.article.afronden === "" ? null : edit.article.afronden,
+            zonder_tak: Boolean(edit.article.zonder_tak),
+          });
+        }
+        if (row.problems.includes("inactive_article")) fixes.reactivate.push(row.broncode);
+        if (row.problems.includes("missing_ape") && Number(edit.ape) > 0) {
+          fixes.ape.push({ omschrijving: row.naam, ape: Number(edit.ape), rename_from: edit.rename ? (row.ape_suggestion?.rename_from || "") : "" });
+        }
+      }
+      return fixes;
+    }
+
+    async function runCheck() {
+      const pasteText = document.getElementById("pasteText").value;
+      const data = await api("/api/bunches/check", { method: "POST", body: JSON.stringify({ paste_text: pasteText }) });
+      startCheck(data, "import");
+    }
+
+    async function openRunCheck(runId) {
+      const data = await api(`/api/bunches/runs/${runId}/check`);
+      startCheck(data, "rerun", runId);
+    }
+
+    async function approveCheck() {
+      const fixes = collectFixes();
+      const missingVariant = fixes.articles.find((article) => !article.variant_code);
+      if (missingVariant) {
+        showFlash(`Article ${missingVariant.broncode} needs a variant (e.g. YBU5K) -- or untick it.`, "error");
+        return;
+      }
+      if (check.mode === "rerun") {
+        const result = await api(`/api/bunches/runs/${check.runId}/rerun`, { method: "POST", body: JSON.stringify({ fixes }) });
+        state.selectedRunId = result.run.id;
+        closeCheck();
+        await refreshState();
+        showFlash(`Run ${result.run.id} calculated again${fixesText(result.applied)}.`);
+        return;
+      }
+      await processImport(fixes);
+    }
+
+    function fixesText(applied) {
+      if (!applied) return "";
+      const parts = [];
+      if (applied.articles_added) parts.push(`${applied.articles_added} article(s) added`);
+      if (applied.articles_reactivated) parts.push(`${applied.articles_reactivated} made active`);
+      if (applied.ape_set) parts.push(`${applied.ape_set} APE saved${applied.ape_renamed ? ` (${applied.ape_renamed} renamed)` : ""}`);
+      return parts.length ? ` -- ${parts.join(", ")}` : "";
+    }
+
+    window.setCheckEdit = setCheckEdit;
+    window.setCheckFilter = setCheckFilter;
+    window.closeCheck = closeCheck;
+    window.approveCheck = () => approveCheck().catch((error) => showFlash(error.message, "error"));
+    window.openRunCheck = (runId) => openRunCheck(runId).catch((error) => showFlash(error.message, "error"));
+
+    async function processImport(fixes = null) {
       const pasteText = document.getElementById("pasteText").value;
       const vertrekDatum = document.getElementById("vertrekDatum").value;
       const label = document.getElementById("runLabel").value;
       const result = await api("/api/bunches/process", {
         method: "POST",
-        body: JSON.stringify({ paste_text: pasteText, vertrek_datum: vertrekDatum, label }),
+        body: JSON.stringify({ paste_text: pasteText, vertrek_datum: vertrekDatum, label, ...(fixes ? { fixes } : {}) }),
       });
       state.selectedRunId = result.run.id;
       document.getElementById("pasteText").value = "";
       document.getElementById("runLabel").value = "";
+      closeCheck();
       await refreshState();
       setActiveTab("results");
-      showFlash("Bunches import saved.");
+      showFlash(`Bunches import saved${fixesText(result.run.applied)}.`);
     }
 
     async function saveRunDate(runId) {
@@ -1041,6 +1278,7 @@
     window.setActiveTab = setActiveTab;
 
     document.getElementById("processBtn").addEventListener("click", () => processImport().catch((error) => showFlash(error.message, "error")));
+    document.getElementById("checkBtn").addEventListener("click", () => runCheck().catch((error) => showFlash(error.message, "error")));
     document.getElementById("refreshStateBtn").addEventListener("click", () => refreshState(true).catch((error) => showFlash(error.message, "error")));
     document.getElementById("saveArticleBtn").addEventListener("click", () => saveArticle().catch((error) => showFlash(error.message, "error")));
     document.getElementById("resetArticleBtn").addEventListener("click", resetArticleForm);
