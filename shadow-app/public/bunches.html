@@ -636,7 +636,7 @@
           <strong>${escapeHtml(warning.type || "warning")}</strong><br>
           ${escapeHtml(warning.message || "")}
           ${Array.isArray(warning.details) && warning.details.length ? `<div class="muted" style="margin-top:6px;">${escapeHtml(warning.details.join(", "))}</div>` : ""}
-          ${run.can_recheck && /^missing_/.test(warning.type || "") ? `<div style="margin-top:6px;"><a href="#" onclick="openRunCheck(${run.id}); return false;">Fix in the check table ↓</a></div>` : ""}
+          ${run.can_recheck && /^missing_/.test(warning.type || "") ? `<div style="margin-top:6px;"><a href="#" onclick="openRunCheckClick(${run.id}); return false;">Fix in the check table ↓</a></div>` : ""}
         </div>
       `).join("");
       const yybuSheets = Object.keys(result.yybu_files || {}).sort();
@@ -668,7 +668,7 @@
           <button class="button secondary" type="button" onclick="saveRunLabel(${run.id})">Save label</button>
           <button class="button secondary" type="button" onclick="saveRunDate(${run.id})">Save date</button>
           ${run.can_recheck
-            ? `<button class="button primary" type="button" onclick="openRunCheck(${run.id})">Check and run again</button>`
+            ? `<button class="button primary" type="button" onclick="openRunCheckClick(${run.id})">Check and run again</button>`
             : '<span class="muted">Made before the check table (or an older run): paste the dump again in Import to check it.</span>'}
           ${run.rerun_at ? `<span class="muted">Run again ${escapeHtml(formatTimestamp(run.rerun_at))}</span>` : ""}
         </div>
@@ -941,7 +941,7 @@
           </table>
         </div>
         <div class="row">
-          <button class="button primary" type="button" onclick="approveCheck()">${problemsCount ? "Approve and continue" : "Continue"}</button>
+          <button class="button primary" type="button" onclick="approveCheckClick()">${problemsCount ? "Approve and continue" : "Continue"}</button>
           <span class="muted">Ticked fixes are saved in Artikel-beheer / APE first, then the run is ${check.mode === "rerun" ? "calculated again" : "made"} and the files are ready to download. Rows left unticked are left out and listed as before.</span>
         </div>`;
     }
@@ -1011,8 +1011,10 @@
     window.setCheckEdit = setCheckEdit;
     window.setCheckFilter = setCheckFilter;
     window.closeCheck = closeCheck;
-    window.approveCheck = () => approveCheck().catch((error) => showFlash(error.message, "error"));
-    window.openRunCheck = (runId) => openRunCheck(runId).catch((error) => showFlash(error.message, "error"));
+    // Own names for the click handlers: a plain script's function is itself
+    // window.<name>, so a wrapper under the same name would call itself.
+    window.approveCheckClick = () => approveCheck().catch((error) => showFlash(error.message, "error"));
+    window.openRunCheckClick = (runId) => openRunCheck(runId).catch((error) => showFlash(error.message, "error"));
 
     async function processImport(fixes = null) {
       const pasteText = document.getElementById("pasteText").value;
