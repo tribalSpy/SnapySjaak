@@ -7402,6 +7402,20 @@ const databaseMigrations = [
       updated_at timestamptz NOT NULL DEFAULT now()
     )
   `,
+  // The Connect customer cards (PT / ES) uploaded in Sales manager ›
+  // Customers: address, postcode, contacts, credit limit ... per Connect code.
+  // An upload only adds or fills in, never removes a card.
+  `
+    CREATE TABLE IF NOT EXISTS sales_customer_cards (
+      code text PRIMARY KEY,
+      account text NOT NULL DEFAULT '',
+      country text NOT NULL DEFAULT '',
+      data jsonb NOT NULL DEFAULT '{}'::jsonb,
+      source_file text NOT NULL DEFAULT '',
+      imported_by text NOT NULL DEFAULT '',
+      imported_at timestamptz NOT NULL DEFAULT now()
+    )
+  `,
   // ---- Campagnes media (server/media.js) -- made on the BEAST PC.
   `
     CREATE TABLE IF NOT EXISTS media_themes (

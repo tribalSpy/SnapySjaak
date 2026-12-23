@@ -2,9 +2,10 @@
 // app during a visit, or by the shop itself through a one-time link without
 // a login), shop visits with their reports, and follow-ups (also a task in
 // the Tasks widget). Everything lives in its own sales_* tables
-// (server/db.js); the PT Connect customers are only read (customer_map).
-// Phase 2 adds the customer database with the district map, sales history,
-// Fust uit and transport.
+// (server/db.js); the PT / ES Connect customers are only read (customer_map).
+// Customers (PT + ES): the Connect customer cards uploaded here, Klant
+// inzicht's purchase figures and a map (src/iberia-geo.js). Phase 2 adds
+// sales history, Fust uit and transport.
 import crypto from "node:crypto";
 import { dbQuery, isDatabaseEnabled } from "./db.js";
 import { createSystemTask } from "./tasks.js";
@@ -12,7 +13,16 @@ import { createSystemTask } from "./tasks.js";
 export const SALES_ACCOUNT_STATUSES = ["prospect", "active", "lost"];
 export const SALES_INTAKE_STATUSES = ["draft", "sent", "submitted", "approved", "rejected"];
 export const SALES_VISIT_STATUSES = ["planned", "done", "cancelled"];
-export const SALES_PT_LANDS = new Set(["PT", "P", "PRT", "PORTUGAL"]);
+// Connect writes the land as "POR" / "SPA" (klant gegevens and the cards).
+export const SALES_PT_LANDS = new Set(["PT", "P", "PRT", "POR", "PORTUGAL"]);
+export const SALES_ES_LANDS = new Set(["ES", "E", "ESP", "SPA", "SPAIN", "SPANJE", "ESPANA", "ESPAÑA"]);
+// "PT" / "ES" for a land as Connect writes it, else "".
+export function salesCountryOf(land) {
+  const key = String(land || "").trim().toUpperCase();
+  if (SALES_PT_LANDS.has(key)) return "PT";
+  if (SALES_ES_LANDS.has(key)) return "ES";
+  return "";
+}
 const INTAKE_LINK_DAYS = 14;
 
 // The form's fields (all text) -- anything else in a posted form is dropped.
@@ -178,15 +188,205 @@ async function updateAccount(accountId, fields) {
   );
   return accountRow(result.rows[0]);
 }
-// A PT Connect customer gets its account row the first time it is used.
+// A PT / ES Connect customer gets its account row the first time it is used.
 async function accountForConnectCode(code, ptCustomers, by) {
   const key = text(code, 40).toUpperCase();
   if (!key) return null;
   const existing = (await dbQuery("SELECT * FROM sales_accounts WHERE upper(connect_code) = $1 ORDER BY id LIMIT 1", [key])).rows[0];
   if (existing) return accountRow(existing);
   const customer = (await ptCustomers()).find((entry) => entry.code === key);
-  if (!customer) return null;
-  return insertAccount({ status: "active", connect_code: key, name: customer.name || key, city: customer.city, postcode: customer.postcode }, by);
+  const card = (await dbQuery("SELECT data FROM sales_customer_cards WHERE code = $1", [key]).catch(() => ({ rows: [] }))).rows[0]?.data || null;
+  if (!customer && !card) return null;
+  const phone = card && !card.phone_broken ? card.phone : "";
+  const contact = card?.contacts?.[0] || null;
+  return insertAccount({
+    status: "active", connect_code: key, name: card?.name || customer?.name || key,
+    address: card?.address || "", city: card?.city || customer?.city || "", postcode: card?.postcode || customer?.postcode || "",
+    phone, contact_name: contact?.name || "", contact_position: contact?.role || "",
+  }, by);
+}
+
+// ---- Connect customer cards (Sales manager › Customers) ---------------------
+// Connect's "klantkaart" print saved as CSV (";"): a block per customer that
+// starts with "Verkorte naam :;<code>;Rekening :;<account>", the name on the
+// next line, then Adres / Postcode / Plaats (two columns: the second is the
+// other address when there is one), Land, Telefoon, the contacts, remarks,
+// language, credit limit, payment term and codes 1-9. Connect writes the text
+// in code page 850 (ñ = byte 0xA4); a file saved again as UTF-8 also reads.
+const CP850_HIGH = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜø£Ø×ƒáíóúñÑªº¿®¬½¼¡«»░▒▓│┤ÁÂÀ©╣║╗╝¢¥┐└┴┬├─┼ãÃ╚╔╩╦╠═╬¤ðÐÊËÈıÍÎÏ┘┌█▄¦Ì▀ÓßÔÒõÕµþÞÚÛÙýÝ¯´­±‗¾¶§÷¸°¨·¹³²■ ";
+export function decodeConnectText(buffer) {
+  const bytes = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer || []);
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes).replace(/^﻿/, "");
+  } catch {
+    let out = "";
+    for (const byte of bytes) out += byte < 128 ? String.fromCharCode(byte) : CP850_HIGH[byte - 128];
+    return out;
+  }
+}
+export function parseConnectCustomerCards(textValue) {
+  const cards = [];
+  let card = null;
+  let mode = "";
+  const both = (cells) => [text(cells[1], 200), text(cells[2], 200)];
+  for (const raw of String(textValue || "").split(/\r?\n/)) {
+    const cells = raw.split(";").map((cell) => cell.trim());
+    const label = cells[0] || "";
+    if (/^=+$/.test(label)) { mode = ""; continue; }
+    if (/^Verkorte naam/i.test(label)) {
+      card = { code: text(cells[1], 40).toUpperCase(), account: text(cells[3], 40), name: "", name2: "", contacts: [], notes: [], codes: {} };
+      if (card.code) cards.push(card);
+      mode = "name";
+      continue;
+    }
+    if (!card) continue;
+    if (/^-+$/.test(label)) {
+      if (mode === "contacthead") mode = "contacts";
+      else mode = "";
+      continue;
+    }
+    if (mode === "name") {
+      if (!card.name) { card.name = text(label, 200); card.name2 = text(cells[1], 200); } else if (label) card.name2 = [card.name2, text(label, 200)].filter(Boolean).join(" ");
+      continue;
+    }
+    if (/^Opmerkingen/i.test(label)) { mode = "notes"; continue; }
+    if (/^Adres\b/i.test(label)) { [card.address, card.address2] = both(cells); mode = ""; continue; }
+    if (/^Postcode\b/i.test(label)) { [card.postcode, card.postcode2] = both(cells); continue; }
+    if (/^Plaats\b/i.test(label)) { [card.city, card.city2] = both(cells); continue; }
+    if (/^Land\b/i.test(label)) { card.land = text(cells[1], 20).toUpperCase(); card.land_name = text(cells[2], 60); continue; }
+    if (/^Telefoon\s*:/i.test(label)) { card.phone = text(cells[1], 40); card.bank_name = text(cells[3], 80); continue; }
+    if (/^Tel\.prive/i.test(label)) { card.phone2 = text(cells[1], 40); card.bank_number = text(cells[3], 80); continue; }
+    if (/^Telefax/i.test(label)) { card.fax = text(cells[1], 40); continue; }
+    if (/^Modem/i.test(label)) continue;
+    if (/^Kontakt persoon/i.test(label)) { mode = "contacthead"; continue; }
+    if (mode === "contacts") {
+      if (label) card.contacts.push({ name: text(label, 120), role: text(cells[1], 120), phone: text(cells[2], 40) });
+      continue;
+    }
+    if (mode === "notes") {
+      const note = cells.filter(Boolean).join(" ");
+      if (note) card.notes.push(text(note, 300));
+      continue;
+    }
+    if (/^Taal-code/i.test(label)) { card.language = text(cells[2], 20).replace(/[()]/g, ""); card.credit_limit = Number(cells[4]) || 0; continue; }
+    if (/^Valuta-code/i.test(label)) { card.currency = text(cells[1], 10); continue; }
+    if (/^TariefGrp/i.test(label)) { card.tariff_group = cells.slice(1, 4).filter(Boolean).join(" / "); continue; }
+    if (/^Betalingsconditie/i.test(label)) { card.payment_term = text(cells[1], 20); continue; }
+    if (/^Bankrelatie/i.test(label)) { card.commission = text(cells[3], 40); continue; }
+    if (label === "Code" && cells[3]) { card.codes[text(cells[1], 4)] = text(cells[3], 120); continue; }
+  }
+  for (const entry of cards) {
+    // A second column equal to the first is the same address.
+    if (entry.address2 === entry.address) entry.address2 = "";
+    if (entry.postcode2 === entry.postcode) entry.postcode2 = "";
+    if (entry.city2 === entry.city) entry.city2 = "";
+    // A phone that went through Excel ("3,51263E+11") lost its digits.
+    entry.phone_broken = /\d[.,]\d+E\+\d+/i.test(entry.phone || "");
+    entry.country = salesCountryOf(entry.land);
+  }
+  return cards;
+}
+// New values fill in or replace; an empty value never wipes a known one.
+function mergeCard(current, next) {
+  const out = { ...(current || {}) };
+  for (const [key, value] of Object.entries(next || {})) {
+    if (Array.isArray(value)) { if (value.length) out[key] = value; continue; }
+    if (value && typeof value === "object") { if (Object.keys(value).length) out[key] = value; continue; }
+    if (key === "phone" && next.phone_broken && current?.phone && !current.phone_broken) continue;
+    if (key === "phone_broken" && next.phone_broken && current?.phone && !current.phone_broken) continue;
+    if (value !== "" && value !== null && value !== undefined && value !== 0) out[key] = value;
+    else if (!(key in out)) out[key] = value;
+  }
+  return out;
+}
+async function importCustomerCards(buffer, fileName, by) {
+  const cards = parseConnectCustomerCards(decodeConnectText(buffer));
+  if (!cards.length) throw new Error("No customer cards found (expected Connect's klantkaart print: \"Verkorte naam :;<code>;Rekening :;…\")");
+  const kept = cards.filter((card) => card.country);
+  const skipped = cards.filter((card) => !card.country).map((card) => `${card.code} (${card.land || "?"})`);
+  const existing = new Map((await dbQuery("SELECT code, data FROM sales_customer_cards WHERE code = ANY($1::text[])", [kept.map((card) => card.code)])).rows.map((row) => [row.code, row.data]));
+  let added = 0;
+  let updated = 0;
+  for (const card of kept) {
+    const merged = mergeCard(existing.get(card.code), card);
+    if (existing.has(card.code)) updated += 1; else added += 1;
+    await dbQuery(
+      `INSERT INTO sales_customer_cards (code, account, country, data, source_file, imported_by, imported_at) VALUES ($1, $2, $3, $4, $5, $6, now())
+       ON CONFLICT (code) DO UPDATE SET account = COALESCE(NULLIF(EXCLUDED.account, ''), sales_customer_cards.account), country = EXCLUDED.country,
+         data = EXCLUDED.data, source_file = EXCLUDED.source_file, imported_by = EXCLUDED.imported_by, imported_at = now()`,
+      [card.code, card.account || "", card.country, JSON.stringify(merged), text(fileName, 200), by || ""],
+    );
+  }
+  return {
+    cards: kept.length, added, updated, skipped,
+    by_country: kept.reduce((counts, card) => ({ ...counts, [card.country]: (counts[card.country] || 0) + 1 }), {}),
+    broken_phones: kept.filter((card) => card.phone_broken).length,
+  };
+}
+
+// The customer table: every PT / ES customer we know -- its card, its
+// klant gegevens entry, its Klant inzicht figures (purchase value per month,
+// groups, vs last year) and what the sales manager has on it (account,
+// visits, follow-ups). One row per Connect code; the page groups codes of one
+// Connect account (Rekening) into a company.
+async function buildCustomerList({ connectCustomers, customerFigures, fresh }) {
+  const [cards, accounts, customers, figures] = await Promise.all([
+    dbQuery("SELECT code, account, country, data, imported_at FROM sales_customer_cards"),
+    dbQuery(`SELECT a.id, a.name, a.status, a.salesman, upper(a.connect_code) AS code,
+        (SELECT max(planned_date) FROM sales_visits v WHERE v.account_id = a.id AND v.status = 'done') AS last_visit,
+        (SELECT min(planned_date) FROM sales_visits v WHERE v.account_id = a.id AND v.status = 'planned') AS next_visit,
+        (SELECT count(*)::int FROM sales_visits v WHERE v.account_id = a.id AND v.status = 'done') AS visits,
+        (SELECT count(*)::int FROM sales_followups f LEFT JOIN app_tasks t ON t.id = f.task_id WHERE f.account_id = a.id AND f.done_at IS NULL AND COALESCE(t.status, '') <> 'done') AS open_followups
+      FROM sales_accounts a WHERE COALESCE(a.connect_code, '') <> ''`),
+    connectCustomers(),
+    customerFigures({ fresh }).catch((error) => ({ error: error instanceof Error ? error.message : String(error), by_code: {} })),
+  ]);
+  const cardByCode = new Map(cards.rows.map((row) => [row.code, row]));
+  const accountByCode = new Map(accounts.rows.map((row) => [row.code, row]));
+  const connectByCode = new Map(customers.map((row) => [row.code, row]));
+  const figureByCode = figures.by_code || {};
+  const codes = new Set([...cardByCode.keys(), ...connectByCode.keys(), ...Object.keys(figureByCode)]);
+  const rows = [];
+  for (const code of codes) {
+    const cardRow = cardByCode.get(code);
+    const card = cardRow?.data || null;
+    const connect = connectByCode.get(code) || null;
+    const country = cardRow?.country || salesCountryOf(connect?.land) || figureByCode[code]?.country || "";
+    if (!country) continue;
+    const account = accountByCode.get(code) || null;
+    rows.push({
+      code,
+      account_number: cardRow?.account || "",
+      country,
+      name: card?.name || connect?.name || figureByCode[code]?.name || code,
+      name2: card?.name2 || "",
+      address: card?.address || "",
+      postcode: card?.postcode || connect?.postcode || "",
+      city: card?.city || connect?.city || "",
+      address2: card?.address2 || "",
+      postcode2: card?.postcode2 || "",
+      city2: card?.city2 || "",
+      card,
+      card_imported_at: cardRow?.imported_at || null,
+      gebied: connect?.gebied || "",
+      type: connect?.type || "",
+      is_retour: Boolean(connect?.is_retour),
+      figures: figureByCode[code] || null,
+      sales: account ? {
+        account_id: Number(account.id), status: account.status, salesman: account.salesman || "", last_visit: account.last_visit, next_visit: account.next_visit,
+        visits: account.visits || 0, open_followups: account.open_followups || 0,
+      } : null,
+    });
+  }
+  rows.sort((left, right) => (right.figures?.value || 0) - (left.figures?.value || 0) || left.name.localeCompare(right.name));
+  return {
+    customers: rows,
+    range: figures.range || null,
+    last_year: figures.last_year || null,
+    sales_lines: figures.sales_lines || null,
+    figures_error: figures.error || "",
+    cards: cards.rows.length,
+  };
 }
 
 // ---- Follow-up tasks (best effort) -----------------------------------------
@@ -233,7 +433,7 @@ function linkBase(req) {
 // ---------------------------------------------------------------------------
 // HTTP (logged in)
 
-export function createSalesRoutes({ sendJson, readRequestJson, requirePermission, PERMISSIONS, ptCustomers, sendEmail, readUsers }) {
+export function createSalesRoutes({ sendJson, readRequestJson, requirePermission, PERMISSIONS, ptCustomers, sendEmail, readUsers, customerFigures = async () => ({ by_code: {} }) }) {
   return async function handleSalesRoute(req, res, url, requestUser) {
     const pathname = url.pathname;
     if (pathname !== "/api/sales" && !pathname.startsWith("/api/sales/")) return false;
@@ -259,7 +459,27 @@ export function createSalesRoutes({ sendJson, readRequestJson, requirePermission
         }
       }
 
-      // ---- Accounts (prospects + PT Connect customers to pick from)
+      // ---- Customers (PT / ES): the table + map, and the card upload
+      if (pathname === "/api/sales/customers" && method === "GET") {
+        sendJson(res, 200, await buildCustomerList({ connectCustomers: ptCustomers, customerFigures, fresh: url.searchParams.get("fresh") === "1" }));
+        return true;
+      }
+      if (pathname === "/api/sales/customers/import" && method === "POST") {
+        const body = await readRequestJson(req, 8 * 1024 * 1024);
+        const base64 = String(body?.file_base64 || "").replace(/^data:[^,]*,/, "");
+        if (!base64) {
+          sendJson(res, 400, { error: "Choose the Connect customer file (CSV)" });
+          return true;
+        }
+        try {
+          sendJson(res, 200, await importCustomerCards(Buffer.from(base64, "base64"), body?.file_name, by));
+        } catch (importError) {
+          sendJson(res, 400, { error: importError instanceof Error ? importError.message : String(importError) });
+        }
+        return true;
+      }
+
+      // ---- Accounts (prospects + PT / ES Connect customers to pick from)
       if (pathname === "/api/sales/accounts" && method === "GET") {
         const [rows, customers] = await Promise.all([
           dbQuery(`SELECT a.*,
@@ -279,7 +499,7 @@ export function createSalesRoutes({ sendJson, readRequestJson, requirePermission
           ? await accountForConnectCode(body.connect_code, ptCustomers, by)
           : await insertAccount(body, by);
         if (!account) {
-          sendJson(res, 400, { error: "Give a name (or a PT Connect customer code)" });
+          sendJson(res, 400, { error: "Give a name (or a PT / ES Connect customer code)" });
           return true;
         }
         sendJson(res, 200, { account });

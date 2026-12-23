@@ -4,11 +4,13 @@
 // light accounts list and the settings. Server: server/sales.js.
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { PT_DISTRICTS, ptDistrictForPostcode, validIban, validPtNif } from "./pt-districts.js";
+import { IBERIA_ISLANDS, IBERIA_OUTLINE, PT_ES_BORDER, locateCustomer } from "./iberia-geo.js";
 
 const TABS = [
   ["visits", "Visits"],
   ["followups", "Follow-ups"],
   ["intakes", "New accounts"],
+  ["customers", "Customers"],
   ["accounts", "Accounts"],
   ["settings", "Settings"],
 ];
@@ -323,7 +325,7 @@ export function PublicIntakePage({ token, apiJson }) {
 }
 
 // ---------------------------------------------------------------------------
-// Customer picker: accounts + PT Connect customers without an account yet.
+// Customer picker: accounts + PT / ES Connect customers without an account yet.
 
 function CustomerPicker({ accounts, connectCustomers, value, onChange }) {
   const [search, setSearch] = useState("");
@@ -389,6 +391,7 @@ export default function SalesManagerPage({ apiJson, currentUser }) {
       {tab === "visits" && <VisitsTab {...shared} />}
       {tab === "followups" && <FollowupsTab {...shared} />}
       {tab === "intakes" && <IntakesTab {...shared} />}
+      {tab === "customers" && <CustomersTab {...shared} chooseTab={chooseTab} />}
       {tab === "accounts" && <AccountsTab {...shared} />}
       {tab === "settings" && <SettingsTab {...shared} onSaved={loadMeta} />}
     </section>
@@ -720,6 +723,461 @@ function IntakesTab({ apiJson, meta, accounts, reloadAccounts, setError, setMess
   );
 }
 
+// ---- Customers (PT / ES): table + map ---------------------------------------
+// Every PT / ES customer: its Connect card (uploaded here), Klant inzicht's
+// purchase value of the last 12 months and the sales manager's visits and
+// follow-ups. Codes of one Connect account (Rekening) are one company.
+const COUNTRY_LABEL = { PT: "Portugal", ES: "Spain" };
+function euro(value) {
+  return `€ ${Math.round(Number(value) || 0).toLocaleString("nl-NL")}`;
+}
+function count(value) {
+  return Math.round(Number(value) || 0).toLocaleString("nl-NL");
+}
+function monthLabel(month) {
+  if (!month) return "";
+  const [year, number] = month.split("-").map(Number);
+  return new Date(Date.UTC(year, number - 1, 1)).toLocaleDateString("en-GB", { month: "short", year: "2-digit", timeZone: "UTC" });
+}
+function monthsOfRange(range) {
+  if (!range?.from || !range?.to) return [];
+  const out = [];
+  let [year, month] = range.from.split("-").map(Number);
+  for (let guard = 0; guard < 40; guard += 1) {
+    const key = `${year}-${String(month).padStart(2, "0")}`;
+    out.push(key);
+    if (key >= range.to) break;
+    month += 1;
+    if (month > 12) { month = 1; year += 1; }
+  }
+  return out;
+}
+function shortDay(value) {
+  const day = dayOnly(value);
+  if (!day) return "";
+  return new Date(`${day}T12:00:00`).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "2-digit" });
+}
+function fileToBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(reader.error || new Error("The file could not be read"));
+    reader.readAsDataURL(file);
+  });
+}
+
+// One row per company (codes sharing a Connect account) or per code.
+function groupCustomers(customers, perCompany) {
+  const groups = new Map();
+  for (const customer of customers) {
+    const key = perCompany && customer.account_number ? `A${customer.account_number}` : `C${customer.code}`;
+    const group = groups.get(key) || { key, members: [] };
+    group.members.push(customer);
+    groups.set(key, group);
+  }
+  return [...groups.values()].map(({ key, members }) => {
+    const byValue = [...members].sort((left, right) => (right.figures?.value || 0) - (left.figures?.value || 0));
+    const lead = byValue[0];
+    const months = {};
+    const yoy = [0, 0, 0, 0];
+    let hasYoy = false;
+    const hgroups = new Map();
+    let value = 0;
+    let pieces = 0;
+    for (const member of members) {
+      const figures = member.figures;
+      if (!figures) continue;
+      value += figures.value || 0;
+      pieces += figures.pieces || 0;
+      for (const [month, [monthPieces, monthValue]] of Object.entries(figures.months || {})) {
+        const entry = months[month] || (months[month] = [0, 0]);
+        entry[0] += monthPieces;
+        entry[1] += monthValue;
+      }
+      if (Array.isArray(figures.yoy)) { hasYoy = true; figures.yoy.forEach((amount, index) => { yoy[index] += Number(amount) || 0; }); }
+      for (const [name, groupPieces, groupValue] of figures.hgroups || []) {
+        const entry = hgroups.get(name) || [name, 0, 0];
+        entry[1] += groupPieces;
+        entry[2] += groupValue;
+        hgroups.set(name, entry);
+      }
+    }
+    const located = members.map((member) => locateCustomer(member)).find(Boolean) || null;
+    const salesOf = members.map((member) => member.sales).filter(Boolean);
+    const visits = salesOf.map((entry) => dayOnly(entry.last_visit)).filter(Boolean).sort();
+    const nexts = salesOf.map((entry) => dayOnly(entry.next_visit)).filter(Boolean).sort();
+    const card = members.find((member) => member.card)?.card || null;
+    return {
+      key,
+      members,
+      codes: members.map((member) => member.code).sort(),
+      name: card?.name || lead.name,
+      name2: card?.name2 || lead.name2 || "",
+      country: lead.country,
+      city: lead.city || members.find((member) => member.city)?.city || "",
+      postcode: lead.postcode || members.find((member) => member.postcode)?.postcode || "",
+      account_number: lead.account_number,
+      card,
+      place: located,
+      value,
+      pieces,
+      months,
+      months_bought: Object.values(months).filter(([, monthValue]) => monthValue > 0).length,
+      last_month: Object.keys(months).filter((month) => months[month][1] > 0 || months[month][0] > 0).sort().pop() || "",
+      yoy: hasYoy ? yoy : null,
+      hgroups: [...hgroups.values()].sort((left, right) => right[2] - left[2] || right[1] - left[1]).slice(0, 4),
+      sales: salesOf.length ? {
+        account_ids: salesOf.map((entry) => entry.account_id),
+        salesman: salesOf.map((entry) => entry.salesman).filter(Boolean)[0] || "",
+        last_visit: visits[visits.length - 1] || "",
+        next_visit: nexts[0] || "",
+        visits: salesOf.reduce((sum, entry) => sum + (entry.visits || 0), 0),
+        open_followups: salesOf.reduce((sum, entry) => sum + (entry.open_followups || 0), 0),
+      } : null,
+    };
+  });
+}
+function yoyChange(yoy) {
+  if (!yoy) return null;
+  const [, , now, before] = yoy;
+  if (!before && !now) return null;
+  if (!before) return { label: "new", tone: "up" };
+  const change = ((now - before) / before) * 100;
+  return { label: `${change > 0 ? "+" : ""}${Math.round(change)}%`, tone: change >= 5 ? "up" : change <= -5 ? "down" : "flat" };
+}
+
+const MAP_BOUNDS = { west: -9.8, east: 4.5, north: 44.0, south: 35.8 };
+const MAP_SCALE = 60;
+const MAP_COS = Math.cos((40 * Math.PI) / 180);
+function project(lat, lon) {
+  return [(lon - MAP_BOUNDS.west) * MAP_COS * MAP_SCALE, (MAP_BOUNDS.north - lat) * MAP_SCALE];
+}
+const MAP_WIDTH = (MAP_BOUNDS.east - MAP_BOUNDS.west) * MAP_COS * MAP_SCALE;
+const MAP_HEIGHT = (MAP_BOUNDS.north - MAP_BOUNDS.south) * MAP_SCALE;
+const ringPath = (ring, close = true) => ring.map(([lat, lon], index) => `${index ? "L" : "M"}${project(lat, lon).map((value) => value.toFixed(1)).join(" ")}`).join(" ") + (close ? " Z" : "");
+
+function IberiaCustomerMap({ areas, selected, onSelect }) {
+  const [hover, setHover] = useState(null);
+  const onMap = areas.filter((area) => area.lon >= MAP_BOUNDS.west && area.lon <= MAP_BOUNDS.east && area.lat >= MAP_BOUNDS.south && area.lat <= MAP_BOUNDS.north);
+  const offMap = areas.filter((area) => !onMap.includes(area));
+  const max = Math.max(1, ...onMap.map((area) => area.value));
+  const radius = (area) => 5 + Math.sqrt(area.value / max) * 24;
+  const shown = hover ? areas.find((area) => area.key === hover) : null;
+  return (
+    <div className="sm-map">
+      <svg viewBox={`0 0 ${MAP_WIDTH.toFixed(0)} ${MAP_HEIGHT.toFixed(0)}`} role="img" aria-label="Customers per district (Portugal) and province (Spain), sized by purchase value">
+        <path d={ringPath(IBERIA_OUTLINE)} className="sm-map-land" />
+        {IBERIA_ISLANDS.map((ring, index) => <path key={index} d={ringPath(ring)} className="sm-map-land" />)}
+        <path d={ringPath(PT_ES_BORDER, false)} className="sm-map-border" />
+        <text x={project(39.6, -8.6)[0]} y={project(39.6, -8.6)[1]} className="sm-map-country">PORTUGAL</text>
+        <text x={project(40.2, -3.6)[0]} y={project(40.2, -3.6)[1]} className="sm-map-country">SPAIN</text>
+        {[...onMap].sort((left, right) => right.value - left.value).map((area) => {
+          const [x, y] = project(area.lat, area.lon);
+          const r = radius(area);
+          const isOn = selected === area.key;
+          return (
+            <g key={area.key} className={`sm-map-dot${area.buying ? " buying" : ""}${isOn ? " on" : ""}`}
+              onMouseEnter={() => setHover(area.key)} onMouseLeave={() => setHover(null)} onClick={() => onSelect(isOn ? "" : area.key)}>
+              <circle cx={x} cy={y} r={r + 6} className="sm-map-hit" />
+              <circle cx={x} cy={y} r={r} />
+              {r >= 10 && <text x={x} y={y + 4} textAnchor="middle">{area.count}</text>}
+              <title>{`${area.name}: ${area.count} customer${area.count === 1 ? "" : "s"} · ${euro(area.value)}`}</title>
+            </g>
+          );
+        })}
+      </svg>
+      <div className="sm-map-side">
+        <div className="sm-map-legend">
+          <span><i className="sm-key buying" /> bought in the period</span>
+          <span><i className="sm-key" /> no purchases</span>
+          <span className="muted">Size = purchase value. Click a bubble to filter the table.</span>
+        </div>
+        {shown ? (
+          <div className="sm-map-info">
+            <strong>{shown.name}</strong> <span className="muted">{COUNTRY_LABEL[shown.country]}</span>
+            <div>{shown.count} customer{shown.count === 1 ? "" : "s"} · {euro(shown.value)}</div>
+            <ul>{shown.names.slice(0, 8).map((name) => <li key={name}>{name}</li>)}</ul>
+          </div>
+        ) : (
+          <div className="sm-map-areas">
+            {[...areas].sort((left, right) => right.value - left.value).slice(0, 12).map((area) => (
+              <button type="button" key={area.key} className={`link-button${selected === area.key ? " on" : ""}`} onClick={() => onSelect(selected === area.key ? "" : area.key)}>
+                {area.name} <span className="muted">{area.count} · {euro(area.value)}</span>
+              </button>
+            ))}
+          </div>
+        )}
+        {offMap.length > 0 && <div className="muted">Not on the map: {offMap.map((area) => `${area.name} (${area.count})`).join(", ")}</div>}
+      </div>
+    </div>
+  );
+}
+
+function MonthBars({ months, range }) {
+  const keys = monthsOfRange(range);
+  const max = Math.max(1, ...keys.map((key) => months[key]?.[1] || 0));
+  return (
+    <div className="sm-bars" role="img" aria-label="Purchase value per month">
+      {keys.map((key) => {
+        const [pieces, value] = months[key] || [0, 0];
+        return (
+          <div key={key} className="sm-bar" title={`${monthLabel(key)}: ${euro(value)} · ${count(pieces)} pcs`}>
+            <div className="sm-bar-track"><div className="sm-bar-fill" style={{ height: `${value > 0 ? Math.max(3, (value / max) * 100) : 0}%` }} /></div>
+            <span>{monthLabel(key).slice(0, 3)}</span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function CustomerDetail({ row, range, lastYear, onMakeAccount, onOpenAccounts, onClose }) {
+  const change = yoyChange(row.yoy);
+  return (
+    <div className="sm-cust-detail">
+      <div className="sm-cust-head">
+        <div>
+          <h3>{row.name}</h3>
+          {row.name2 && <div className="muted">{row.name2}</div>}
+          <div className="muted">{row.codes.join(" · ")}{row.account_number ? ` · Rekening ${row.account_number}` : ""} · {COUNTRY_LABEL[row.country]}</div>
+        </div>
+        <button type="button" className="link-button" onClick={onClose}>✕</button>
+      </div>
+      <div className="sm-cust-grid">
+        <div>
+          <h4>Purchase value per month</h4>
+          <MonthBars months={row.months} range={range} />
+          <div className="sm-cust-figures">
+            <span><strong>{euro(row.value)}</strong> · {count(row.pieces)} pcs · {row.months_bought}/{monthsOfRange(range).length} months</span>
+            {row.yoy && (
+              <span>Sales list: {euro(row.yoy[2])} vs {euro(row.yoy[3])} last year{lastYear ? ` (${shortDay(lastYear.from)} – ${shortDay(lastYear.to)})` : ""}
+                {change && <b className={`sm-change ${change.tone}`}> {change.label}</b>}
+              </span>
+            )}
+          </div>
+          {row.hgroups.length > 0 && (
+            <>
+              <h4>Top groups</h4>
+              <table className="data-table compact">
+                <tbody>{row.hgroups.map(([name, pieces, value]) => <tr key={name}><td>{name}</td><td className="num">{count(pieces)} pcs</td><td className="num">{euro(value)}</td></tr>)}</tbody>
+              </table>
+            </>
+          )}
+        </div>
+        <div>
+          <h4>Connect card</h4>
+          {row.card ? (
+            <dl className="sm-card">
+              <dt>Address</dt><dd>{row.card.address}<br />{row.card.postcode} {row.card.city}</dd>
+              {(row.card.address2 || row.card.city2) && <><dt>Other address</dt><dd>{row.card.address2}<br />{row.card.postcode2} {row.card.city2}</dd></>}
+              <dt>Area</dt><dd>{row.place ? `${row.place.name}${row.place.how === "place" ? " (from the place name)" : ""}` : "not found"}</dd>
+              <dt>Phone</dt><dd>{row.card.phone_broken ? <span className="sm-warn" title="The file went through Excel: the digits are lost. Export the cards again without opening them in Excel.">lost in Excel ({row.card.phone})</span> : row.card.phone || "—"}</dd>
+              {row.card.contacts?.length > 0 && <><dt>Contacts</dt><dd>{row.card.contacts.map((contact) => [contact.name, contact.role, contact.phone].filter(Boolean).join(" · ")).join("; ")}</dd></>}
+              <dt>Language</dt><dd>{row.card.language || "—"}</dd>
+              <dt>Credit limit</dt><dd>{row.card.credit_limit ? euro(row.card.credit_limit) : "—"}</dd>
+              <dt>Payment term</dt><dd>{row.card.payment_term || "—"}{row.card.currency ? ` · ${row.card.currency}` : ""}</dd>
+              {row.card.notes?.length > 0 && <><dt>Remarks</dt><dd>{row.card.notes.join(" ")}</dd></>}
+            </dl>
+          ) : <p className="muted">No Connect card uploaded for this customer yet.</p>}
+          <h4>Sales</h4>
+          {row.sales ? (
+            <p>
+              {row.sales.visits} visit{row.sales.visits === 1 ? "" : "s"}{row.sales.last_visit ? `, last ${shortDay(row.sales.last_visit)}` : ""}
+              {row.sales.next_visit ? ` · next ${shortDay(row.sales.next_visit)}` : ""}
+              {row.sales.open_followups ? ` · ${row.sales.open_followups} open follow-up${row.sales.open_followups === 1 ? "" : "s"}` : ""}
+              {row.sales.salesman ? ` · ${row.sales.salesman}` : ""}
+              {" "}<button type="button" className="link-button" onClick={onOpenAccounts}>Open in Accounts</button>
+            </p>
+          ) : (
+            <p className="muted">No sales account yet. <button type="button" onClick={() => onMakeAccount(row.codes[0])}>Make account</button></p>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const CUSTOMER_SORTS = {
+  name: (row) => row.name.toLowerCase(),
+  area: (row) => `${row.country}${row.place?.name || "~"}`,
+  value: (row) => row.value,
+  pieces: (row) => row.pieces,
+  change: (row) => (row.yoy ? (row.yoy[3] ? (row.yoy[2] - row.yoy[3]) / row.yoy[3] : 9) : -9),
+  months: (row) => row.months_bought,
+  last: (row) => row.last_month,
+  visit: (row) => row.sales?.last_visit || "",
+};
+
+function CustomersTab({ apiJson, setError, setMessage, reloadAccounts, chooseTab }) {
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [country, setCountry] = useState("");
+  const [search, setSearch] = useState("");
+  const [onlyBuying, setOnlyBuying] = useState(false);
+  const [perCompany, setPerCompany] = useState(true);
+  const [area, setArea] = useState("");
+  const [sort, setSort] = useState({ key: "value", dir: -1 });
+  const [openKey, setOpenKey] = useState("");
+  const [uploading, setUploading] = useState(false);
+  const fileRef = useRef(null);
+  const load = useCallback((fresh = false) => {
+    setLoading(true);
+    return apiJson(`/api/sales/customers${fresh ? "?fresh=1" : ""}`)
+      .then(setData)
+      .catch((loadError) => setError(loadError.message))
+      .finally(() => setLoading(false));
+  }, [apiJson, setError]);
+  useEffect(() => { load(); }, [load]);
+
+  async function upload(event) {
+    const files = [...(event.target.files || [])];
+    event.target.value = "";
+    if (!files.length) return;
+    setUploading(true);
+    const lines = [];
+    try {
+      for (const file of files) {
+        const result = await apiJson("/api/sales/customers/import", { method: "POST", body: JSON.stringify({ file_name: file.name, file_base64: await fileToBase64(file) }) });
+        const countries = Object.entries(result.by_country || {}).map(([key, amount]) => `${amount} ${key}`).join(", ");
+        lines.push(`${file.name}: ${result.cards} cards (${countries}; ${result.added} new, ${result.updated} updated)`
+          + (result.skipped?.length ? ` · skipped, other country: ${result.skipped.join(", ")}` : "")
+          + (result.broken_phones ? ` · ${result.broken_phones} phone numbers were lost in Excel (export again without opening in Excel)` : ""));
+      }
+      setMessage(lines.join(" — "));
+      await load();
+    } catch (uploadError) {
+      setError(uploadError.message);
+    } finally {
+      setUploading(false);
+    }
+  }
+  async function makeAccount(code) {
+    try {
+      await apiJson("/api/sales/accounts", { method: "POST", body: JSON.stringify({ connect_code: code }) });
+      setMessage(`Account made for ${code}.`);
+      reloadAccounts();
+      await load();
+    } catch (saveError) {
+      setError(saveError.message);
+    }
+  }
+
+  const customers = data?.customers || [];
+  const grouped = groupCustomers(customers.filter((customer) => !customer.is_retour), perCompany);
+  const words = search.toLowerCase().split(/\s+/).filter(Boolean);
+  const base = grouped
+    .filter((row) => !country || row.country === country)
+    .filter((row) => !onlyBuying || row.value > 0)
+    .filter((row) => words.every((word) => `${row.name} ${row.name2} ${row.codes.join(" ")} ${row.city} ${row.postcode} ${row.place?.name || ""}`.toLowerCase().includes(word)));
+  // The map shows what the other filters leave; a clicked area then filters the table.
+  const areaMap = new Map();
+  for (const row of base) {
+    if (!row.place) continue;
+    const entry = areaMap.get(row.place.key) || { ...row.place, value: 0, count: 0, buying: false, names: [] };
+    entry.value += row.value;
+    entry.count += 1;
+    entry.buying = entry.buying || row.value > 0;
+    entry.names.push(row.name);
+    areaMap.set(row.place.key, entry);
+  }
+  const areas = [...areaMap.values()];
+  const sortValue = CUSTOMER_SORTS[sort.key] || CUSTOMER_SORTS.value;
+  const list = base
+    .filter((row) => !area || row.place?.key === area)
+    .sort((left, right) => {
+      const a = sortValue(left);
+      const b = sortValue(right);
+      return (a < b ? -1 : a > b ? 1 : 0) * sort.dir || right.value - left.value;
+    });
+  const unplaced = base.filter((row) => !row.place).length;
+  const noCard = base.filter((row) => !row.card).length;
+  const totals = list.reduce((sum, row) => ({ value: sum.value + row.value, pieces: sum.pieces + row.pieces }), { value: 0, pieces: 0 });
+  const open = list.find((row) => row.key === openKey) || grouped.find((row) => row.key === openKey) || null;
+  const header = (key, label, className = "") => (
+    <th className={`${className} sortable`} aria-sort={sort.key === key ? (sort.dir > 0 ? "ascending" : "descending") : "none"}>
+      <button type="button" className="link-button" onClick={() => setSort(sort.key === key ? { key, dir: -sort.dir } : { key, dir: key === "name" || key === "area" ? 1 : -1 })}>
+        {label}{sort.key === key ? (sort.dir > 0 ? " ▲" : " ▼") : ""}
+      </button>
+    </th>
+  );
+  return (
+    <div className="sm-tab">
+      <div className="ik-filter-group">
+        {["", "PT", "ES"].map((key) => (
+          <button key={key || "all"} type="button" className={`ik-chip${country === key ? " on" : ""}`} onClick={() => { setCountry(key); setArea(""); }}>{key ? COUNTRY_LABEL[key] : "PT + ES"}</button>
+        ))}
+        <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search name, code, city, postcode, area…" />
+        <label className="sm-check"><input type="checkbox" checked={onlyBuying} onChange={(event) => setOnlyBuying(event.target.checked)} /> Only buying</label>
+        <label className="sm-check"><input type="checkbox" checked={perCompany} onChange={(event) => setPerCompany(event.target.checked)} /> One row per company (same Rekening)</label>
+        <button type="button" onClick={() => fileRef.current?.click()} disabled={uploading}>{uploading ? "Uploading…" : "Upload Connect customer cards"}</button>
+        <input ref={fileRef} type="file" accept=".csv,.txt" multiple hidden onChange={upload} />
+        <button type="button" className="link-button" onClick={() => load(true)} disabled={loading}>{loading ? "Loading…" : "Refresh figures"}</button>
+      </div>
+      <div className="muted">
+        {data?.range ? `Purchase value = Klant inzicht, ${monthLabel(data.range.from)} – ${monthLabel(data.range.to)}. ` : ""}
+        {data ? `${data.cards} Connect cards uploaded. ` : ""}
+        {noCard ? `${noCard} without a card. ` : ""}
+        {unplaced ? `${unplaced} without a place on the map. ` : ""}
+        {data?.figures_error ? `Klant inzicht figures failed: ${data.figures_error}` : ""}
+      </div>
+      {data && !customers.length && <div className="notice">No PT / ES customers yet. Upload Connect's customer cards (klantkaart print, CSV) for Portugal and Spain.</div>}
+      {areas.length > 0 && <IberiaCustomerMap areas={areas} selected={area} onSelect={setArea} />}
+      {area && <div className="notice">Showing {areaMap.get(area)?.name || area} only. <button type="button" className="link-button" onClick={() => setArea("")}>Show all</button></div>}
+      {open && <CustomerDetail key={open.key} row={open} range={data?.range} lastYear={data?.last_year} onMakeAccount={makeAccount} onOpenAccounts={() => chooseTab("accounts")} onClose={() => setOpenKey("")} />}
+      <div className="table-scroll">
+        <table className="data-table sm-cust-table">
+          <thead>
+            <tr>
+              {header("name", "Customer")}
+              {header("area", "Place")}
+              {header("value", "Purchase €", "num")}
+              {header("pieces", "Pieces", "num")}
+              {header("change", "vs last year", "num")}
+              {header("months", "Months", "num")}
+              {header("last", "Last bought")}
+              <th>Top groups</th>
+              <th>Credit · term</th>
+              {header("visit", "Sales")}
+            </tr>
+          </thead>
+          <tbody>
+            {list.map((row) => {
+              const change = yoyChange(row.yoy);
+              return (
+                <tr key={row.key} className={`clickable-row${openKey === row.key ? " selected-row" : ""}`} onClick={() => setOpenKey(openKey === row.key ? "" : row.key)}>
+                  <td>
+                    <strong>{row.name}</strong>
+                    <div className="muted small">{row.codes.join(" · ")}</div>
+                  </td>
+                  <td>
+                    {row.city}{row.postcode ? ` ${row.postcode}` : ""}
+                    <div className="muted small">{row.place ? `${row.place.name}, ${row.country}` : row.country}</div>
+                  </td>
+                  <td className="num">{row.value ? euro(row.value) : "—"}</td>
+                  <td className="num">{row.pieces ? count(row.pieces) : "—"}</td>
+                  <td className="num">{change ? <span className={`sm-change ${change.tone}`}>{change.label}</span> : ""}</td>
+                  <td className="num">{row.months_bought || ""}</td>
+                  <td>{monthLabel(row.last_month)}</td>
+                  <td className="small">{row.hgroups.slice(0, 3).map(([name]) => name).join(", ")}</td>
+                  <td className="small">{row.card ? [row.card.credit_limit ? euro(row.card.credit_limit) : "", row.card.payment_term].filter(Boolean).join(" · ") : ""}</td>
+                  <td className="small">
+                    {row.sales ? [row.sales.last_visit ? `visited ${shortDay(row.sales.last_visit)}` : "no visit yet", row.sales.next_visit ? `next ${shortDay(row.sales.next_visit)}` : "", row.sales.open_followups ? `${row.sales.open_followups} open` : ""].filter(Boolean).join(" · ") : <span className="muted">no account</span>}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+          {list.length > 0 && (
+            <tfoot>
+              <tr><td colSpan={2}>{list.length} {perCompany ? "companies" : "customers"}</td><td className="num">{euro(totals.value)}</td><td className="num">{count(totals.pieces)}</td><td colSpan={6} /></tr>
+            </tfoot>
+          )}
+        </table>
+      </div>
+    </div>
+  );
+}
+
 // ---- Accounts ------------------------------------------------------------------
 function AccountsTab({ apiJson, accounts, reloadAccounts, setError, setMessage, meta }) {
   const [search, setSearch] = useState("");
@@ -767,7 +1225,7 @@ function AccountsTab({ apiJson, accounts, reloadAccounts, setError, setMessage, 
           {(meta.statuses?.account || []).map((entry) => <option key={entry} value={entry}>{entry}</option>)}
         </select>
         <button type="button" onClick={() => setAdding(!adding)}>+ Prospect</button>
-        <span className="muted">{accounts.accounts.length} accounts · {accounts.connect_customers.length} PT Connect customers not used yet (they get an account when you plan a visit)</span>
+        <span className="muted">{accounts.accounts.length} accounts · {accounts.connect_customers.length} PT / ES Connect customers not used yet (they get an account when you plan a visit)</span>
       </div>
       {adding && (
         <form className="sm-plan" onSubmit={add}>

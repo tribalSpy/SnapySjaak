@@ -295,7 +295,7 @@ import {
   hideTaskSources,
 } from "./tasks.js";
 import { createCampaignRoutes, runCampaignDeadlineTasks } from "./campaigns.js";
-import { createSalesRoutes, createSalesPublicRoutes, SALES_PT_LANDS } from "./sales.js";
+import { createSalesRoutes, createSalesPublicRoutes, salesCountryOf } from "./sales.js";
 import { attachRadioSocket, sendRadioCommand, getRadioStatus, RADIO_ACTIONS } from "./radio.js";
 import { createMediaRoutes, createMediaAgentRoutes, handleMediaJobResult, handleMediaJobFail, requeueStaleMediaJobs } from "./media.js";
 import { createSocialRoutes, createSocialAgentRoutes, queueDueSocialPosts, queueSocialStatsJob } from "./social.js";
@@ -8090,19 +8090,23 @@ const handleMediaAgentRoute = createMediaAgentRoutes({
   },
 });
 
-// Sales manager (server/sales.js). The PT Connect customers come from the
-// klant gegevens (customer_map, land PT / P / PRT / PORTUGAL) with their
-// place (kept 5 minutes); emails go with the SMTP of the Fust settings.
+// Sales manager (server/sales.js). The PT / ES Connect customers come from
+// the klant gegevens (customer_map, land POR / SPA as Connect writes it, or
+// PT / ES ...) with their place (kept 5 minutes); emails go with the SMTP of
+// the Fust settings.
 let salesPtCustomerCache = null;
 async function salesPtCustomers() {
   if (salesPtCustomerCache && Date.now() - salesPtCustomerCache.at < 5 * 60 * 1000) return salesPtCustomerCache.list;
   const [state, places] = await Promise.all([readInkoopState(), getInkoopCustomerPlaces().catch(() => [])]);
   const placeByCode = new Map(places.map((row) => [String(row.code).toUpperCase(), row]));
   const list = Object.entries(state.customer_map || {})
-    .filter(([, entry]) => SALES_PT_LANDS.has(String(entry?.land || "").trim().toUpperCase()) && !entry?.is_retour)
+    .filter(([, entry]) => salesCountryOf(entry?.land) && !entry?.is_retour)
     .map(([code, entry]) => {
       const place = placeByCode.get(String(code).toUpperCase()) || {};
-      return { code: String(code).toUpperCase(), name: String(entry?.name || ""), city: String(place.city || ""), postcode: String(place.postcode || ""), gebied: String(entry?.gebied || "") };
+      return {
+        code: String(code).toUpperCase(), name: String(entry?.name || ""), city: String(place.city || ""), postcode: String(place.postcode || ""), gebied: String(entry?.gebied || ""),
+        land: String(entry?.land || ""), country: salesCountryOf(entry?.land), type: String(entry?.type || ""),
+      };
     })
     .sort((left, right) => (left.name || left.code).localeCompare(right.name || right.code));
   salesPtCustomerCache = { at: Date.now(), list };
@@ -8123,7 +8127,47 @@ async function sendSalesEmail({ recipients, subject, body }) {
     return { ok: false, reason: error instanceof Error ? error.message : String(error) };
   }
 }
-const handleSalesRoute = createSalesRoutes({ sendJson, readRequestJson, requirePermission, PERMISSIONS, ptCustomers: salesPtCustomers, sendEmail: sendSalesEmail, readUsers });
+// Sales manager › Customers: Klant inzicht's figures of the PT / ES
+// customers for the last 12 months (purchase value and pieces per month,
+// Hoofdgroepen, flowers / plants / acc) and, from the sales list, the same
+// months a year earlier. Read only; kept 10 minutes.
+let salesFigureCache = null;
+async function salesCustomerFigures({ fresh = false } = {}) {
+  if (!fresh && salesFigureCache && Date.now() - salesFigureCache.at < 10 * 60 * 1000) return salesFigureCache.value;
+  const to = localDateIso().slice(0, 7);
+  const [year, month] = to.split("-").map(Number);
+  const from = new Date(Date.UTC(year, month - 12, 1)).toISOString().slice(0, 7);
+  const [overview, yoy] = await Promise.all([
+    buildInkoopCustomerOverview({ from, to }),
+    buildInkoopCustomerYoy({ from, to }).catch(() => null),
+  ]);
+  const round = (value) => Math.round((Number(value) || 0) * 100) / 100;
+  const byCode = {};
+  for (const customer of overview.customers || []) {
+    const country = salesCountryOf(customer.land);
+    if (!country) continue;
+    const months = Object.fromEntries(Object.entries(customer.months || {}).map(([key, entry]) => [key, [Math.round(entry.pieces || 0), round(entry.value)]]));
+    const top = (map) => Object.entries(map || {}).map(([key, entry]) => [key, Math.round(entry.pieces || 0), round(entry.value)]).sort((left, right) => right[2] - left[2] || right[1] - left[1]).slice(0, 6);
+    byCode[String(customer.code).toUpperCase()] = {
+      country, name: customer.name || "", pieces: Math.round(customer.pieces || 0), value: round(customer.value), lots: customer.lots || 0,
+      months, hgroups: top(customer.hgroups), kinds: top(customer.kinds),
+      last_month: Object.keys(months).sort().pop() || "",
+    };
+  }
+  for (const customer of yoy?.customers || []) {
+    const code = String(customer.code || "").toUpperCase();
+    const country = salesCountryOf(customer.land);
+    if (!country) continue;
+    const entry = byCode[code] || (byCode[code] = { country, name: customer.name || "", pieces: 0, value: 0, lots: 0, months: {}, hgroups: [], kinds: [], last_month: "" });
+    entry.yoy = customer.pieces;
+  }
+  const value = { range: { from, to }, last_year: yoy?.last_year || null, sales_lines: yoy?.sales_lines || null, by_code: byCode };
+  salesFigureCache = { at: Date.now(), value };
+  return value;
+}
+const handleSalesRoute = createSalesRoutes({
+  sendJson, readRequestJson, requirePermission, PERMISSIONS, ptCustomers: salesPtCustomers, sendEmail: sendSalesEmail, readUsers, customerFigures: salesCustomerFigures,
+});
 const handleSalesPublicRoute = createSalesPublicRoutes({ sendJson, readRequestJson, sendEmail: sendSalesEmail });
 
 // Campagnes (server/campaigns.js). The Hoofdgroep of an article name comes
