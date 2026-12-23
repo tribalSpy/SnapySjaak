@@ -1224,6 +1224,8 @@ function LeadFinder({ apiJson, setError, setMessage, onClose, onDone }) {
   const [kinds, setKinds] = useState(["florist", "garden_centre"]);
   const [countries, setCountries] = useState(["PT", "ES"]);
   const [status, setStatus] = useState(null);
+  const [importing, setImporting] = useState(false);
+  const fileRef = useRef(null);
   const wasRunning = useRef(false);
   const handlers = useRef({ setError, setMessage, onDone });
   handlers.current = { setError, setMessage, onDone };
@@ -1256,6 +1258,24 @@ function LeadFinder({ apiJson, setError, setMessage, onClose, onDone }) {
       setError(startError.message);
     }
   }
+  // A file made outside the app with the same search (OpenStreetMap turns
+  // the server away when it is busy).
+  async function uploadPrepared(event) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    setImporting(true);
+    try {
+      const result = await apiJson("/api/sales/leads/import", { method: "POST", body: JSON.stringify({ file_name: file.name, file_base64: await fileToBase64(file) }) });
+      setMessage(`Possible customers from ${file.name}: ${result.added} new, ${result.updated} already known (updated), ${result.skipped} left out (already a customer / account)${result.invalid ? `, ${result.invalid} not readable` : ""}.`);
+      await poll();
+      onDone();
+    } catch (importError) {
+      setError(importError.message);
+    } finally {
+      setImporting(false);
+    }
+  }
   const job = status?.job;
   const running = Boolean(job?.running);
   return (
@@ -1275,7 +1295,10 @@ function LeadFinder({ apiJson, setError, setMessage, onClose, onDone }) {
         {["PT", "ES"].map((key) => (
           <label key={key} className="sm-check"><input type="checkbox" checked={countries.includes(key)} onChange={() => toggle(countries, setCountries, key)} disabled={running} /> {COUNTRY_LABEL[key]}</label>
         ))}
-        <button type="button" className="primary" onClick={start} disabled={running || !kinds.length || !countries.length}>{running ? "Searching…" : "Search"}</button>
+        <button type="button" className="primary" onClick={start} disabled={running || importing || !kinds.length || !countries.length}>{running ? "Searching…" : "Search"}</button>
+        <span className="muted">or</span>
+        <button type="button" onClick={() => fileRef.current?.click()} disabled={running || importing}>{importing ? "Loading…" : "Upload prepared file"}</button>
+        <input ref={fileRef} type="file" accept=".json,application/json" hidden onChange={uploadPrepared} />
       </div>
       {job && (job.running || job.finished_at) && (
         <div className="muted">

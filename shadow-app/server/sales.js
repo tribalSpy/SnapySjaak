@@ -453,14 +453,12 @@ async function nominatimSearch(query, country) {
   const rows = await response.json();
   return rows[0] ? { lat: Number(rows[0].lat), lon: Number(rows[0].lon), label: String(rows[0].display_name || "").slice(0, 200) } : null;
 }
-// A customer town -> its point (looked up once, kept in sales_geo_cache).
-async function townPoint({ country, city, postcode }) {
+// A town -> its point, straight from Nominatim (no cache): tries the town with
+// its postcode, the town, the part in brackets, the part before a comma, and
+// the postcode alone.
+export async function lookupTown({ country, city, postcode }) {
   const cleanCity = String(city || "").replace(/[()]/g, " ").replace(/\s*,\s*/g, " ").replace(/\s+/g, " ").trim();
-  const code = String(postcode || "").trim();
-  const shortCode = country === "PT" ? (code.match(/^\d{4}/) || [""])[0] : (code.match(/^\d{5}$/) || [""])[0];
-  const key = `${country}|${plainName(cleanCity)}|${shortCode}`;
-  const cached = (await dbQuery("SELECT lat, lon, label FROM sales_geo_cache WHERE key = $1", [key])).rows[0];
-  if (cached) return cached.lat === null ? null : { lat: Number(cached.lat), lon: Number(cached.lon), label: cached.label };
+  const shortCode = townPostcode(country, postcode);
   const countryName = country === "PT" ? "Portugal" : "España";
   const inside = (String(city || "").match(/\(([^)]+)\)/) || [])[1] || "";
   const tries = [
@@ -470,11 +468,26 @@ async function townPoint({ country, city, postcode }) {
     String(city || "").split(/[,(]/)[0].trim(),
     shortCode,
   ].filter((entry, index, all) => entry && all.indexOf(entry) === index);
-  let point = null;
   for (const query of tries) {
-    point = await nominatimSearch(`${query}, ${countryName}`, country);
-    if (point) break;
+    const point = await nominatimSearch(`${query}, ${countryName}`, country);
+    if (point) return point;
   }
+  return null;
+}
+// "Lameira (ORTIGOSA)" / "CHIPIONA ( CADIZ )" -> "Lameira ORTIGOSA" (for a label in brackets).
+export function townLabel(city) {
+  return String(city || "").replace(/[()]/g, " ").replace(/\s+/g, " ").trim();
+}
+function townPostcode(country, postcode) {
+  const code = String(postcode || "").trim();
+  return country === "PT" ? (code.match(/^\d{4}/) || [""])[0] : (code.match(/^\d{5}$/) || [""])[0];
+}
+// The same, looked up once and kept in sales_geo_cache.
+async function townPoint(town) {
+  const key = `${town.country}|${plainName(String(town.city || "").replace(/[()]/g, " ").replace(/\s*,\s*/g, " "))}|${townPostcode(town.country, town.postcode)}`;
+  const cached = (await dbQuery("SELECT lat, lon, label FROM sales_geo_cache WHERE key = $1", [key])).rows[0];
+  if (cached) return cached.lat === null ? null : { lat: Number(cached.lat), lon: Number(cached.lon), label: cached.label };
+  const point = await lookupTown(town);
   await dbQuery(
     `INSERT INTO sales_geo_cache (key, lat, lon, label) VALUES ($1, $2, $3, $4)
      ON CONFLICT (key) DO UPDATE SET lat = EXCLUDED.lat, lon = EXCLUDED.lon, label = EXCLUDED.label, looked_up_at = now()`,
@@ -482,23 +495,36 @@ async function townPoint({ country, city, postcode }) {
   );
   return point;
 }
-async function overpassShops(lat, lon, radiusKm, kinds) {
-  const query = `[out:json][timeout:90];nwr["shop"~"^(${kinds.join("|")})$"](around:${Math.round(radiusKm * 1000)},${lat.toFixed(5)},${lon.toFixed(5)});out center tags;`;
+// One Overpass request for several places at once (a union of circles).
+// Overpass answers "busy" / "too many requests" with an XML or HTML page
+// (sometimes with status 200): that is waited out (20 s, 45 s, 90 s) and
+// tried again, also on the second server.
+async function overpassShops(centres, radiusKm, kinds) {
+  const filter = `nwr["shop"~"^(${kinds.join("|")})$"]`;
+  const query = `[out:json][timeout:180];(${centres.map((centre) => `${filter}(around:${Math.round(radiusKm * 1000)},${centre.lat.toFixed(5)},${centre.lon.toFixed(5)});`).join("")});out center tags;`;
+  const waits = [20000, 45000, 90000];
   let lastError = null;
-  for (const [attempt, endpoint] of [OVERPASS_URLS[0], OVERPASS_URLS[0], OVERPASS_URLS[1]].entries()) {
+  for (let attempt = 0; attempt <= waits.length; attempt += 1) {
+    const endpoint = OVERPASS_URLS[attempt % OVERPASS_URLS.length];
     try {
       const response = await fetch(endpoint, {
         method: "POST",
         headers: { ...LEAD_HEADERS, "Content-Type": "application/x-www-form-urlencoded" },
         body: `data=${encodeURIComponent(query)}`,
-        signal: AbortSignal.timeout(120000),
+        signal: AbortSignal.timeout(240000),
       });
-      if (response.status === 429 || response.status === 504) throw new Error(`Overpass busy (${response.status})`);
-      if (!response.ok) throw new Error(`Overpass ${response.status}`);
-      return (await response.json()).elements || [];
+      const body = await response.text();
+      let parsed = null;
+      try { parsed = JSON.parse(body); } catch { parsed = null; }
+      if (!response.ok || !parsed) {
+        const said = (body.match(/<remark>([\s\S]*?)<\/remark>/i) || body.match(/<p>([\s\S]*?)<\/p>/i) || [])[1] || body.slice(0, 120);
+        throw new Error(`Overpass ${response.status}: ${String(said).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 160)}`);
+      }
+      if (parsed.remark && /runtime error|timed out|out of memory/i.test(parsed.remark)) throw new Error(`Overpass: ${parsed.remark.slice(0, 160)}`);
+      return parsed.elements || [];
     } catch (error) {
       lastError = error;
-      await pause(attempt === 0 ? 8000 : 3000);
+      if (attempt < waits.length) await pause(waits[attempt]);
     }
   }
   throw lastError || new Error("Overpass did not answer");
@@ -524,6 +550,146 @@ function leadFromElement(element) {
     lon,
   };
 }
+
+// Our customers' towns (both card addresses; active / submitted accounts) and
+// the names we already know (a shop that is ours is not a possible customer).
+export function collectLeadTowns(cardRows, accountRows, countries) {
+  const towns = new Map();
+  const known = new Set();
+  const addTown = (country, city, postcode, who) => {
+    if (!countries.includes(country) || !String(city || "").trim()) return;
+    const key = `${country}|${plainName(city)}|${String(postcode || "").slice(0, 5)}`;
+    const town = towns.get(key) || { country, city, postcode, customers: new Set() };
+    town.customers.add(who);
+    towns.set(key, town);
+  };
+  for (const row of cardRows) {
+    const data = row.data || {};
+    known.add(plainName(data.name));
+    if (data.name2) known.add(plainName(data.name2));
+    addTown(row.country, data.city, data.postcode, data.name || row.code);
+    if (data.city2) addTown(row.country, data.city2, data.postcode2, data.name || row.code);
+  }
+  for (const row of accountRows) {
+    if (row.status === "lead") continue;
+    known.add(plainName(row.name));
+    if (["active", "submitted"].includes(row.status)) addTown(/^\d{5}$/.test(String(row.postcode || "").trim()) ? "ES" : "PT", row.city, row.postcode, row.name);
+  }
+  known.delete("");
+  return { towns: [...towns.values()].map((town) => ({ ...town, customers: [...town.customers] })), known };
+}
+
+// The search itself (no database): towns -> points -> shops within the
+// radius of the nearest customer town. `locate` finds a town's point;
+// `progress` is told how far it is.
+export async function searchLeads({ towns, known, radiusKm, kinds, locate = lookupTown, progress = () => {} }) {
+  const problems = [];
+  const points = [];
+  progress({ step: "Looking up where the towns are (OpenStreetMap)", towns: towns.length, towns_done: 0 });
+  for (const [index, town] of towns.entries()) {
+    try {
+      const point = await locate(town);
+      if (point) points.push({ ...point, country: town.country, city: town.city, customers: town.customers });
+      else problems.push(`Town not found: ${town.city} (${town.country})`);
+    } catch (error) {
+      problems.push(`${town.city}: ${error instanceof Error ? error.message : error}`);
+    }
+    progress({ towns_done: index + 1 });
+  }
+  // Towns close together are searched once (their circles overlap anyway).
+  const centres = [];
+  for (const point of points) {
+    const near = centres.find((centre) => kmBetween(centre.lat, centre.lon, point.lat, point.lon) < Math.max(5, radiusKm / 3));
+    if (!near) centres.push(point);
+  }
+  // Several places per request: far fewer requests, so Overpass does not
+  // turn us away.
+  const batches = [];
+  for (let index = 0; index < centres.length; index += 5) batches.push(centres.slice(index, index + 5));
+  progress({ step: "Searching shops around them (OpenStreetMap)", centres: centres.length, centres_done: 0 });
+  const leads = new Map();
+  let skipped = 0;
+  let done = 0;
+  for (const batch of batches) {
+    try {
+      const elements = await overpassShops(batch, radiusKm, kinds);
+      for (const element of elements) {
+        const lead = leadFromElement(element);
+        if (!lead) { skipped += 1; continue; }
+        let best = null;
+        for (const point of points) {
+          const km = kmBetween(point.lat, point.lon, lead.lat, lead.lon);
+          if (!best || km < best.km) best = { km, point };
+        }
+        if (!best || best.km > radiusKm) continue;
+        if (known.has(plainName(lead.name))) { skipped += 1; continue; }
+        if (!leads.has(lead.source_ref)) {
+          leads.set(lead.source_ref, { ...lead, country: best.point.country, near_customer: text(`${best.point.customers.slice(0, 3).join(", ")} (${townLabel(best.point.city)})`, 300), near_km: Math.round(best.km * 10) / 10 });
+        }
+      }
+    } catch (error) {
+      problems.push(`Around ${batch.map((centre) => centre.city).join(", ")}: ${error instanceof Error ? error.message : error}`);
+    }
+    done += batch.length;
+    progress({ centres_done: done, found: leads.size, skipped });
+    await pause(5000);
+  }
+  return { leads: [...leads.values()], problems, skipped, centres: centres.length };
+}
+
+// A lead as posted (search or a prepared file) -> clean fields, or null.
+function cleanLead(source) {
+  const lat = Number(source?.lat);
+  const lon = Number(source?.lon);
+  const ref = text(source?.source_ref, 80);
+  const country = text(source?.country, 4).toUpperCase();
+  if (!/^osm:(node|way|relation)\/\d+$/.test(ref) || !text(source?.name, 200) || !Number.isFinite(lat) || !Number.isFinite(lon) || !["PT", "ES"].includes(country)) return null;
+  return {
+    source_ref: ref, name: text(source.name, 200), shop_kind: text(source.shop_kind, 40), address: text(source.address, 300), postcode: text(source.postcode, 20),
+    city: text(source.city, 120), phone: text(source.phone, 60), email: text(source.email, 160), website: text(source.website, 300), notes: text(source.notes, 400),
+    lat, lon, country, near_customer: text(source.near_customer, 300), near_km: Number.isFinite(Number(source.near_km)) ? Number(source.near_km) : null,
+  };
+}
+// Saves possible customers: new ones as accounts with status "lead"; known
+// ones (same OSM object) only get their position and empty details filled in
+// (a lead made a prospect / marked not interesting keeps that and its name).
+// A shop with the name of one of our customers / accounts is left out.
+async function saveLeads(leadList, by) {
+  const [cards, accounts] = await Promise.all([
+    dbQuery("SELECT code, country, data FROM sales_customer_cards"),
+    dbQuery("SELECT id, name, status, city, postcode, country, source_ref FROM sales_accounts"),
+  ]);
+  const { known } = collectLeadTowns(cards.rows, accounts.rows, ["PT", "ES"]);
+  const existing = new Map(accounts.rows.filter((row) => row.source_ref).map((row) => [row.source_ref, row]));
+  const result = { added: 0, updated: 0, skipped: 0, invalid: 0 };
+  for (const raw of leadList) {
+    const lead = cleanLead(raw);
+    if (!lead) { result.invalid += 1; continue; }
+    const current = existing.get(lead.source_ref);
+    if (!current && known.has(plainName(lead.name))) { result.skipped += 1; continue; }
+    if (current) {
+      await dbQuery(
+        `UPDATE sales_accounts SET lat = $2, lon = $3, shop_kind = $4, near_customer = $5, near_km = $6,
+           name = CASE WHEN status = 'lead' THEN $7 ELSE name END,
+           address = COALESCE(NULLIF(address, ''), $8), postcode = COALESCE(NULLIF(postcode, ''), $9), city = COALESCE(NULLIF(city, ''), $10),
+           phone = COALESCE(NULLIF(phone, ''), $11), email = COALESCE(NULLIF(email, ''), $12), website = COALESCE(NULLIF(website, ''), $13), updated_at = now()
+         WHERE id = $1`,
+        [current.id, lead.lat, lead.lon, lead.shop_kind, lead.near_customer, lead.near_km, lead.name, lead.address, lead.postcode, lead.city, lead.phone, lead.email, lead.website],
+      );
+      result.updated += 1;
+    } else {
+      const inserted = await dbQuery(
+        `INSERT INTO sales_accounts (status, name, address, postcode, city, country, phone, email, website, notes, created_by, lat, lon, source, source_ref, shop_kind, near_customer, near_km)
+         VALUES ('lead', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'osm', $13, $14, $15, $16) ON CONFLICT DO NOTHING RETURNING id`,
+        [lead.name, lead.address, lead.postcode, lead.city, lead.country, lead.phone, lead.email, lead.website, lead.notes, by || "", lead.lat, lead.lon, lead.source_ref, lead.shop_kind, lead.near_customer, lead.near_km],
+      );
+      if (inserted.rows.length) result.added += 1; else result.skipped += 1;
+      existing.set(lead.source_ref, { id: inserted.rows[0]?.id, source_ref: lead.source_ref });
+    }
+  }
+  return result;
+}
+
 async function runLeadSearch({ radiusKm, kinds, countries, by }) {
   Object.assign(leadJob, { running: true, started_at: new Date().toISOString(), finished_at: "", by, step: "Finding our customers' towns", towns: 0, towns_done: 0, centres: 0, centres_done: 0, found: 0, added: 0, updated: 0, skipped: 0, error: "", problems: [] });
   try {
@@ -531,103 +697,13 @@ async function runLeadSearch({ radiusKm, kinds, countries, by }) {
       dbQuery("SELECT code, country, data FROM sales_customer_cards"),
       dbQuery("SELECT id, name, status, city, postcode, country, source_ref FROM sales_accounts"),
     ]);
-    // Our customers' towns (both card addresses), and the names we know (a
-    // shop that is already ours is not a possible customer).
-    const towns = new Map();
-    const known = new Set();
-    const addTown = (country, city, postcode, who) => {
-      if (!countries.includes(country) || !String(city || "").trim()) return;
-      const key = `${country}|${plainName(city)}|${String(postcode || "").slice(0, 5)}`;
-      const town = towns.get(key) || { country, city, postcode, customers: new Set() };
-      town.customers.add(who);
-      towns.set(key, town);
-    };
-    for (const row of cards.rows) {
-      const data = row.data || {};
-      known.add(plainName(data.name));
-      if (data.name2) known.add(plainName(data.name2));
-      addTown(row.country, data.city, data.postcode, data.name || row.code);
-      if (data.city2) addTown(row.country, data.city2, data.postcode2, data.name || row.code);
-    }
-    for (const row of accounts.rows) {
-      if (row.status === "lead") continue;
-      known.add(plainName(row.name));
-      if (["active", "submitted"].includes(row.status)) addTown(/^\d{5}$/.test(String(row.postcode || "").trim()) ? "ES" : "PT", row.city, row.postcode, row.name);
-    }
-    leadJob.towns = towns.size;
-    leadJob.step = "Looking up where the towns are (OpenStreetMap)";
-    const points = [];
-    for (const town of towns.values()) {
-      try {
-        const point = await townPoint(town);
-        if (point) points.push({ ...point, country: town.country, city: town.city, customers: [...town.customers] });
-        else leadJob.problems.push(`Town not found: ${town.city} (${town.country})`);
-      } catch (error) {
-        leadJob.problems.push(`${town.city}: ${error instanceof Error ? error.message : error}`);
-      }
-      leadJob.towns_done += 1;
-    }
-    // Towns close together are searched once (their circles overlap anyway).
-    const centres = [];
-    for (const point of points) {
-      const near = centres.find((centre) => kmBetween(centre.lat, centre.lon, point.lat, point.lon) < Math.max(5, radiusKm / 3));
-      if (near) near.customers.push(...point.customers);
-      else centres.push({ ...point, customers: [...point.customers] });
-    }
-    leadJob.centres = centres.length;
-    leadJob.step = "Searching shops around them (OpenStreetMap)";
-    const leads = new Map();
-    for (const centre of centres) {
-      try {
-        const elements = await overpassShops(centre.lat, centre.lon, radiusKm, kinds);
-        for (const element of elements) {
-          const lead = leadFromElement(element);
-          if (!lead) { leadJob.skipped += 1; continue; }
-          // The nearest of our customer towns (not only this centre).
-          let best = null;
-          for (const point of points) {
-            const km = kmBetween(point.lat, point.lon, lead.lat, lead.lon);
-            if (!best || km < best.km) best = { km, point };
-          }
-          if (!best || best.km > radiusKm) continue;
-          if (known.has(plainName(lead.name))) { leadJob.skipped += 1; continue; }
-          const current = leads.get(lead.source_ref);
-          if (!current || best.km < current.near_km) {
-            leads.set(lead.source_ref, { ...lead, country: best.point.country, near_customer: text(`${best.point.customers.slice(0, 3).join(", ")} (${best.point.city})`, 300), near_km: Math.round(best.km * 10) / 10 });
-          }
-        }
-      } catch (error) {
-        leadJob.problems.push(`Around ${centre.city}: ${error instanceof Error ? error.message : error}`);
-      }
-      leadJob.centres_done += 1;
-      leadJob.found = leads.size;
-      await pause(1500);
-    }
+    const { towns, known } = collectLeadTowns(cards.rows, accounts.rows, countries);
+    const found = await searchLeads({ towns, known, radiusKm, kinds, locate: townPoint, progress: (update) => Object.assign(leadJob, update) });
+    leadJob.problems = found.problems;
     leadJob.step = "Saving the possible customers";
-    const existing = new Map(accounts.rows.filter((row) => row.source_ref).map((row) => [row.source_ref, row]));
-    for (const lead of leads.values()) {
-      const current = existing.get(lead.source_ref);
-      if (current) {
-        await dbQuery(
-          `UPDATE sales_accounts SET lat = $2, lon = $3, shop_kind = $4, near_customer = $5, near_km = $6,
-             name = CASE WHEN status = 'lead' THEN $7 ELSE name END,
-             address = COALESCE(NULLIF(address, ''), $8), postcode = COALESCE(NULLIF(postcode, ''), $9), city = COALESCE(NULLIF(city, ''), $10),
-             phone = COALESCE(NULLIF(phone, ''), $11), email = COALESCE(NULLIF(email, ''), $12), website = COALESCE(NULLIF(website, ''), $13), updated_at = now()
-           WHERE id = $1`,
-          [current.id, lead.lat, lead.lon, lead.shop_kind, lead.near_customer, lead.near_km, lead.name, lead.address, lead.postcode, lead.city, lead.phone, lead.email, lead.website],
-        );
-        leadJob.updated += 1;
-      } else {
-        await dbQuery(
-          `INSERT INTO sales_accounts (status, name, address, postcode, city, country, phone, email, website, notes, created_by, lat, lon, source, source_ref, shop_kind, near_customer, near_km)
-           VALUES ('lead', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'osm', $13, $14, $15, $16) ON CONFLICT DO NOTHING`,
-          [lead.name, lead.address, lead.postcode, lead.city, lead.country, lead.phone, lead.email, lead.website, lead.notes, by || "", lead.lat, lead.lon, lead.source_ref, lead.shop_kind, lead.near_customer, lead.near_km],
-        );
-        leadJob.added += 1;
-      }
-    }
-    leadJob.step = "Done";
-    console.log(`Sales leads: ${leadJob.added} new, ${leadJob.updated} updated (${radiusKm} km, ${kinds.join("/")}, by ${by})`);
+    const saved = await saveLeads(found.leads, by);
+    Object.assign(leadJob, { added: saved.added, updated: saved.updated, skipped: found.skipped + saved.skipped, step: "Done" });
+    console.log(`Sales leads: ${saved.added} new, ${saved.updated} updated (${radiusKm} km, ${kinds.join("/")}, by ${by})`);
   } catch (error) {
     leadJob.error = error instanceof Error ? error.message : String(error);
     leadJob.step = "Stopped";
@@ -805,6 +881,27 @@ export function createSalesRoutes({ sendJson, readRequestJson, requirePermission
           sendJson(res, 200, { job: leadJob });
           return true;
         }
+      }
+      // A prepared file of possible customers (made outside the app with the
+      // same search -- scripts/sales-leads-search.mjs): saved the same way.
+      if (pathname === "/api/sales/leads/import" && method === "POST") {
+        if (leadJob.running) {
+          sendJson(res, 409, { error: "A search is running -- wait until it is done" });
+          return true;
+        }
+        const body = await readRequestJson(req, 16 * 1024 * 1024);
+        let file = body?.leads ? body : null;
+        if (!file && body?.file_base64) {
+          try { file = JSON.parse(Buffer.from(String(body.file_base64).replace(/^data:[^,]*,/, ""), "base64").toString("utf8")); } catch { file = null; }
+        }
+        if (!file || !Array.isArray(file.leads)) {
+          sendJson(res, 400, { error: "Not a possible-customers file (expected JSON with \"leads\")" });
+          return true;
+        }
+        const saved = await saveLeads(file.leads.slice(0, 20000), by);
+        console.log(`Sales leads: file ${text(body?.file_name, 120)} by ${by}: ${saved.added} new, ${saved.updated} updated, ${saved.skipped} skipped, ${saved.invalid} invalid`);
+        sendJson(res, 200, { ...saved, total: file.leads.length, made_at: text(file.made_at, 40), radius_km: Number(file.radius_km) || null });
+        return true;
       }
       if (pathname === "/api/sales/customers/import" && method === "POST") {
         const body = await readRequestJson(req, 8 * 1024 * 1024);
