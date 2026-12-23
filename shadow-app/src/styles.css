@@ -6170,5 +6170,5 @@ td.ik-grower-cheap { background: rgba(0, 158, 115, 0.16); color: #3ddc97; font-w
 /* Sales manager: every checkbox the same small size (the global input style
    made some of them input-sized), its label on one line next to it. */
 .sm-page input[type="checkbox"], .sm-public input[type="checkbox"] { width: 15px; height: 15px; min-width: 15px; min-height: 0; margin: 0; padding: 0; flex: none; accent-color: #2a78d6; }
-.sm-page .sm-check, .sm-public .sm-check { align-items: center; gap: 6px; white-space: nowrap; }
+.sm-page .ik-filter-group .sm-check, .sm-page .sm-plan .sm-check { align-items: center; gap: 6px; white-space: nowrap; }
 .sm-page .sm-check input[type="number"] { width: 70px; min-height: 0; }
