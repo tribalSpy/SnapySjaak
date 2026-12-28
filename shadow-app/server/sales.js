@@ -336,7 +336,7 @@ async function importCustomerCards(buffer, fileName, by) {
 // visits, follow-ups). One row per Connect code; the page groups codes of one
 // Connect account (Rekening) into a company.
 async function buildCustomerList({ connectCustomers, customerFigures, fresh }) {
-  const [cards, accounts, customers, figures] = await Promise.all([
+  const [cards, accounts, customers, figures, geo] = await Promise.all([
     dbQuery("SELECT code, account, country, data, imported_at FROM sales_customer_cards"),
     dbQuery(`SELECT a.id, a.name, a.status, a.salesman, upper(COALESCE(a.connect_code, '')) AS code, a.address, a.postcode, a.city, a.district, a.phone, a.email, a.contact_name,
         a.country, a.website, a.notes, a.lat, a.lon, a.shop_kind, a.near_customer, a.near_km, a.source,
@@ -347,7 +347,12 @@ async function buildCustomerList({ connectCustomers, customerFigures, fresh }) {
       FROM sales_accounts a`),
     connectCustomers(),
     customerFigures({ fresh }).catch((error) => ({ error: error instanceof Error ? error.message : String(error), by_code: {} })),
+    dbQuery("SELECT key, lat, lon FROM sales_geo_cache WHERE lat IS NOT NULL").catch(() => ({ rows: [] })),
   ]);
+  // A customer's town position (found by the possible-customer search), for
+  // distances when planning visits; null when the town was not looked up yet.
+  const geoByKey = new Map(geo.rows.map((row) => [row.key, { lat: Number(row.lat), lon: Number(row.lon) }]));
+  const pointOf = (country, city, postcode) => (country && city ? geoByKey.get(townKey(country, city, postcode)) || null : null);
   const cardByCode = new Map(cards.rows.map((row) => [row.code, row]));
   const accountByCode = new Map(accounts.rows.filter((row) => row.code).map((row) => [row.code, row]));
   const connectByCode = new Map(customers.map((row) => [row.code, row]));
@@ -374,6 +379,7 @@ async function buildCustomerList({ connectCustomers, customerFigures, fresh }) {
       postcode2: card?.postcode2 || "",
       city2: card?.city2 || "",
       card,
+      point: pointOf(country, card?.city || connect?.city || "", card?.postcode || connect?.postcode || ""),
       card_imported_at: cardRow?.imported_at || null,
       gebied: connect?.gebied || "",
       type: connect?.type || "",
@@ -401,6 +407,7 @@ async function buildCustomerList({ connectCustomers, customerFigures, fresh }) {
       name: account.name || `Account ${account.id}`, name2: account.contact_name || "", address: account.address || "", postcode, city: account.city || "",
       district: account.district || "", phone: account.phone || "", email: account.email || "",
       address2: "", postcode2: "", city2: "", card: null, card_imported_at: null, gebied: "", type: "", is_retour: false, figures: null,
+      point: account.lat !== null && account.lat !== undefined ? { lat: Number(account.lat), lon: Number(account.lon) } : pointOf(country, account.city, postcode),
       sales: {
         account_id: Number(account.id), status: account.status, salesman: account.salesman || "", last_visit: account.last_visit, next_visit: account.next_visit,
         visits: account.visits || 0, open_followups: account.open_followups || 0,
@@ -482,9 +489,13 @@ function townPostcode(country, postcode) {
   const code = String(postcode || "").trim();
   return country === "PT" ? (code.match(/^\d{4}/) || [""])[0] : (code.match(/^\d{5}$/) || [""])[0];
 }
+// The key of a town in sales_geo_cache.
+function townKey(country, city, postcode) {
+  return `${country}|${plainName(String(city || "").replace(/[()]/g, " ").replace(/\s*,\s*/g, " "))}|${townPostcode(country, postcode)}`;
+}
 // The same, looked up once and kept in sales_geo_cache.
 async function townPoint(town) {
-  const key = `${town.country}|${plainName(String(town.city || "").replace(/[()]/g, " ").replace(/\s*,\s*/g, " "))}|${townPostcode(town.country, town.postcode)}`;
+  const key = townKey(town.country, town.city, town.postcode);
   const cached = (await dbQuery("SELECT lat, lon, label FROM sales_geo_cache WHERE key = $1", [key])).rows[0];
   if (cached) return cached.lat === null ? null : { lat: Number(cached.lat), lon: Number(cached.lon), label: cached.label };
   const point = await lookupTown(town);
