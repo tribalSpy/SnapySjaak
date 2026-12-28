@@ -6172,3 +6172,21 @@ td.ik-grower-cheap { background: rgba(0, 158, 115, 0.16); color: #3ddc97; font-w
 .sm-page input[type="checkbox"], .sm-public input[type="checkbox"] { width: 15px; height: 15px; min-width: 15px; min-height: 0; margin: 0; padding: 0; flex: none; accent-color: #2a78d6; }
 .sm-page .ik-filter-group .sm-check, .sm-page .sm-plan .sm-check { align-items: center; gap: 6px; white-space: nowrap; }
 .sm-page .sm-check input[type="number"] { width: 70px; min-height: 0; }
+/* Visits: plan from the map */
+.sm-planner { display: grid; grid-template-columns: minmax(260px, 1fr) minmax(320px, 1.4fr); gap: 12px; align-items: start; }
+.sm-planner-map .sm-map.compact svg { max-height: 420px; }
+.sm-planner-list { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.sm-planner-list .ik-filter-group select, .sm-planner-list .ik-filter-group input { width: auto; min-width: 150px; flex: 0 1 auto; }
+.sm-planner-rows { display: flex; flex-direction: column; gap: 3px; max-height: 380px; overflow-y: auto; border: 1px solid var(--ik-track, rgba(127,127,127,0.3)); border-radius: 6px; padding: 4px; }
+.sm-planner-row { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; text-align: left; padding: 5px 8px; border-radius: 4px; border: 1px solid transparent; background: transparent; cursor: pointer; color: inherit; }
+.sm-planner-row:hover { background: rgba(127,127,127,0.1); }
+.sm-planner-row.on { border-color: #2a78d6; background: rgba(42,120,214,0.15); }
+.sm-planner-picked { font-size: 0.9rem; }
+.sm-map-dot.planned .sm-map-bubble { stroke: #22c55e; stroke-width: 3; }
+.sm-plan-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.sm-plan-row input[type="date"] { width: 160px; flex: none; }
+.sm-plan-row input[type="time"] { width: 120px; flex: none; }
+.sm-plan-row select { width: 180px; flex: none; }
+.sm-plan-row input:not([type]) { flex: 1 1 260px; width: auto; }
+.sm-tab > .ik-filter-group.sm-week-bar select { width: 180px; flex: none; }
+@media (max-width: 900px) { .sm-planner { grid-template-columns: 1fr; } }

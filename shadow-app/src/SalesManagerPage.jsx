@@ -326,25 +326,6 @@ export function PublicIntakePage({ token, apiJson }) {
 }
 
 // ---------------------------------------------------------------------------
-// Customer picker: accounts + PT / ES Connect customers without an account yet.
-
-function CustomerPicker({ accounts, connectCustomers, value, onChange }) {
-  const [search, setSearch] = useState("");
-  const words = search.toLowerCase().split(/\s+/).filter(Boolean);
-  const matches = (textValue) => words.every((word) => textValue.toLowerCase().includes(word));
-  const options = [
-    ...accounts.map((account) => ({ key: `a:${account.id}`, label: `${account.name}${account.city ? ` · ${account.city}` : ""}${account.connect_code ? ` (${account.connect_code})` : ` -- ${account.status}`}` })),
-    ...connectCustomers.map((customer) => ({ key: `c:${customer.code}`, label: `${customer.name || customer.code}${customer.city ? ` · ${customer.city}` : ""} (${customer.code})` })),
-  ].filter((option) => !words.length || matches(option.label)).slice(0, 300);
-  return (
-    <span className="sm-picker">
-      <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search customer…" />
-      <select value={value} onChange={(event) => onChange(event.target.value)} size={Math.min(6, Math.max(2, options.length))}>
-        {options.map((option) => <option key={option.key} value={option.key}>{option.label}</option>)}
-      </select>
-    </span>
-  );
-}
 function pickedToBody(picked) {
   if (picked.startsWith("a:")) return { account_id: Number(picked.slice(2)) };
   if (picked.startsWith("c:")) return { connect_code: picked.slice(2) };
@@ -529,6 +510,9 @@ function VisitsTab({ apiJson, currentUser, meta, accounts, reloadAccounts, setEr
   const [visits, setVisits] = useState([]);
   const [openId, setOpenId] = useState(0);
   const [plan, setPlan] = useState({ picked: "", planned_date: localIso(), planned_time: "", salesman: currentUser?.username || "", purpose: "" });
+  const [customerData, setCustomerData] = useState(null);
+  const loadCustomers = useCallback(() => apiJson("/api/sales/customers").then(setCustomerData).catch((loadError) => setError(loadError.message)), [apiJson, setError]);
+  useEffect(() => { loadCustomers(); }, [loadCustomers]);
   const load = useCallback(() => {
     const params = new URLSearchParams({ from: week, to: addDays(week, 6) });
     if (salesman) params.set("salesman", salesman);
@@ -541,7 +525,7 @@ function VisitsTab({ apiJson, currentUser, meta, accounts, reloadAccounts, setEr
       await apiJson("/api/sales/visits", { method: "POST", body: JSON.stringify({ ...pickedToBody(plan.picked), planned_date: plan.planned_date, planned_time: plan.planned_time, salesman: plan.salesman, purpose: plan.purpose }) });
       setMessage("Visit planned.");
       setPlan((current) => ({ ...current, picked: "", purpose: "" }));
-      await Promise.all([load(), reloadAccounts()]);
+      await Promise.all([load(), reloadAccounts(), loadCustomers()]);
     } catch (saveError) {
       setError(saveError.message);
     }
@@ -550,9 +534,9 @@ function VisitsTab({ apiJson, currentUser, meta, accounts, reloadAccounts, setEr
   const today = localIso();
   return (
     <div className="sm-tab">
-      <form className="sm-plan" onSubmit={planVisit}>
-        <strong>Plan a visit</strong>
-        <CustomerPicker accounts={accounts.accounts} connectCustomers={accounts.connect_customers} value={plan.picked} onChange={(picked) => setPlan({ ...plan, picked })} />
+      <strong>Plan a visit</strong>
+      <VisitPlanner data={customerData} visits={visits} value={plan.picked} onPick={(picked) => setPlan((current) => ({ ...current, picked }))} />
+      <form className="sm-plan sm-plan-row" onSubmit={planVisit}>
         <input type="date" value={plan.planned_date} onChange={(event) => setPlan({ ...plan, planned_date: event.target.value })} aria-label="Date" />
         <input type="time" value={plan.planned_time} onChange={(event) => setPlan({ ...plan, planned_time: event.target.value })} aria-label="Time" />
         <select value={plan.salesman} onChange={(event) => setPlan({ ...plan, salesman: event.target.value })} aria-label="Salesman">
@@ -592,6 +576,85 @@ function VisitsTab({ apiJson, currentUser, meta, accounts, reloadAccounts, setEr
         <VisitEditor key={openId} visit={visits.find((visit) => visit.id === openId)} apiJson={apiJson} meta={meta} setError={setError} setMessage={setMessage}
           onSaved={() => { load(); reloadAccounts(); }} onClose={() => setOpenId(0)} />
       )}
+    </div>
+  );
+}
+
+// Plan a visit from the map: country, region (district / province), what
+// (customers, prospects / accounts, possible customers) and a search; a
+// bubble on the map picks its region, a purple dot or a row picks the shop.
+// Areas with a visit in the shown week get a green ring.
+const PLAN_KINDS = [["customers", "Customers"], ["accounts", "Prospects / accounts"], ["leads", "Possible customers"], ["all", "All"]];
+function planKeyOf(row) {
+  const member = row.members[0];
+  if (member.sales?.account_id) return `a:${member.sales.account_id}`;
+  if (member.account_id) return `a:${member.account_id}`;
+  return member.code ? `c:${member.code}` : "";
+}
+function VisitPlanner({ data, visits, value, onPick }) {
+  const [country, setCountry] = useState("PT");
+  const [region, setRegion] = useState("");
+  const [kind, setKind] = useState("customers");
+  const [search, setSearch] = useState("");
+  const rows = groupCustomers((data?.customers || []).filter((customer) => !customer.is_retour), false)
+    .filter((row) => !country || row.country === country)
+    .filter((row) => !(row.status === "lost" && row.account_only));
+  const ofKind = rows.filter((row) => (kind === "all" ? true
+    : kind === "leads" ? row.status === "lead"
+      : kind === "accounts" ? row.account_only && row.status !== "lead"
+        : !row.account_only));
+  const regions = [...new Map(ofKind.filter((row) => row.place).map((row) => [row.place.key, row.place.name])).entries()].sort((left, right) => left[1].localeCompare(right[1]));
+  const words = search.toLowerCase().split(/\s+/).filter(Boolean);
+  const list = ofKind
+    .filter((row) => !region || row.place?.key === region)
+    .filter((row) => words.every((word) => `${row.name} ${row.name2} ${row.codes.join(" ")} ${row.city} ${row.postcode} ${row.place?.name || ""}`.toLowerCase().includes(word)))
+    .sort((left, right) => right.value - left.value || left.name.localeCompare(right.name));
+  const visitAccounts = new Set(visits.filter((visit) => visit.status !== "cancelled").map((visit) => Number(visit.account_id)));
+  const areaMap = areasOf(ofKind.filter((row) => row.status !== "lead"));
+  for (const row of ofKind) {
+    if (row.place && row.members.some((member) => visitAccounts.has(Number(member.sales?.account_id || member.account_id))) && areaMap.has(row.place.key)) areaMap.get(row.place.key).planned = true;
+  }
+  const leadDots = ofKind.filter((row) => row.status === "lead" && row.lead && Number.isFinite(row.lead.lat))
+    .map((row) => ({ key: planKeyOf(row), lat: row.lead.lat, lon: row.lead.lon, name: row.name, kind: row.lead.kind, km: row.lead.km, near: row.lead.near }));
+  const picked = rows.find((row) => planKeyOf(row) === value);
+  return (
+    <div className="sm-planner">
+      <div className="sm-planner-map">
+        <IberiaCustomerMap areas={[...areaMap.values()]} leads={leadDots} onLead={(key) => onPick(key)} selected={region} onSelect={setRegion}
+          frame={country || "all"} compact hint="Click a bubble for its region, a purple dot to pick that shop" />
+      </div>
+      <div className="sm-planner-list">
+        <div className="ik-filter-group">
+          {[["PT", "Portugal"], ["ES", "Spain"], ["", "Both"]].map(([key, label]) => (
+            <button key={key || "both"} type="button" className={`ik-chip${country === key ? " on" : ""}`} onClick={() => { setCountry(key); setRegion(""); }}>{label}</button>
+          ))}
+          <select value={kind} onChange={(event) => { setKind(event.target.value); setRegion(""); }} aria-label="What">
+            {PLAN_KINDS.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+          </select>
+          <select value={region} onChange={(event) => setRegion(event.target.value)} aria-label="Region">
+            <option value="">All regions ({ofKind.length})</option>
+            {regions.map(([key, name]) => <option key={key} value={key}>{name} ({ofKind.filter((row) => row.place?.key === key).length})</option>)}
+          </select>
+          <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search name, town…" />
+        </div>
+        <div className="sm-planner-rows" role="listbox" aria-label="Customers to visit">
+          {list.slice(0, 400).map((row) => {
+            const key = planKeyOf(row);
+            if (!key) return null;
+            return (
+              <button key={row.key} type="button" role="option" aria-selected={value === key} className={`sm-planner-row${value === key ? " on" : ""}`} onClick={() => onPick(value === key ? "" : key)}>
+                <span><strong>{row.name}</strong> <span className={`sm-status ${row.status}`}>{STATUS_LABEL[row.status] || row.status}</span></span>
+                <span className="muted small">
+                  {[row.city, row.place?.name, row.value ? euro(row.value) : "", row.lead ? `${row.lead.kind}, ${row.lead.km} km from ${row.lead.near}` : "", row.sales?.last_visit ? `visited ${shortDay(row.sales.last_visit)}` : ""].filter(Boolean).join(" · ")}
+                </span>
+              </button>
+            );
+          })}
+          {!list.length && <div className="muted">Nobody here with these filters.</div>}
+          {list.length > 400 && <div className="muted">First 400 of {list.length} -- pick a region or search.</div>}
+        </div>
+        {picked && <div className="sm-planner-picked">Picked: <strong>{picked.name}</strong>{picked.city ? ` · ${picked.city}` : ""}</div>}
+      </div>
     </div>
   );
 }
@@ -1037,7 +1100,7 @@ function IberiaCustomerMap({ areas, leads = [], onLead, selected, onSelect, fram
         const r = radius(area);
         const isOn = selected === area.key;
         return (
-          <g key={area.key} className={`sm-map-dot${area.buying ? " buying" : ""}${area.pending ? " pending" : ""}${isOn ? " on" : ""}`}
+          <g key={area.key} className={`sm-map-dot${area.buying ? " buying" : ""}${area.pending ? " pending" : ""}${area.planned ? " planned" : ""}${isOn ? " on" : ""}`}
             onMouseEnter={() => setHover(area.key)} onMouseLeave={() => setHover(null)} onClick={() => onSelect?.(isOn ? "" : area.key)}>
             <circle cx={x} cy={y} r={r + 6 * scaleUp} style={{ fill: "transparent", stroke: "none" }} />
             <circle cx={x} cy={y} r={r} className="sm-map-bubble" />
@@ -1441,6 +1504,12 @@ function CustomersTab({ apiJson, setError, setMessage, reloadAccounts, chooseTab
           <option value="customers">Customers + accounts</option>
           <option value="leads">Possible customers ({leadRows.length})</option>
           <option value="all">All</option>
+        </select>
+        <select value={area} onChange={(event) => setArea(event.target.value)} aria-label="Region">
+          <option value="">All regions</option>
+          {[...new Map(base.filter((row) => row.place).map((row) => [row.place.key, `${row.place.name}${country ? "" : ` (${row.country})`}`])).entries()]
+            .sort((left, right) => left[1].localeCompare(right[1]))
+            .map(([key, name]) => <option key={key} value={key}>{name} ({base.filter((row) => row.place?.key === key).length})</option>)}
         </select>
         {show === "customers" && leadRows.length > 0 && <label className="sm-check"><input type="checkbox" checked={leadsOnMap} onChange={(event) => setLeadsOnMap(event.target.checked)} /> Possible customers on the map</label>}
         <button type="button" onClick={() => setFinder({})}>Find possible customers</button>
