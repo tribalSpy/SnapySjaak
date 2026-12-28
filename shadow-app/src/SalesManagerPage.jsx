@@ -1061,12 +1061,13 @@ function fileToBase64(file) {
   });
 }
 
-// Which Connect codes are one company: the same Rekening (Connect's invoice
-// account) -- except a placeholder / collective one (fewer than 5 digits, or
-// shared by 3+ differently named companies: 0, 1, 138999 ...); sub-customers
-// -- the same start of the code (5PAG01, 5PAG02 ...) with the same address or
-// the same first word of the name; or the same address and postcode with the
-// same first word of the name (some warehouse addresses serve many companies).
+// Which Connect codes are one customer: a different address is a different
+// customer, so only codes at the same address (street + start of the
+// postcode) join, and then only when they also share the start of the code
+// (5PAG01, 5PAG02 ...), the Rekening (Connect's invoice account; not a
+// placeholder / collective one: fewer than 5 digits, or shared by 3+
+// differently named companies -- 0, 1, 138999 ...) or the first word of the
+// name (some warehouse addresses serve many companies).
 const PLAIN = (value) => String(value || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 const NAME_WORD_STOP = new Set(["floristeria", "florista", "floristaria", "flores", "flor", "the", "los", "las", "casa", "jardin", "jardim", "viveros", "viveiro"]);
 function companyFamilies(customers) {
@@ -1098,15 +1099,14 @@ function companyFamilies(customers) {
     const code = customer.code;
     const country = customer.country || "";
     const address = PLAIN(customer.address);
-    const postcode = PLAIN(customer.postcode);
+    const postcode = String(customer.postcode || "").replace(/\D/g, "").slice(0, 4);
     const firstWord = firstWordOf(customer);
     const start = code.slice(0, 4).toUpperCase();
-    if (realRekening(customer.account_number)) link(`A|${customer.account_number}`, code);
-    if (address.length >= 8 && firstWord) link(`D|${country}|${address}|${postcode}|${firstWord}`, code);
-    if (start.length === 4) {
-      if (address.length >= 8) link(`S|${country}|${start}|${address}`, code);
-      if (firstWord) link(`W|${country}|${start}|${firstWord}`, code);
-    }
+    if (address.length < 5) continue;
+    const place = `${country}|${address}|${postcode}`;
+    if (realRekening(customer.account_number)) link(`A|${place}|${customer.account_number}`, code);
+    if (firstWord) link(`W|${place}|${firstWord}`, code);
+    if (start.length === 4) link(`S|${place}|${start}`, code);
   }
   return (code) => (parent.has(code) ? find(code) : code);
 }
