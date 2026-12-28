@@ -466,6 +466,7 @@ async function buildCustomerList({ connectCustomers, customerFigures, fresh }) {
     last_year: figures.last_year || null,
     sales_lines: figures.sales_lines || null,
     figures_error: figures.error || "",
+    figures_made_at: figures.made_at || "",
     cards: cards.rows.length,
   };
 }

@@ -16,6 +16,27 @@ const TABS = [
   ["carriers", "Carriers"],
   ["settings", "Settings"],
 ];
+// One copy of the big lists (customers, carriers) for all tabs: a tab shows
+// the last copy at once and fetches a new one only when it is older than 30 s,
+// or after a change (force). Lives as long as the page is open.
+const CUSTOMERS_URL = "/api/sales/customers";
+const CARRIERS_URL = "/api/sales/carriers";
+const salesDataCache = new Map();
+function salesCached(url) {
+  return salesDataCache.get(url)?.data || null;
+}
+function cachedSalesJson(apiJson, url, { force = false, fresh = false } = {}) {
+  const entry = salesDataCache.get(url) || {};
+  if (!force && !fresh && entry.promise) return entry.promise;
+  if (!force && !fresh && entry.data && Date.now() - entry.at < 30 * 1000) return Promise.resolve(entry.data);
+  const promise = apiJson(fresh ? `${url}?fresh=1` : url).then(
+    (data) => { salesDataCache.set(url, { data, at: Date.now(), promise: null }); return data; },
+    (error) => { salesDataCache.set(url, { ...(salesDataCache.get(url) || {}), promise: null }); throw error; },
+  );
+  salesDataCache.set(url, { ...entry, promise });
+  return promise;
+}
+
 const LEGAL_FORMS = [
   ["sociedade", "Sociedade (Lda / SA)", "Company"],
   ["unipessoal", "Sociedade Unipessoal", "Single-member company"],
@@ -346,7 +367,12 @@ export default function SalesManagerPage({ apiJson, currentUser }) {
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const loadMeta = useCallback(() => apiJson("/api/sales/settings").then(setMeta).catch((loadError) => setError(loadError.message)), [apiJson]);
-  const loadAccounts = useCallback(() => apiJson("/api/sales/accounts").then(setAccounts).catch((loadError) => setError(loadError.message)), [apiJson]);
+  // Accounts changed (status, new account ...): the customers copy is fetched again next time.
+  const loadAccounts = useCallback(() => apiJson("/api/sales/accounts").then((payload) => {
+    const cached = salesDataCache.get(CUSTOMERS_URL);
+    if (cached) cached.at = 0;
+    setAccounts(payload);
+  }).catch((loadError) => setError(loadError.message)), [apiJson]);
   useEffect(() => { loadMeta(); loadAccounts(); }, [loadMeta, loadAccounts]);
   // Opened from a task in the widget (link: page sales, tab ...).
   useEffect(() => {
@@ -385,7 +411,7 @@ export default function SalesManagerPage({ apiJson, currentUser }) {
 // the signed forms waiting for the financial control, each on a small map; and
 // what is planned today / this week: visits and follow-ups (with the overdue).
 function DashboardTab({ apiJson, currentUser, meta, setError, chooseTab }) {
-  const [data, setData] = useState(null);
+  const [data, setData] = useState(() => salesCached(CUSTOMERS_URL));
   const [visits, setVisits] = useState([]);
   const [followups, setFollowups] = useState([]);
   const [span, setSpan] = useState("week");
@@ -395,7 +421,7 @@ function DashboardTab({ apiJson, currentUser, meta, setError, chooseTab }) {
   const monday = mondayOf(today);
   const sunday = addDays(monday, 6);
   useEffect(() => {
-    apiJson("/api/sales/customers").then(setData).catch((loadError) => setError(loadError.message));
+    cachedSalesJson(apiJson, CUSTOMERS_URL).then(setData).catch((loadError) => setError(loadError.message));
     apiJson("/api/sales/followups").then((payload) => setFollowups(payload.followups || [])).catch((loadError) => setError(loadError.message));
   }, [apiJson, setError]);
   useEffect(() => {
@@ -512,9 +538,9 @@ function VisitsTab({ apiJson, currentUser, meta, accounts, reloadAccounts, setEr
   const [visits, setVisits] = useState([]);
   const [openId, setOpenId] = useState(0);
   const [plan, setPlan] = useState({ picks: [], planned_date: localIso(), planned_time: "", salesman: currentUser?.username || "", purpose: "" });
-  const [customerData, setCustomerData] = useState(null);
-  const loadCustomers = useCallback(() => apiJson("/api/sales/customers").then(setCustomerData).catch((loadError) => setError(loadError.message)), [apiJson, setError]);
-  useEffect(() => { loadCustomers(); }, [loadCustomers]);
+  const [customerData, setCustomerData] = useState(() => salesCached(CUSTOMERS_URL));
+  const loadCustomers = useCallback((force = true) => cachedSalesJson(apiJson, CUSTOMERS_URL, { force }).then(setCustomerData).catch((loadError) => setError(loadError.message)), [apiJson, setError]);
+  useEffect(() => { loadCustomers(false); }, [loadCustomers]);
   const load = useCallback(() => {
     const params = new URLSearchParams({ from: week, to: addDays(week, 6) });
     if (salesman) params.set("salesman", salesman);
@@ -1515,7 +1541,7 @@ const CUSTOMER_SORTS = {
 };
 
 function CustomersTab({ apiJson, setError, setMessage, reloadAccounts, chooseTab }) {
-  const [data, setData] = useState(null);
+  const [data, setData] = useState(() => salesCached(CUSTOMERS_URL));
   const [loading, setLoading] = useState(false);
   const [country, setCountry] = useState("");
   const [search, setSearch] = useState("");
@@ -1529,18 +1555,18 @@ function CustomersTab({ apiJson, setError, setMessage, reloadAccounts, chooseTab
   const [show, setShow] = useState("customers");
   const [leadsOnMap, setLeadsOnMap] = useState(true);
   const [finder, setFinder] = useState(null);
-  const [carrierData, setCarrierData] = useState(null);
-  const loadCarriers = useCallback(() => apiJson("/api/sales/carriers").then(setCarrierData).catch(() => setCarrierData({ carriers: [], links: [] })), [apiJson]);
-  useEffect(() => { loadCarriers(); }, [loadCarriers]);
+  const [carrierData, setCarrierData] = useState(() => salesCached(CARRIERS_URL));
+  const loadCarriers = useCallback((force = true) => cachedSalesJson(apiJson, CARRIERS_URL, { force }).then(setCarrierData).catch(() => setCarrierData({ carriers: [], links: [] })), [apiJson]);
+  useEffect(() => { loadCarriers(false); }, [loadCarriers]);
   const fileRef = useRef(null);
-  const load = useCallback((fresh = false) => {
+  const load = useCallback((fresh = false, force = true) => {
     setLoading(true);
-    return apiJson(`/api/sales/customers${fresh ? "?fresh=1" : ""}`)
+    return cachedSalesJson(apiJson, CUSTOMERS_URL, { fresh, force })
       .then(setData)
       .catch((loadError) => setError(loadError.message))
       .finally(() => setLoading(false));
   }, [apiJson, setError]);
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { load(false, false); }, [load]);
 
   async function upload(event) {
     const files = [...(event.target.files || [])];
@@ -1647,7 +1673,7 @@ function CustomersTab({ apiJson, setError, setMessage, reloadAccounts, chooseTab
         <button type="button" className="link-button" onClick={() => load(true)} disabled={loading}>{loading ? "Loading…" : "Refresh figures"}</button>
       </div>
       <div className="muted">
-        {data?.range ? `Purchase value = Klant inzicht, ${monthLabel(data.range.from)} – ${monthLabel(data.range.to)}. ` : ""}
+        {data?.range ? `Purchase value = Klant inzicht, ${monthLabel(data.range.from)} – ${monthLabel(data.range.to)}${data.figures_made_at ? ` (worked out ${new Date(data.figures_made_at).toLocaleString("nl-NL", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })})` : ""}. ` : ""}
         {data ? `${data.cards} Connect cards uploaded. ` : ""}
         {noCard ? `${noCard} without a card. ` : ""}
         {unplaced ? `${unplaced} without a place on the map. ` : ""}
@@ -1966,8 +1992,8 @@ function CarrierEditor({ carrier, prefill = null, tags, apiJson, setError, setMe
 }
 
 function CarriersTab({ apiJson, setError, setMessage }) {
-  const [carrierData, setCarrierData] = useState(null);
-  const [customerData, setCustomerData] = useState(null);
+  const [carrierData, setCarrierData] = useState(() => salesCached(CARRIERS_URL));
+  const [customerData, setCustomerData] = useState(() => salesCached(CUSTOMERS_URL));
   const [country, setCountry] = useState("");
   const [search, setSearch] = useState("");
   const [openId, setOpenId] = useState(0);
@@ -1978,9 +2004,9 @@ function CarriersTab({ apiJson, setError, setMessage }) {
   const [openCustomer, setOpenCustomer] = useState("");
   const [busy, setBusy] = useState(false);
   const [filePicks, setFilePicks] = useState({});
-  const loadCarriers = useCallback(() => apiJson("/api/sales/carriers").then(setCarrierData).catch((loadError) => setError(loadError.message)), [apiJson, setError]);
-  const loadCustomers = useCallback(() => apiJson("/api/sales/customers").then(setCustomerData).catch((loadError) => setError(loadError.message)), [apiJson, setError]);
-  useEffect(() => { loadCarriers(); loadCustomers(); }, [loadCarriers, loadCustomers]);
+  const loadCarriers = useCallback((force = true) => cachedSalesJson(apiJson, CARRIERS_URL, { force }).then(setCarrierData).catch((loadError) => setError(loadError.message)), [apiJson, setError]);
+  const loadCustomers = useCallback((force = true) => cachedSalesJson(apiJson, CUSTOMERS_URL, { force }).then(setCustomerData).catch((loadError) => setError(loadError.message)), [apiJson, setError]);
+  useEffect(() => { loadCarriers(false); loadCustomers(false); }, [loadCarriers, loadCustomers]);
 
   const carriers = carrierData?.carriers || [];
   const linksByKey = linksByKeyOf(carrierData?.links || []);

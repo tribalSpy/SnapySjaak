@@ -8094,9 +8094,56 @@ const handleMediaAgentRoute = createMediaAgentRoutes({
 // the klant gegevens (customer_map, land POR / SPA as Connect writes it, or
 // PT / ES ...) with their place (kept 5 minutes); emails go with the SMTP of
 // the Fust settings.
-let salesPtCustomerCache = null;
-async function salesPtCustomers() {
-  if (salesPtCustomerCache && Date.now() - salesPtCustomerCache.at < 5 * 60 * 1000) return salesPtCustomerCache.list;
+// Sales manager data that is slow to make (the Connect customer list from the
+// state file, Klant inzicht's 12 months of figures): the last copy is kept in
+// memory and in the database (sales_settings "cache:<name>"), so the page gets
+// it straight away -- also after a restart -- and a copy older than maxAge is
+// made again in the background (one at a time). fresh = wait for a new copy.
+const salesSaved = new Map();
+async function savedSalesValue(name, maxAgeMs, build, { fresh = false } = {}) {
+  let entry = salesSaved.get(name);
+  if (!entry) {
+    entry = { at: 0, value: undefined, building: null };
+    salesSaved.set(name, entry);
+  }
+  const rebuild = () => {
+    if (!entry.building) {
+      entry.building = (async () => {
+        try {
+          const value = await build();
+          entry.value = value;
+          entry.at = Date.now();
+          if (isDatabaseEnabled()) {
+            await dbQuery(
+              `INSERT INTO sales_settings (key, value, updated_by, updated_at) VALUES ($1, $2, 'cache', now())
+               ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = now()`,
+              [`cache:${name}`, JSON.stringify({ value })],
+            ).catch((error) => console.error(`Sales cache ${name} not saved:`, error?.message || error));
+          }
+          return value;
+        } finally {
+          entry.building = null;
+        }
+      })();
+    }
+    return entry.building;
+  };
+  if (fresh) return rebuild();
+  if (entry.value === undefined && isDatabaseEnabled()) {
+    const row = (await dbQuery("SELECT value, updated_at FROM sales_settings WHERE key = $1", [`cache:${name}`]).catch(() => ({ rows: [] }))).rows[0];
+    if (row?.value && row.value.value !== undefined && entry.value === undefined) {
+      entry.value = row.value.value;
+      entry.at = new Date(row.updated_at).getTime() || 0;
+    }
+  }
+  if (entry.value === undefined) return rebuild();
+  if (Date.now() - entry.at > maxAgeMs) rebuild().catch((error) => console.error(`Sales cache ${name}:`, error?.message || error));
+  return entry.value;
+}
+function salesPtCustomers() {
+  return savedSalesValue("pt_customers", 5 * 60 * 1000, buildSalesPtCustomers);
+}
+async function buildSalesPtCustomers() {
   const [state, places] = await Promise.all([readInkoopState(), getInkoopCustomerPlaces().catch(() => [])]);
   const placeByCode = new Map(places.map((row) => [String(row.code).toUpperCase(), row]));
   const list = Object.entries(state.customer_map || {})
@@ -8109,7 +8156,6 @@ async function salesPtCustomers() {
       };
     })
     .sort((left, right) => (left.name || left.code).localeCompare(right.name || right.code));
-  salesPtCustomerCache = { at: Date.now(), list };
   return list;
 }
 async function sendSalesEmail({ recipients, subject, body }) {
@@ -8131,9 +8177,10 @@ async function sendSalesEmail({ recipients, subject, body }) {
 // customers for the last 12 months (purchase value and pieces per month,
 // Hoofdgroepen, flowers / plants / acc) and, from the sales list, the same
 // months a year earlier. Read only; kept 10 minutes.
-let salesFigureCache = null;
-async function salesCustomerFigures({ fresh = false } = {}) {
-  if (!fresh && salesFigureCache && Date.now() - salesFigureCache.at < 10 * 60 * 1000) return salesFigureCache.value;
+function salesCustomerFigures({ fresh = false } = {}) {
+  return savedSalesValue("figures", 10 * 60 * 1000, buildSalesCustomerFigures, { fresh });
+}
+async function buildSalesCustomerFigures() {
   const to = localDateIso().slice(0, 7);
   const [year, month] = to.split("-").map(Number);
   const from = new Date(Date.UTC(year, month - 12, 1)).toISOString().slice(0, 7);
@@ -8161,9 +8208,7 @@ async function salesCustomerFigures({ fresh = false } = {}) {
     const entry = byCode[code] || (byCode[code] = { country, name: customer.name || "", pieces: 0, value: 0, lots: 0, months: {}, hgroups: [], kinds: [], last_month: "" });
     entry.yoy = customer.pieces;
   }
-  const value = { range: { from, to }, last_year: yoy?.last_year || null, sales_lines: yoy?.sales_lines || null, by_code: byCode };
-  salesFigureCache = { at: Date.now(), value };
-  return value;
+  return { range: { from, to }, last_year: yoy?.last_year || null, sales_lines: yoy?.sales_lines || null, by_code: byCode, made_at: new Date().toISOString() };
 }
 const handleSalesRoute = createSalesRoutes({
   sendJson, readRequestJson, requirePermission, PERMISSIONS, ptCustomers: salesPtCustomers, sendEmail: sendSalesEmail, readUsers, customerFigures: salesCustomerFigures,
