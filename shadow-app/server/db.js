@@ -7465,6 +7465,9 @@ const databaseMigrations = [
     )
   `,
   "CREATE UNIQUE INDEX IF NOT EXISTS sales_carriers_seed_idx ON sales_carriers (seed_key) WHERE seed_key <> ''",
+  // The carrier's own Connect customer codes (they are in Connect for their
+  // invoices): those are left out of the customer lists.
+  "ALTER TABLE sales_carriers ADD COLUMN IF NOT EXISTS connect_codes text[] NOT NULL DEFAULT '{}'",
   // customer_key: "c:<Connect code>" or "a:<sales account id>".
   `
     CREATE TABLE IF NOT EXISTS sales_customer_carriers (

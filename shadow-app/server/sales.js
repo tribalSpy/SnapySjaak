@@ -335,6 +335,40 @@ async function importCustomerCards(buffer, fileName, by) {
 // groups, vs last year) and what the sales manager has on it (account,
 // visits, follow-ups). One row per Connect code; the page groups codes of one
 // Connect account (Rekening) into a company.
+// Transport companies are in Connect as customers too (for their invoices).
+// They are left out of the customer lists (Customers, Visits, Dashboard) and
+// shown in Carriers instead: a code filed under a carrier, a name that says
+// transport / logistics, or a name that holds a carrier's whole name -- unless
+// it was marked "not a transport company" (sales_settings not_carriers).
+const TRANSPORT_NAME = /transport|logisti|\bcargo\b|\bfreight\b|\bspedi/i;
+const CARRIER_NAME_STOP = new Set(["transportes", "transporte", "transports", "transport", "trans", "logistic", "logistics", "logistica", "grupo", "group", "flowers", "flores", "sl", "sa", "lda", "bv", "j"]);
+async function readNotCarrierCodes() {
+  const row = (await dbQuery("SELECT value FROM sales_settings WHERE key = 'not_carriers'").catch(() => ({ rows: [] }))).rows[0];
+  return new Set((Array.isArray(row?.value?.codes) ? row.value.codes : []).map((code) => String(code).toUpperCase()));
+}
+async function carrierDetector() {
+  const [carriers, notCarriers] = await Promise.all([
+    dbQuery("SELECT id, name, connect_codes FROM sales_carriers").catch(() => ({ rows: [] })),
+    readNotCarrierCodes(),
+  ]);
+  const byCode = new Map();
+  for (const row of carriers.rows) for (const code of row.connect_codes || []) byCode.set(String(code).toUpperCase(), Number(row.id));
+  const names = carriers.rows.map((row) => {
+    const plain = plainName(row.name);
+    const core = plain.split(" ").filter((word) => !CARRIER_NAME_STOP.has(word)).join(" ");
+    return { id: Number(row.id), plain, core };
+  });
+  return (code, name) => {
+    const key = String(code || "").toUpperCase();
+    if (byCode.has(key)) return { carrier_id: byCode.get(key), how: "filed" };
+    if (notCarriers.has(key)) return null;
+    const plain = ` ${plainName(name)} `;
+    const whole = names.find((entry) => entry.plain.length >= 4 && plain.includes(` ${entry.plain} `));
+    if (!whole && !TRANSPORT_NAME.test(String(name || ""))) return null;
+    const guess = whole || names.find((entry) => entry.core.length >= 5 && plain.includes(` ${entry.core} `));
+    return { carrier_id: guess ? guess.id : null, how: "name" };
+  };
+}
 async function buildCustomerList({ connectCustomers, customerFigures, fresh }) {
   const [cards, accounts, customers, figures, geo] = await Promise.all([
     dbQuery("SELECT code, account, country, data, imported_at FROM sales_customer_cards"),
@@ -349,6 +383,8 @@ async function buildCustomerList({ connectCustomers, customerFigures, fresh }) {
     customerFigures({ fresh }).catch((error) => ({ error: error instanceof Error ? error.message : String(error), by_code: {} })),
     dbQuery("SELECT key, lat, lon FROM sales_geo_cache WHERE lat IS NOT NULL").catch(() => ({ rows: [] })),
   ]);
+  const isCarrier = await carrierDetector();
+  const carrierCustomers = [];
   // A customer's town position (found by the possible-customer search), for
   // distances when planning visits; null when the town was not looked up yet.
   const geoByKey = new Map(geo.rows.map((row) => [row.key, { lat: Number(row.lat), lon: Number(row.lon) }]));
@@ -366,6 +402,14 @@ async function buildCustomerList({ connectCustomers, customerFigures, fresh }) {
     const country = cardRow?.country || salesCountryOf(connect?.land) || figureByCode[code]?.country || "";
     if (!country) continue;
     const account = accountByCode.get(code) || null;
+    const carrierHit = isCarrier(code, card?.name || connect?.name || figureByCode[code]?.name || "");
+    if (carrierHit) {
+      carrierCustomers.push({
+        code, country, name: card?.name || connect?.name || figureByCode[code]?.name || code, city: card?.city || connect?.city || "",
+        postcode: card?.postcode || connect?.postcode || "", phone: card?.phone_broken ? "" : card?.phone || "", ...carrierHit,
+      });
+      continue;
+    }
     rows.push({
       code,
       account_number: cardRow?.account || "",
@@ -417,6 +461,7 @@ async function buildCustomerList({ connectCustomers, customerFigures, fresh }) {
   rows.sort((left, right) => (right.figures?.value || 0) - (left.figures?.value || 0) || left.name.localeCompare(right.name));
   return {
     customers: rows,
+    carrier_customers: carrierCustomers.sort((left, right) => left.name.localeCompare(right.name)),
     range: figures.range || null,
     last_year: figures.last_year || null,
     sales_lines: figures.sales_lines || null,
@@ -760,6 +805,8 @@ const CARRIER_SEED = [
   ["caudete", "Transportes Caudete", "ES", "Caudete", "Albacete", 38.7050, -1.0120, ["reefer"], "Temperatura controlada, linhas regulares para o Benelux."],
   ["acotral", "Acotral", "ES", "Antequera", "Málaga", 37.0190, -4.5610, ["reefer"], "Grande frota frigorífica, operação nacional e rotas internacionais regulares."],
   ["marcotran", "Marcotran", "ES", "Pedrola", "Zaragoza", 41.7890, -1.2140, ["reefer", "full loads"], "Operador logístico grande, divisão internacional de frio e cargas completas."],
+  // Dutch head office; we use them for Portugal and Spain as well.
+  ["getru", "Getru", "NL", "Bleiswijk", "Zuid-Holland", 51.9750, 4.5330, ["flowers", "plants", "reefer"], "Dutch carrier (head office Bleiswijk); we also use them for Portugal and Spain."],
 ];
 let carrierSeedDone = false;
 async function ensureCarrierSeed() {
@@ -781,6 +828,7 @@ function carrierRow(row) {
     lon: row.lon === null ? null : Number(row.lon),
     bases: Array.isArray(row.bases) ? row.bases : [],
     tags: row.tags || [],
+    connect_codes: row.connect_codes || [],
   };
 }
 function cleanBases(value) {
@@ -813,6 +861,9 @@ function cleanCarrier(source, current = {}) {
     contact: pick("contact", 200),
     notes: pick("notes", 2000),
     active: source?.active !== undefined ? source.active !== false : current.active !== false,
+    connect_codes: source?.connect_codes !== undefined
+      ? [...new Set((Array.isArray(source.connect_codes) ? source.connect_codes : String(source.connect_codes || "").split(/[,;\s]+/)).map((code) => text(code, 40).toUpperCase()).filter(Boolean))].slice(0, 20)
+      : current.connect_codes || [],
   };
 }
 // A new town without a position: looked up (town name only goes out).
@@ -830,7 +881,7 @@ async function placeCarrier(fields) {
   }
   return fields;
 }
-const CARRIER_COLUMNS = ["name", "country", "hq_town", "hq_region", "lat", "lon", "bases", "tags", "description", "website", "phone", "email", "contact", "notes", "active"];
+const CARRIER_COLUMNS = ["name", "country", "hq_town", "hq_region", "lat", "lon", "bases", "tags", "description", "website", "phone", "email", "contact", "notes", "active", "connect_codes"];
 function carrierValues(fields) {
   return CARRIER_COLUMNS.map((column) => (column === "bases" ? JSON.stringify(fields.bases) : fields[column]));
 }
@@ -1090,6 +1141,24 @@ export function createSalesRoutes({ sendJson, readRequestJson, requirePermission
         sendJson(res, 200, { carrier: carrierRow(row) });
         return true;
       }
+      // "Not a transport company": a Connect customer whose name looked like one.
+      if (pathname === "/api/sales/carriers/not-carrier" && method === "POST") {
+        const body = await readRequestJson(req);
+        const code = text(body?.code, 40).toUpperCase();
+        if (!code) {
+          sendJson(res, 400, { error: "Which Connect code?" });
+          return true;
+        }
+        const codes = await readNotCarrierCodes();
+        if (body?.undo) codes.delete(code); else codes.add(code);
+        await dbQuery(
+          `INSERT INTO sales_settings (key, value, updated_by, updated_at) VALUES ('not_carriers', $1, $2, now())
+           ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = now()`,
+          [JSON.stringify({ codes: [...codes].sort() }), by],
+        );
+        sendJson(res, 200, { ok: true });
+        return true;
+      }
       if (pathname === "/api/sales/carriers/links" && (method === "POST" || method === "DELETE")) {
         const body = await readRequestJson(req);
         const customerKey = cleanCustomerKey(body?.customer_key);
@@ -1123,7 +1192,8 @@ export function createSalesRoutes({ sendJson, readRequestJson, requirePermission
           ptCustomers(),
         ]);
         const linked = new Set(rows.rows.map((row) => String(row.connect_code || "").toUpperCase()).filter(Boolean));
-        sendJson(res, 200, { accounts: rows.rows.map(accountRow), connect_customers: customers.filter((customer) => !linked.has(customer.code)) });
+        const isCarrier = await carrierDetector();
+        sendJson(res, 200, { accounts: rows.rows.map(accountRow), connect_customers: customers.filter((customer) => !linked.has(customer.code) && !isCarrier(customer.code, customer.name)) });
         return true;
       }
       if (pathname === "/api/sales/accounts" && method === "POST") {

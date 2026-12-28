@@ -1783,11 +1783,19 @@ function linksByKeyOf(links) {
   for (const link of links) map.set(link.customer_key, [...(map.get(link.customer_key) || []), link]);
   return map;
 }
+// A carrier based outside Portugal / Spain (Getru, NL): it drives down from
+// Holland and back, so it can deliver anywhere -- a guess after the ones on
+// their way home, unless it already delivers customers close by.
+function isForeignCarrier(carrier) {
+  return carrier.country !== "PT" && carrier.country !== "ES";
+}
 // served: [{ key, point, carrierIds }] = customers that already have a carrier.
 function predictCarriers(row, carriers, served) {
   if (!row.point) return [];
   return carriers.filter((carrier) => carrier.active).map((carrier) => {
-    const route = carrierDetour(carrier, row.point);
+    const route = isForeignCarrier(carrier)
+      ? { km: 120, foreign: true, base: { town: carrier.hq_town }, entry: null, nearBase: false, fromBase: null }
+      : carrierDetour(carrier, row.point);
     if (!route) return null;
     const nearby = served.filter((other) => other.key !== row.key && other.carrierIds.has(carrier.id) && kmBetweenPoints(other.point, row.point) <= CARRIER_NEARBY_KM).length;
     const flowers = carrier.tags.includes("flowers") || carrier.tags.includes("plants");
@@ -1796,12 +1804,14 @@ function predictCarriers(row, carriers, served) {
 }
 function guessLabel(guess) {
   if (guess.nearby) return { tone: "high", text: `delivers ${guess.nearby} customer${guess.nearby === 1 ? "" : "s"} within ${CARRIER_NEARBY_KM} km` };
+  if (guess.route.foreign) return { tone: "low", text: `from ${guess.carrier.hq_town || "abroad"}, delivers all over` };
   const tone = guess.route.km <= 25 ? "high" : guess.route.km <= 75 ? "mid" : "low";
   if (guess.route.nearBase) return { tone, text: `${guess.route.fromBase} km from its base` };
   if (guess.route.km <= 25) return { tone, text: "on its way home" };
   return { tone, text: `≈${guess.route.km} km off its way home` };
 }
 function guessTitle(guess) {
+  if (guess.route.foreign) return `${guess.carrier.name}: based in ${guess.carrier.hq_town || guess.carrier.country}, drives down from Holland and delivers all over Portugal / Spain${guess.nearby ? `; already delivers ${guess.nearby} of our customers within ${CARRIER_NEARBY_KM} km` : ""}`;
   return `${guess.carrier.name}: ${guess.route.nearBase ? `around its base ${guess.route.base.town}` : `${guess.route.entry.name} → ${guess.route.base.town}, detour ≈${guess.route.km} km (straight line)`}, ${guess.route.fromBase} km from its base`
     + `${guess.nearby ? `; already delivers ${guess.nearby} of our customers within ${CARRIER_NEARBY_KM} km` : ""}${guess.flowers ? "; flower / plant specialist" : ""}`;
 }
@@ -1883,10 +1893,11 @@ function CustomerCarriers({ row, carrierData, allRows, apiJson, setError, onChan
 }
 
 const EMPTY_CARRIER = { name: "", country: "PT", hq_town: "", hq_region: "", tags: [], description: "", website: "", phone: "", email: "", contact: "", notes: "", active: true, bases: [] };
-function CarrierEditor({ carrier, tags, apiJson, setError, setMessage, onSaved, onClose }) {
+function CarrierEditor({ carrier, prefill = null, tags, apiJson, setError, setMessage, onSaved, onClose }) {
   const [form, setForm] = useState(() => ({
-    ...EMPTY_CARRIER, ...(carrier || {}),
+    ...EMPTY_CARRIER, ...(carrier || prefill || {}),
     bases_text: (carrier?.bases || []).map((base) => base.town).join(", "),
+    codes_text: ((carrier || prefill)?.connect_codes || []).join(", "),
     position: carrier && Number.isFinite(carrier.lat) ? `${carrier.lat.toFixed(4)}, ${carrier.lon.toFixed(4)}` : "",
   }));
   const [saving, setSaving] = useState(false);
@@ -1895,6 +1906,7 @@ function CarrierEditor({ carrier, tags, apiJson, setError, setMessage, onSaved, 
     const body = {
       name: form.name, country: form.country, hq_town: form.hq_town, hq_region: form.hq_region, tags: form.tags, description: form.description,
       website: form.website, phone: form.phone, email: form.email, contact: form.contact, notes: form.notes, active: form.active,
+      connect_codes: form.codes_text,
       bases: form.bases_text.split(/[,;\n]/).map((town) => town.trim()).filter(Boolean).map((town) => (carrier?.bases || []).find((base) => base.town === town) || { town }),
     };
     const oldPosition = carrier && Number.isFinite(carrier.lat) ? `${carrier.lat.toFixed(4)}, ${carrier.lon.toFixed(4)}` : "";
@@ -1935,6 +1947,7 @@ function CarrierEditor({ carrier, tags, apiJson, setError, setMessage, onSaved, 
         <label>Phone<input value={form.phone} onChange={set("phone")} /></label>
         <label>Email<input value={form.email} onChange={set("email")} /></label>
         <label>Website<input value={form.website} onChange={set("website")} /></label>
+        <label>Its Connect customer codes<input value={form.codes_text} onChange={set("codes_text")} placeholder="left out of the customer lists" /></label>
       </div>
       <div className="ik-filter-group">
         {(tags || []).map((tag) => (
@@ -1964,11 +1977,10 @@ function CarriersTab({ apiJson, setError, setMessage }) {
   const [area, setArea] = useState("");
   const [openCustomer, setOpenCustomer] = useState("");
   const [busy, setBusy] = useState(false);
+  const [filePicks, setFilePicks] = useState({});
   const loadCarriers = useCallback(() => apiJson("/api/sales/carriers").then(setCarrierData).catch((loadError) => setError(loadError.message)), [apiJson, setError]);
-  useEffect(() => {
-    loadCarriers();
-    apiJson("/api/sales/customers").then(setCustomerData).catch((loadError) => setError(loadError.message));
-  }, [apiJson, loadCarriers, setError]);
+  const loadCustomers = useCallback(() => apiJson("/api/sales/customers").then(setCustomerData).catch((loadError) => setError(loadError.message)), [apiJson, setError]);
+  useEffect(() => { loadCarriers(); loadCustomers(); }, [loadCarriers, loadCustomers]);
 
   const carriers = carrierData?.carriers || [];
   const linksByKey = linksByKeyOf(carrierData?.links || []);
@@ -1983,7 +1995,7 @@ function CarriersTab({ apiJson, setError, setMessage }) {
   const openCarrier = carriers.find((carrier) => carrier.id === openId) || null;
   const carrierList = carriers
     .filter((carrier) => showInactive || carrier.active)
-    .filter((carrier) => !country || carrier.country === country)
+    .filter((carrier) => !country || carrier.country === country || isForeignCarrier(carrier))
     .filter((carrier) => words.every((word) => `${carrier.name} ${carrier.hq_town} ${carrier.hq_region} ${carrier.tags.join(" ")} ${carrier.description}`.toLowerCase().includes(word)));
   const stats = new Map(carriers.map((carrier) => [carrier.id, { linked: 0, first: 0 }]));
   for (const entry of rows) {
@@ -2001,7 +2013,7 @@ function CarriersTab({ apiJson, setError, setMessage }) {
     key: `${carrier.id}-${index}`, id: carrier.id, lat: base.lat, lon: base.lon, on: carrier.id === openId, dim: Boolean(openId) && carrier.id !== openId,
     title: `${carrier.name} · ${base.town}${index ? " (base)" : " (head office)"}`,
   })));
-  const lines = openCarrier ? carrierBases(openCarrier).map((base, index) => {
+  const lines = openCarrier && !isForeignCarrier(openCarrier) ? carrierBases(openCarrier).map((base, index) => {
     const entry = entryFor(base);
     return { key: `r${index}`, points: [[entry.lat, entry.lon], [base.lat, base.lon]] };
   }) : [];
@@ -2010,6 +2022,13 @@ function CarriersTab({ apiJson, setError, setMessage }) {
     try { await work(); await loadCarriers(); } catch (saveError) { setError(saveError.message); } finally { setBusy(false); }
   };
   const openRow = rows.find((entry) => entry.row.key === openCustomer)?.row || null;
+  // Transport companies that are in Connect as customers (left out of the lists).
+  const carrierCustomers = (customerData?.carrier_customers || []).filter((entry) => !country || entry.country === country);
+  const setCodes = (carrier, codes) => apiJson(`/api/sales/carriers/${carrier.id}`, { method: "PATCH", body: JSON.stringify({ connect_codes: codes }) });
+  const runBoth = async (work) => {
+    setBusy(true);
+    try { await work(); await Promise.all([loadCarriers(), loadCustomers()]); } catch (saveError) { setError(saveError.message); } finally { setBusy(false); }
+  };
   return (
     <div className="sm-tab">
       <div className="ik-filter-group">
@@ -2029,8 +2048,8 @@ function CarriersTab({ apiJson, setError, setMessage }) {
           onDepot={(carrierId) => { setOpenId(openId === carrierId ? 0 : carrierId); setEditing(null); }}
           hint="Click a bubble to filter the customers, a diamond to pick that carrier." />
       )}
-      {editing && <CarrierEditor key={editing.id || "new"} carrier={editing.id ? editing : null} tags={carrierData?.tags} apiJson={apiJson} setError={setError} setMessage={setMessage}
-        onSaved={(saved) => { setEditing(null); setOpenId(saved.id); loadCarriers(); }} onClose={() => setEditing(null)} />}
+      {editing && <CarrierEditor key={editing.id || `new${editing.connect_codes?.[0] || ""}`} carrier={editing.id ? editing : null} prefill={editing.id ? null : editing} tags={carrierData?.tags} apiJson={apiJson} setError={setError} setMessage={setMessage}
+        onSaved={(saved) => { setEditing(null); setOpenId(saved.id); loadCarriers(); loadCustomers(); }} onClose={() => setEditing(null)} />}
       <div className="table-scroll">
         <table className="data-table">
           <thead>
@@ -2040,7 +2059,7 @@ function CarriersTab({ apiJson, setError, setMessage }) {
             {carrierList.map((carrier) => (
               <tr key={carrier.id} className={`clickable-row${openId === carrier.id ? " selected-row" : ""}${carrier.active ? "" : " muted"}`} onClick={() => setOpenId(openId === carrier.id ? 0 : carrier.id)}>
                 <td><strong>{carrier.name}</strong>{!carrier.active && " (inactive)"}<div className="muted small">{carrier.description}</div></td>
-                <td>{carrier.hq_town}<div className="muted small">{[carrier.hq_region, carrier.country].filter(Boolean).join(", ")}{carrier.bases.length ? ` · also ${carrier.bases.map((base) => base.town).join(", ")}` : ""}{Number.isFinite(carrier.lat) ? "" : " · not on the map"}</div></td>
+                <td>{carrier.hq_town}<div className="muted small">{[carrier.hq_region, carrier.country].filter(Boolean).join(", ")}{carrier.bases.length ? ` · also ${carrier.bases.map((base) => base.town).join(", ")}` : ""}{Number.isFinite(carrier.lat) ? "" : " · not on the map"}{carrier.connect_codes.length ? ` · Connect ${carrier.connect_codes.join(", ")}` : ""}</div></td>
                 <td className="small">{carrier.tags.map((tag) => CARRIER_TAG_LABEL[tag] || tag).join(", ")}</td>
                 <td className="num">{stats.get(carrier.id)?.linked || ""}</td>
                 <td className="num">{stats.get(carrier.id)?.first || ""}</td>
@@ -2051,6 +2070,48 @@ function CarriersTab({ apiJson, setError, setMessage }) {
           </tbody>
         </table>
       </div>
+
+      {carrierCustomers.length > 0 && (
+        <>
+          <h3>Transport companies in Connect <span className="muted small">left out of Customers, Visits and the Dashboard</span></h3>
+          <div className="table-scroll">
+            <table className="data-table compact">
+              <thead><tr><th>Connect customer</th><th>Place</th><th>Carrier</th><th /></tr></thead>
+              <tbody>
+                {carrierCustomers.map((entry) => {
+                  const carrier = carriers.find((item) => item.id === entry.carrier_id) || null;
+                  const pick = filePicks[entry.code] ?? (entry.carrier_id || "");
+                  return (
+                    <tr key={entry.code}>
+                      <td><strong>{entry.name}</strong><div className="muted small">{entry.code} · {COUNTRY_LABEL[entry.country] || entry.country}{entry.how === "name" ? " · by its name" : ""}</div></td>
+                      <td>{entry.city} {entry.postcode}</td>
+                      <td>
+                        {entry.how === "filed" && carrier ? <strong>{carrier.name}</strong> : (
+                          <select value={pick} onChange={(event) => setFilePicks({ ...filePicks, [entry.code]: event.target.value ? Number(event.target.value) : "" })} aria-label="Carrier">
+                            <option value="">Which carrier?</option>
+                            {carriers.map((item) => <option key={item.id} value={item.id}>{item.name} ({item.hq_town})</option>)}
+                          </select>
+                        )}
+                      </td>
+                      <td className="row-actions">
+                        {entry.how === "filed" && carrier ? (
+                          <button type="button" className="link-button" disabled={busy} onClick={() => runBoth(() => setCodes(carrier, carrier.connect_codes.filter((code) => code !== entry.code)))}>take off</button>
+                        ) : (
+                          <>
+                            <button type="button" disabled={busy || !pick} onClick={() => runBoth(() => { const target = carriers.find((item) => item.id === pick); return setCodes(target, [...target.connect_codes, entry.code]); })}>File under it</button>
+                            <button type="button" disabled={busy} onClick={() => { setOpenId(0); setEditing({ name: entry.name, country: ["PT", "ES"].includes(entry.country) ? entry.country : "PT", hq_town: entry.city, phone: entry.phone || "", connect_codes: [entry.code], tags: [], bases: [], active: true }); }}>New carrier</button>
+                            <button type="button" className="link-button" disabled={busy} onClick={() => runBoth(() => apiJson("/api/sales/carriers/not-carrier", { method: "POST", body: JSON.stringify({ code: entry.code }) }))}>not a transport company</button>
+                          </>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
 
       <h3>Customers and their carrier</h3>
       <div className="ik-filter-group">
