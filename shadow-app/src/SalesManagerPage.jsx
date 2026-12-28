@@ -442,10 +442,11 @@ function DashboardTab({ apiJson, currentUser, meta, setError, chooseTab }) {
   const waiting = rows.filter((row) => row.status === "submitted");
   const countryBox = (country) => {
     const list = rows.filter((row) => row.country === country);
-    const connect = list.filter((row) => !row.account_only);
+    const connect = list.filter((row) => !row.account_only && row.status !== "former");
     const buying = connect.filter((row) => row.value > 0);
     const statusCount = (status) => list.filter((row) => (row.members.some((member) => member.sales?.status === status))).length;
     const leads = list.filter((row) => row.status === "lead" && row.lead && Number.isFinite(row.lead.lat));
+    const formerCount = list.filter((row) => row.status === "former").length;
     return (
       <div className="sm-dash-country" key={country}>
         <div className="sm-dash-country-head">
@@ -462,11 +463,12 @@ function DashboardTab({ apiJson, currentUser, meta, setError, chooseTab }) {
         </div>
         <IberiaCustomerMap
           areas={[...areasOf(list).values()]}
-          leads={showLeads ? leads.map((row) => ({ key: row.key, lat: row.lead.lat, lon: row.lead.lon, name: row.name, kind: row.lead.kind, km: row.lead.km, near: row.lead.near })) : []}
+          leads={showLeads ? list.map((row) => dotOf(row)).filter(Boolean) : []}
           frame={country} compact hint="Hover a bubble for the area" />
         <div className="sm-map-caption">
           <span><i className="sm-key buying" /> buying</span> <span><i className="sm-key pending" /> waiting for control</span> <span><i className="sm-key" /> not buying</span>
           {" "}<button type="button" className="link-button" onClick={() => chooseTab("customers")}><i className="sm-key lead" /> {leads.length} possible customers</button>
+          {formerCount > 0 && <> <button type="button" className="link-button" onClick={() => chooseTab("customers")}><i className="sm-key former" /> {formerCount} former customers</button></>}
         </div>
       </div>
     );
@@ -629,7 +631,7 @@ function VisitsTab({ apiJson, currentUser, meta, accounts, reloadAccounts, setEr
 // (customers, prospects / accounts, possible customers) and a search; a
 // bubble on the map picks its region, a purple dot or a row picks the shop.
 // Areas with a visit in the shown week get a green ring.
-const PLAN_KINDS = [["customers", "Customers"], ["accounts", "Prospects / accounts"], ["leads", "Possible customers"], ["all", "All"]];
+const PLAN_KINDS = [["customers", "Customers"], ["accounts", "Prospects / accounts"], ["leads", "Possible customers"], ["former", "Former customers"], ["all", "All"]];
 function planKeyOf(row) {
   const member = row.members[0];
   if (member.sales?.account_id) return `a:${member.sales.account_id}`;
@@ -669,8 +671,9 @@ function VisitPlanner({ data, visits, picks, onPicks }) {
   const rows = all.filter((row) => near || !country || row.country === country);
   const ofKind = rows.filter((row) => (kind === "all" ? true
     : kind === "leads" ? row.status === "lead"
-      : kind === "accounts" ? row.account_only && row.status !== "lead"
-        : !row.account_only));
+      : kind === "former" ? row.status === "former"
+        : kind === "accounts" ? row.account_only && row.status !== "lead"
+          : !row.account_only && row.status !== "former"));
   const regions = [...new Map(ofKind.filter((row) => row.place).map((row) => [row.place.key, row.place.name])).entries()].sort((left, right) => left[1].localeCompare(right[1]));
   const words = search.toLowerCase().split(/\s+/).filter(Boolean);
   const distanceOf = (row) => (near && row.point ? kmBetweenPoints(near, row.point) : null);
@@ -690,12 +693,11 @@ function VisitPlanner({ data, visits, picks, onPicks }) {
     });
   const visitAccounts = new Set(visits.filter((visit) => visit.status !== "cancelled").map((visit) => Number(visit.account_id)));
   const mapRows = near ? list : ofKind;
-  const areaMap = areasOf(mapRows.filter((row) => row.status !== "lead"));
+  const areaMap = areasOf(mapRows.filter((row) => !isLooseRow(row)));
   for (const row of mapRows) {
     if (row.place && row.members.some((member) => visitAccounts.has(Number(member.sales?.account_id || member.account_id))) && areaMap.has(row.place.key)) areaMap.get(row.place.key).planned = true;
   }
-  const leadDots = mapRows.filter((row) => row.status === "lead" && row.lead && Number.isFinite(row.lead.lat))
-    .map((row) => ({ key: planKeyOf(row), lat: row.lead.lat, lon: row.lead.lon, name: row.name, kind: row.lead.kind, km: row.lead.km, near: row.lead.near }));
+  const leadDots = mapRows.map((row) => dotOf(row, planKeyOf(row))).filter(Boolean);
   const pickedRows = picks.map((key) => byKey.get(key)).filter(Boolean);
   const marks = pickedRows.filter((row) => row.point).map((row, index) => ({ key: planKeyOf(row), lat: row.point.lat, lon: row.point.lon, label: String(index + 1), title: row.name }));
   const toggle = (key) => onPicks(picks.includes(key) ? picks.filter((entry) => entry !== key) : [...picks, key]);
@@ -1101,8 +1103,12 @@ function groupCustomers(customers, perCompany) {
     const nexts = salesOf.map((entry) => dayOnly(entry.next_visit)).filter(Boolean).sort();
     const card = members.find((member) => member.card)?.card || null;
     const accountStatuses = salesOf.map((entry) => entry.status);
+    // Former customer: in Connect's relation list, no card, no purchases in 12
+    // months (a sales account on it -- prospect, lost ... -- wins).
+    const allFormer = members.every((member) => member.former);
     const status = members.every((member) => member.account_only) && accountStatuses[0] === "lead" ? "lead"
       : accountStatuses.includes("submitted") ? "submitted"
+      : allFormer ? accountStatuses.find((entry) => entry && entry !== "lead") || "former"
       : members.some((member) => !member.account_only) ? (value > 0 ? "buying" : "customer")
         : accountStatuses[0] || "prospect";
     const leadOf = members.find((member) => member.lead)?.lead || null;
@@ -1115,6 +1121,9 @@ function groupCustomers(customers, perCompany) {
       status,
       point,
       lead: leadOf,
+      former: allFormer ? members.find((member) => member.former)?.former || null : null,
+      osm: members.find((member) => member.osm)?.osm || null,
+      phone: members.map((member) => member.phone).find(Boolean) || "",
       account_only: members.every((member) => member.account_only),
       key,
       members,
@@ -1152,6 +1161,21 @@ function yoyChange(yoy) {
   if (!before) return { label: "new", tone: "up" };
   const change = ((now - before) / before) * 100;
   return { label: `${change > 0 ? "+" : ""}${Math.round(change)}%`, tone: change >= 5 ? "up" : change <= -5 ? "down" : "flat" };
+}
+
+// Not (yet) a customer: a possible customer (OpenStreetMap) or a former one.
+function isLooseRow(row) {
+  return row.status === "lead" || row.status === "former";
+}
+// Its dot on the map (purple: possible customer; teal: former customer).
+function dotOf(row, key = row.key) {
+  if (row.status === "lead" && row.lead && Number.isFinite(row.lead.lat)) {
+    return { key, lat: row.lead.lat, lon: row.lead.lon, name: row.name, kind: row.lead.kind, km: row.lead.km, near: row.lead.near };
+  }
+  if (row.status === "former" && row.point && !row.point.approx) {
+    return { key, lat: row.point.lat, lon: row.point.lon, name: row.osm ? `${row.name} (now "${row.osm.name}"?)` : row.name, kind: "former customer", former: true, km: null, near: "" };
+  }
+  return null;
 }
 
 // The map's frame: all of Iberia, or one country (the dashboard).
@@ -1213,7 +1237,7 @@ function IberiaCustomerMap({ areas, leads = [], onLead, selected, onSelect, fram
       {leads.filter((lead) => map.inside(lead.lat, lead.lon)).map((lead) => {
         const [x, y] = map.project(lead.lat, lead.lon);
         return (
-          <circle key={lead.key} cx={x} cy={y} r={compact ? 2.6 : 3.4} className="sm-map-lead" onClick={() => onLead?.(lead.key)}>
+          <circle key={lead.key} cx={x} cy={y} r={compact ? 2.6 : 3.4} className={`sm-map-lead${lead.former ? " former" : ""}`} onClick={() => onLead?.(lead.key)}>
             <title>{`${lead.name} · ${lead.kind || "shop"}${lead.km !== null && lead.km !== undefined ? ` · ${lead.km} km from ${lead.near}` : ""}`}</title>
           </circle>
         );
@@ -1270,7 +1294,8 @@ function IberiaCustomerMap({ areas, leads = [], onLead, selected, onSelect, fram
           <span><i className="sm-key buying" /> bought in the period</span>
           <span><i className="sm-key pending" /> signed form, waiting for the financial control</span>
           <span><i className="sm-key" /> no purchases yet</span>
-          {leads.length > 0 && <span><i className="sm-key lead" /> possible customer ({leads.length}, OpenStreetMap)</span>}
+          {leads.some((lead) => !lead.former) && <span><i className="sm-key lead" /> possible customer ({leads.filter((lead) => !lead.former).length}, OpenStreetMap)</span>}
+          {leads.some((lead) => lead.former) && <span><i className="sm-key former" /> former customer ({leads.filter((lead) => lead.former).length})</span>}
           {depots.length > 0 && <span><i className="sm-key depot" /> carrier base (click: that carrier){lines.length > 0 ? " · dashed: its way home from the border" : ""}</span>}
           <span className="muted">Size = purchase value. {hint}</span>
         </div>
@@ -1298,7 +1323,7 @@ function IberiaCustomerMap({ areas, leads = [], onLead, selected, onSelect, fram
 function areasOf(rows) {
   const areaMap = new Map();
   for (const row of rows) {
-    if (!row.place || row.status === "lead") continue;
+    if (!row.place || isLooseRow(row)) continue;
     const entry = areaMap.get(row.place.key) || { ...row.place, value: 0, count: 0, buying: false, pending: 0, prospects: 0, names: [] };
     entry.value += row.value;
     entry.count += 1;
@@ -1329,7 +1354,7 @@ function MonthBars({ months, range }) {
   );
 }
 
-function CustomerDetail({ row, range, lastYear, onMakeAccount, onSetStatus, onOpenAccounts, onClose, transport = null }) {
+function CustomerDetail({ row, range, lastYear, onMakeAccount, onSetStatus, onNotSame, onOpenAccounts, onClose, transport = null }) {
   const change = yoyChange(row.yoy);
   return (
     <div className="sm-cust-detail">
@@ -1364,8 +1389,28 @@ function CustomerDetail({ row, range, lastYear, onMakeAccount, onSetStatus, onOp
           )}
         </div>
         <div>
-          <h4>Connect card</h4>
-          {row.card ? (
+          <h4>{row.former ? "Former customer" : "Connect card"}</h4>
+          {row.former ? (
+            <dl className="sm-card">
+              <dt>Remark</dt><dd><span className="sm-status former">old customer</span> in Connect's relation list, no purchases in the last 12 months{row.former.marked ? " · marked * in Connect" : ""}. The details can be out of date (new name, new owner).</dd>
+              <dt>Address</dt><dd>{row.members[0].address}<br />{row.postcode} {row.city}{row.former.address2 ? <><br /><span className="muted">also: {row.former.address2} {row.former.postcode2}</span></> : null}</dd>
+              <dt>Area</dt><dd>{row.place ? row.place.name : "not found"}{row.point && !row.point.approx ? "" : " (town not placed yet)"}</dd>
+              <dt>Phone</dt><dd>{row.former.phone_lost ? <span className="sm-warn">lost in Excel</span> : [row.former.phone, row.former.phone2].filter(Boolean).join(" · ") || "—"}</dd>
+              {row.former.country_name && <><dt>Country (Connect)</dt><dd>{row.former.country_name}</dd></>}
+              {row.osm && (
+                <>
+                  <dt>Now (OpenStreetMap)</dt>
+                  <dd>
+                    Maybe the same shop as <strong>{row.osm.name}</strong>{row.osm.kind ? ` (${row.osm.kind})` : ""} <span className="muted">-- {row.osm.how}</span>
+                    {row.osm.phone && <div>Phone {row.osm.phone}</div>}
+                    {row.osm.website && <div><a href={/^https?:/i.test(row.osm.website) ? row.osm.website : `https://${row.osm.website}`} target="_blank" rel="noreferrer">{row.osm.website}</a></div>}
+                    {Number.isFinite(row.osm.lat) && <a href={`https://www.google.com/maps/search/?api=1&query=${row.osm.lat},${row.osm.lon}`} target="_blank" rel="noreferrer">Google Maps ↗</a>}
+                    {" "}<button type="button" className="link-button" onClick={() => onNotSame(row)}>Not the same shop</button>
+                  </dd>
+                </>
+              )}
+            </dl>
+          ) : row.card ? (
             <dl className="sm-card">
               <dt>Address</dt><dd>{row.card.address}<br />{row.card.postcode} {row.card.city}</dd>
               {(row.card.address2 || row.card.city2) && <><dt>Other address</dt><dd>{row.card.address2}<br />{row.card.postcode2} {row.card.city2}</dd></>}
@@ -1406,7 +1451,7 @@ function CustomerDetail({ row, range, lastYear, onMakeAccount, onSetStatus, onOp
               {row.sales.open_followups ? ` · ${row.sales.open_followups} open follow-up${row.sales.open_followups === 1 ? "" : "s"}` : ""}
               {row.sales.salesman ? ` · ${row.sales.salesman}` : ""}
               {" "}<button type="button" className="link-button" onClick={onOpenAccounts}>Open in Accounts</button>
-              {row.status === "lead" && (
+              {(row.status === "lead" || row.status === "former") && (
                 <span className="row-actions">
                   <button type="button" className="primary" onClick={() => onSetStatus(row, "prospect")}>Make prospect</button>
                   <button type="button" onClick={() => onSetStatus(row, "lost")}>Not interesting</button>
@@ -1414,7 +1459,7 @@ function CustomerDetail({ row, range, lastYear, onMakeAccount, onSetStatus, onOp
               )}
             </p>
           ) : (
-            <p className="muted">No sales account yet. {row.codes[0] && <button type="button" onClick={() => onMakeAccount(row.codes[0])}>Make account</button>}</p>
+            <p className="muted">No sales account yet. {row.codes[0] && <button type="button" className={row.former ? "primary" : ""} onClick={() => onMakeAccount(row.codes[0])}>{row.former ? "Make prospect" : "Make account"}</button>}</p>
           )}
           {transport && (
             <>
@@ -1527,10 +1572,10 @@ function LeadFinder({ apiJson, setError, setMessage, onClose, onDone }) {
   );
 }
 
-const STATUS_LABEL = { lead: "possible customer", buying: "buying", customer: "customer", submitted: "waiting for control", prospect: "prospect", active: "active", lost: "lost" };
+const STATUS_LABEL = { former: "former customer", lead: "possible customer", buying: "buying", customer: "customer", submitted: "waiting for control", prospect: "prospect", active: "active", lost: "lost" };
 const CUSTOMER_SORTS = {
   name: (row) => row.name.toLowerCase(),
-  status: (row) => ["submitted", "buying", "customer", "active", "prospect", "lead", "lost"].indexOf(row.status),
+  status: (row) => ["submitted", "buying", "customer", "active", "prospect", "lead", "former", "lost"].indexOf(row.status),
   area: (row) => `${row.country}${row.place?.name || "~"}`,
   value: (row) => row.value,
   pieces: (row) => row.pieces,
@@ -1554,6 +1599,7 @@ function CustomersTab({ apiJson, setError, setMessage, reloadAccounts, chooseTab
   // Customers + accounts / possible customers (OpenStreetMap) / everything.
   const [show, setShow] = useState("customers");
   const [leadsOnMap, setLeadsOnMap] = useState(true);
+  const [formerOnMap, setFormerOnMap] = useState(false);
   const [finder, setFinder] = useState(null);
   const [carrierData, setCarrierData] = useState(() => salesCached(CARRIERS_URL));
   const loadCarriers = useCallback((force = true) => cachedSalesJson(apiJson, CARRIERS_URL, { force }).then(setCarrierData).catch(() => setCarrierData({ carriers: [], links: [] })), [apiJson]);
@@ -1578,6 +1624,11 @@ function CustomersTab({ apiJson, setError, setMessage, reloadAccounts, chooseTab
       for (const file of files) {
         const result = await apiJson("/api/sales/customers/import", { method: "POST", body: JSON.stringify({ file_name: file.name, file_base64: await fileToBase64(file) }) });
         const countries = Object.entries(result.by_country || {}).map(([key, amount]) => `${amount} ${key}`).join(", ");
+        if (result.kind === "relations") {
+          lines.push(`${file.name}: relation list, ${result.relations} customer codes of ${result.accounts} companies (${countries}; ${result.added} new, ${result.updated} updated). Those without a card and without purchases in 12 months show as former customers; their towns are looked up on the map in the background.`
+            + (result.broken_phones ? ` ${result.broken_phones} phone numbers were lost in Excel.` : ""));
+          continue;
+        }
         lines.push(`${file.name}: ${result.cards} cards (${countries}; ${result.added} new, ${result.updated} updated)`
           + (result.skipped?.length ? ` · skipped, other country: ${result.skipped.join(", ")}` : "")
           + (result.broken_phones ? ` · ${result.broken_phones} phone numbers were lost in Excel (export again without opening in Excel)` : ""));
@@ -1592,8 +1643,8 @@ function CustomersTab({ apiJson, setError, setMessage, reloadAccounts, chooseTab
   }
   async function makeAccount(code) {
     try {
-      await apiJson("/api/sales/accounts", { method: "POST", body: JSON.stringify({ connect_code: code }) });
-      setMessage(`Account made for ${code}.`);
+      const result = await apiJson("/api/sales/accounts", { method: "POST", body: JSON.stringify({ connect_code: code }) });
+      setMessage(`Account made for ${code}${result?.account?.status === "prospect" ? " (as a prospect -- a former customer)" : ""}.`);
       reloadAccounts();
       await load();
     } catch (saveError) {
@@ -1601,9 +1652,18 @@ function CustomersTab({ apiJson, setError, setMessage, reloadAccounts, chooseTab
     }
   }
 
+  async function notSameShop(row) {
+    try {
+      for (const code of row.codes) await apiJson("/api/sales/former/not-same", { method: "POST", body: JSON.stringify({ code, account_id: row.osm.account_id }) });
+      setMessage(`${row.name} and "${row.osm.name}" are now kept apart.`);
+      await load();
+    } catch (saveError) {
+      setError(saveError.message);
+    }
+  }
   async function setAccountStatus(row, status) {
     try {
-      await apiJson(`/api/sales/accounts/${row.members[0].account_id}`, { method: "PATCH", body: JSON.stringify({ status }) });
+      await apiJson(`/api/sales/accounts/${row.sales?.account_ids?.[0] || row.members[0].account_id}`, { method: "PATCH", body: JSON.stringify({ status }) });
       setMessage(status === "prospect" ? `${row.name} is now a prospect -- plan a visit in Visits.` : `${row.name} marked as not interesting.`);
       reloadAccounts();
       await load();
@@ -1617,11 +1677,14 @@ function CustomersTab({ apiJson, setError, setMessage, reloadAccounts, chooseTab
   const words = search.toLowerCase().split(/\s+/).filter(Boolean);
   const inCountry = grouped.filter((row) => !country || row.country === country);
   const leadRows = inCountry.filter((row) => row.status === "lead" && row.lead);
-  const leadDots = (show !== "customers" || leadsOnMap)
-    ? leadRows.filter((row) => Number.isFinite(row.lead.lat)).map((row) => ({ key: row.key, lat: row.lead.lat, lon: row.lead.lon, name: row.name, kind: row.lead.kind, km: row.lead.km, near: row.lead.near }))
-    : [];
+  const formerRows = inCountry.filter((row) => row.status === "former");
+  const leadDots = [
+    ...(show === "leads" || show === "all" || (show === "customers" && leadsOnMap) ? leadRows : []),
+    ...(show === "former" || show === "all" || (show === "customers" && formerOnMap) ? formerRows : []),
+  ].map((row) => dotOf(row)).filter(Boolean);
   const base = inCountry
-    .filter((row) => (show === "all" ? true : show === "leads" ? row.status === "lead" : row.status !== "lead" && row.members.every((member) => member.sales?.status !== "lost" || !member.account_only)))
+    .filter((row) => (show === "all" ? true : show === "leads" ? row.status === "lead" : show === "former" ? row.status === "former"
+      : !isLooseRow(row) && row.members.every((member) => member.sales?.status !== "lost" || !member.account_only)))
     .filter((row) => !onlyBuying || row.value > 0)
     .filter((row) => words.every((word) => `${row.name} ${row.name2} ${row.codes.join(" ")} ${row.city} ${row.postcode} ${row.place?.name || ""}`.toLowerCase().includes(word)));
   // The map shows what the other filters leave; a clicked area then filters the table.
@@ -1656,6 +1719,7 @@ function CustomersTab({ apiJson, setError, setMessage, reloadAccounts, chooseTab
         <select value={show} onChange={(event) => { setShow(event.target.value); setArea(""); }} aria-label="Show">
           <option value="customers">Customers + accounts</option>
           <option value="leads">Possible customers ({leadRows.length})</option>
+          <option value="former">Former customers ({formerRows.length})</option>
           <option value="all">All</option>
         </select>
         <select value={area} onChange={(event) => setArea(event.target.value)} aria-label="Region">
@@ -1665,10 +1729,11 @@ function CustomersTab({ apiJson, setError, setMessage, reloadAccounts, chooseTab
             .map(([key, name]) => <option key={key} value={key}>{name} ({base.filter((row) => row.place?.key === key).length})</option>)}
         </select>
         {show === "customers" && leadRows.length > 0 && <label className="sm-check"><input type="checkbox" checked={leadsOnMap} onChange={(event) => setLeadsOnMap(event.target.checked)} /> Possible customers on the map</label>}
+        {show === "customers" && formerRows.length > 0 && <label className="sm-check"><input type="checkbox" checked={formerOnMap} onChange={(event) => setFormerOnMap(event.target.checked)} /> Former customers on the map</label>}
         <button type="button" onClick={() => setFinder({})}>Find possible customers</button>
         <label className="sm-check"><input type="checkbox" checked={onlyBuying} onChange={(event) => setOnlyBuying(event.target.checked)} /> Only buying</label>
         <label className="sm-check"><input type="checkbox" checked={perCompany} onChange={(event) => setPerCompany(event.target.checked)} /> One row per company (same Rekening)</label>
-        <button type="button" onClick={() => fileRef.current?.click()} disabled={uploading}>{uploading ? "Uploading…" : "Upload Connect customer cards"}</button>
+        <button type="button" onClick={() => fileRef.current?.click()} disabled={uploading}>{uploading ? "Uploading…" : "Upload Connect cards / relation list"}</button>
         <input ref={fileRef} type="file" accept=".csv,.txt" multiple hidden onChange={upload} />
         <button type="button" className="link-button" onClick={() => load(true)} disabled={loading}>{loading ? "Loading…" : "Refresh figures"}</button>
       </div>
@@ -1677,14 +1742,15 @@ function CustomersTab({ apiJson, setError, setMessage, reloadAccounts, chooseTab
         {data ? `${data.cards} Connect cards uploaded. ` : ""}
         {noCard ? `${noCard} without a card. ` : ""}
         {unplaced ? `${unplaced} without a place on the map. ` : ""}
-        {data?.figures_error ? `Klant inzicht figures failed: ${data.figures_error}` : ""}
+        {data?.figures_error ? `Klant inzicht figures failed: ${data.figures_error} ` : ""}
+        {data?.former_geo?.running ? `Placing former customers' towns on the map: ${data.former_geo.done} / ${data.former_geo.towns} (Refresh figures to see more). ` : ""}
       </div>
       {data && !customers.length && <div className="notice">No PT / ES customers yet. Upload Connect's customer cards (klantkaart print, CSV) for Portugal and Spain.</div>}
       {finder && <LeadFinder apiJson={apiJson} setError={setError} setMessage={setMessage} onClose={() => setFinder(null)} onDone={() => { load(); reloadAccounts(); setShow("leads"); }} />}
       {(areas.length > 0 || leadDots.length > 0) && <IberiaCustomerMap areas={show === "leads" ? [] : areas} leads={leadDots} onLead={(key) => setOpenKey(key)} selected={area} onSelect={setArea} />}
       {area && <div className="notice">Showing {areaMap.get(area)?.name || area} only. <button type="button" className="link-button" onClick={() => setArea("")}>Show all</button></div>}
-      {open && <CustomerDetail key={open.key} row={open} range={data?.range} lastYear={data?.last_year} onMakeAccount={makeAccount} onSetStatus={setAccountStatus} onOpenAccounts={() => chooseTab("accounts")} onClose={() => setOpenKey("")}
-        transport={<CustomerCarriers row={open} carrierData={carrierData} allRows={grouped.filter((row) => row.status !== "lead")} apiJson={apiJson} setError={setError} onChanged={loadCarriers} />} />}
+      {open && <CustomerDetail key={open.key} row={open} range={data?.range} lastYear={data?.last_year} onMakeAccount={makeAccount} onSetStatus={setAccountStatus} onNotSame={notSameShop} onOpenAccounts={() => chooseTab("accounts")} onClose={() => setOpenKey("")}
+        transport={<CustomerCarriers row={open} carrierData={carrierData} allRows={grouped.filter((row) => !isLooseRow(row))} apiJson={apiJson} setError={setError} onChanged={loadCarriers} />} />}
       <div className="table-scroll">
         <table className="data-table sm-cust-table">
           <thead>
@@ -2011,7 +2077,7 @@ function CarriersTab({ apiJson, setError, setMessage }) {
   const carriers = carrierData?.carriers || [];
   const linksByKey = linksByKeyOf(carrierData?.links || []);
   const allRows = groupCustomers((customerData?.customers || []).filter((customer) => !customer.is_retour), true)
-    .filter((row) => row.status !== "lead" && !(row.account_only && row.members.every((member) => member.sales?.status === "lost")));
+    .filter((row) => !isLooseRow(row) && !(row.account_only && row.members.every((member) => member.sales?.status === "lost")));
   const served = servedOf(allRows, linksByKey);
   const rows = allRows.filter((row) => !country || row.country === country).map((row) => {
     const links = carrierLinksOf(row, linksByKey);

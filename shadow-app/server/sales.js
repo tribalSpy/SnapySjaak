@@ -202,7 +202,16 @@ async function accountForConnectCode(code, ptCustomers, by) {
   if (existing) return accountRow(existing);
   const customer = (await ptCustomers()).find((entry) => entry.code === key);
   const card = (await dbQuery("SELECT data FROM sales_customer_cards WHERE code = $1", [key]).catch(() => ({ rows: [] }))).rows[0]?.data || null;
-  if (!customer && !card) return null;
+  if (!customer && !card) {
+    // A former customer (relation list only): a prospect again, never active
+    // before the financial control.
+    const old = (await dbQuery("SELECT country, data FROM sales_former_customers WHERE code = $1", [key]).catch(() => ({ rows: [] }))).rows[0];
+    if (!old) return null;
+    return insertAccount({
+      status: "prospect", connect_code: key, name: old.data?.name || key, address: old.data?.address || "", city: old.data?.city || "", postcode: old.data?.postcode || "",
+      phone: old.data?.phone_broken ? "" : old.data?.phone || "", notes: `Former customer (Connect ${key}); details from the old relation list, may be out of date.`,
+    }, by);
+  }
   const phone = card && !card.phone_broken ? card.phone : "";
   const contact = card?.contacts?.[0] || null;
   return insertAccount({
@@ -330,6 +339,104 @@ async function importCustomerCards(buffer, fileName, by) {
   };
 }
 
+// ---- Connect "Relatie Lijst" (all customers, old and current) ------------------
+// Connect's relation list print saved as CSV: per customer code a block of
+// lines -- code; name; address; phone / "Rekeningnr"; name 2; postcode; town /
+// account; land / other address; phone 2 / other postcode; country name --
+// with page headers in between. Codes that start with "*" are marked in
+// Connect (kept, flagged). A Spanish postcode that lost its leading 0 in
+// Excel (8340) gets it back; a phone that went through Excel is flagged.
+export function isConnectRelationList(textValue) {
+  return /Relatie Lijst/i.test(String(textValue || "").slice(0, 3000)) || /^\s*Rekeningnr\s*;/m.test(String(textValue || "").slice(0, 20000));
+}
+export function parseConnectRelationList(textValue) {
+  const lines = String(textValue || "").split(/\r\n|\r|\n|\u0085/);
+  const cells = (line) => String(line || "").split(";").map((cell) => cell.trim());
+  const rows = [];
+  for (let index = 0; index < lines.length - 2; index += 1) {
+    const second = cells(lines[index + 1]);
+    if (second[0] !== "Rekeningnr") continue;
+    const first = cells(lines[index]);
+    const third = cells(lines[index + 2]);
+    const fourth = cells(lines[index + 3]);
+    const fifth = cells(lines[index + 4]);
+    const rawCode = text(first[0], 40);
+    const code = rawCode.replace(/^\*+/, "").trim().toUpperCase();
+    if (!code || !/^\d+$/.test(third[0] || "")) continue;
+    const land = text(third[1], 20).toUpperCase();
+    const country = salesCountryOf(land);
+    let postcode = text(second[2], 20);
+    if (country === "ES" && /^\d{4}$/.test(postcode)) postcode = `0${postcode}`;
+    let postcode2 = text(fifth[0], 20);
+    if (country === "ES" && /^\d{4}$/.test(postcode2)) postcode2 = `0${postcode2}`;
+    const phone = text(first[3], 40);
+    const row = {
+      code, marked: rawCode.startsWith("*"), account: text(third[0], 40), land, country,
+      name: text(first[1], 200), name2: text(second[1], 200), address: text(first[2], 200), postcode, city: text(second[3], 120),
+      phone, phone_broken: /\d[.,]\d+E\+\d+/i.test(phone),
+      address2: text(fourth[0], 200), phone2: /\d[.,]\d+E\+\d+/i.test(fourth[1] || "") ? "" : text(fourth[1], 40), postcode2, country_name: text(fifth[1], 60),
+    };
+    if (row.address2 === row.address) row.address2 = "";
+    if (row.postcode2 === row.postcode) row.postcode2 = "";
+    rows.push(row);
+    index += 2;
+  }
+  return rows;
+}
+const formerGeoJob = { running: false, towns: 0, done: 0, found: 0, started_at: "", finished_at: "", error: "" };
+// The towns of the former customers that were not looked up yet (Nominatim,
+// town + postcode only, one a second, in the background).
+async function placeFormerTowns() {
+  if (formerGeoJob.running) return;
+  const rows = (await dbQuery("SELECT country, data->>'city' AS city, data->>'postcode' AS postcode FROM sales_former_customers")).rows;
+  const known = new Set((await dbQuery("SELECT key FROM sales_geo_cache")).rows.map((row) => row.key));
+  const towns = new Map();
+  for (const row of rows) {
+    if (!row.city || !["PT", "ES"].includes(row.country)) continue;
+    const key = townKey(row.country, row.city, row.postcode);
+    if (!known.has(key) && !towns.has(key)) towns.set(key, { country: row.country, city: row.city, postcode: row.postcode });
+  }
+  Object.assign(formerGeoJob, { running: true, towns: towns.size, done: 0, found: 0, started_at: new Date().toISOString(), finished_at: "", error: "" });
+  try {
+    for (const town of towns.values()) {
+      const point = await townPoint(town).catch(() => null);
+      formerGeoJob.done += 1;
+      if (point) formerGeoJob.found += 1;
+    }
+  } catch (error) {
+    formerGeoJob.error = error instanceof Error ? error.message : String(error);
+  } finally {
+    formerGeoJob.running = false;
+    formerGeoJob.finished_at = new Date().toISOString();
+  }
+}
+async function importRelationList(textValue, fileName, by) {
+  const rows = parseConnectRelationList(textValue);
+  if (!rows.length) throw new Error("No customers found in the relation list");
+  const kept = rows.filter((row) => row.country);
+  const skipped = rows.filter((row) => !row.country).map((row) => `${row.code} (${row.land || "?"})`);
+  const existing = new Map((await dbQuery("SELECT code, data FROM sales_former_customers WHERE code = ANY($1::text[])", [kept.map((row) => row.code)])).rows.map((row) => [row.code, row.data]));
+  let added = 0;
+  let updated = 0;
+  for (const row of kept) {
+    const merged = mergeCard(existing.get(row.code), row);
+    if (existing.has(row.code)) updated += 1; else added += 1;
+    await dbQuery(
+      `INSERT INTO sales_former_customers (code, account, country, data, source_file, imported_by, imported_at) VALUES ($1, $2, $3, $4, $5, $6, now())
+       ON CONFLICT (code) DO UPDATE SET account = COALESCE(NULLIF(EXCLUDED.account, ''), sales_former_customers.account), country = EXCLUDED.country,
+         data = EXCLUDED.data, source_file = EXCLUDED.source_file, imported_by = EXCLUDED.imported_by, imported_at = now()`,
+      [row.code, row.account, row.country, JSON.stringify(merged), text(fileName, 200), by || ""],
+    );
+  }
+  placeFormerTowns().catch((error) => console.error("Former customer towns:", error?.message || error));
+  return {
+    kind: "relations", relations: kept.length, added, updated, skipped,
+    accounts: new Set(kept.map((row) => row.account)).size,
+    by_country: kept.reduce((counts, row) => ({ ...counts, [row.country]: (counts[row.country] || 0) + 1 }), {}),
+    broken_phones: kept.filter((row) => row.phone_broken).length,
+  };
+}
+
 // The customer table: every PT / ES customer we know -- its card, its
 // klant gegevens entry, its Klant inzicht figures (purchase value per month,
 // groups, vs last year) and what the sales manager has on it (account,
@@ -369,6 +476,62 @@ async function carrierDetector() {
     return { carrier_id: guess ? guess.id : null, how: "name" };
   };
 }
+// A former customer that is also a possible customer from OpenStreetMap (the
+// same shop, maybe under a new name / owner): one row -- the former customer
+// gets the OSM shop's name, position, phone and sales account, the possible
+// customer row goes. Same phone (last 9 digits), or the same town (name,
+// postcode or within 5 km) and a shared word of the name that is not just
+// "florist" / "flowers" / "garden".
+const SHOP_NAME_STOP = new Set(["floristeria", "floristerias", "florista", "floristas", "floristaria", "flores", "flor", "flors", "fleurs", "fleur", "flowers", "flower", "plantas", "planta", "plants", "jardin", "jardineria", "jardim", "jardinagem", "garden", "centro", "center", "centre", "viveros", "vivero", "viveiro", "viveiros", "arte", "deco", "decoracion", "decoracao", "casa", "loja", "tienda", "shop", "comercio", "unipessoal", "lda", "limitada", "sociedad", "comercial", "hijos", "filhos", "irmaos", "hermanos", "store", "estudio", "studio", "eventos", "nova", "novo", "nuevo", "nueva", "santa", "santo", "sao", "san"]);
+function nameWords(value) {
+  return new Set(plainName(value).split(" ").filter((word) => word.length >= 4 && !SHOP_NAME_STOP.has(word) && !/^\d+$/.test(word)));
+}
+function phoneKey(value) {
+  const digits = String(value || "").replace(/\D/g, "");
+  return digits.length >= 9 ? digits.slice(-9) : "";
+}
+function mergeFormerWithLeads(rows, notSame = new Set()) {
+  const removed = new Set();
+  const leads = rows.filter((row) => row.account_only && row.lead && row.sales?.status === "lead");
+  if (!leads.length) return removed;
+  const byPhone = new Map();
+  for (const lead of leads) { const key = phoneKey(lead.phone); if (key) byPhone.set(`${lead.country}|${key}`, lead); }
+  const leadInfo = leads.map((lead) => ({ lead, words: nameWords(lead.name), town: plainName(lead.city), code: String(lead.postcode || "").slice(0, lead.country === "PT" ? 4 : 5) }));
+  const matchOf = (row) => {
+    const phone = phoneKey(row.phone) || phoneKey(row.former?.phone2);
+    const byPhoneLead = phone ? byPhone.get(`${row.country}|${phone}`) : null;
+    if (byPhoneLead && !notSame.has(`${row.code}|${byPhoneLead.account_id}`)) return { lead: byPhoneLead, how: "same phone" };
+    const words = nameWords(row.name);
+    for (const word of nameWords(row.name2)) words.add(word);
+    if (!words.size) return null;
+    const town = plainName(row.city);
+    // The town's own name in a shop name says nothing ("… de Lisboa").
+    for (const word of nameWords(row.city)) words.delete(word);
+    if (!words.size) return null;
+    const code = String(row.postcode || "").slice(0, row.country === "PT" ? 4 : 5);
+    let best = null;
+    for (const info of leadInfo) {
+      if (info.lead.country !== row.country || notSame.has(`${row.code}|${info.lead.account_id}`)) continue;
+      const sameTown = (town && info.town && town === info.town) || (code.length >= 4 && info.code === code)
+        || (row.point && Number.isFinite(info.lead.lead?.lat) && kmBetween(row.point.lat, row.point.lon, info.lead.lead.lat, info.lead.lead.lon) <= 5);
+      if (!sameTown) continue;
+      const shared = [...words].filter((word) => info.words.has(word));
+      if (shared.length && (!best || shared.length > best.shared.length)) best = { lead: info.lead, shared };
+    }
+    return best ? { lead: best.lead, how: `same town, name shares "${best.shared.join(", ")}"` } : null;
+  };
+  for (const row of rows) {
+    if (!row.former) continue;
+    const match = matchOf(row);
+    if (!match) continue;
+    const { lead, how } = match;
+    row.osm = { how, account_id: lead.account_id, name: lead.name, kind: lead.lead.kind || "", phone: lead.phone || "", email: lead.email || "", website: lead.lead.website || "", address: lead.address || "", lat: lead.lead.lat, lon: lead.lead.lon };
+    if (Number.isFinite(lead.lead.lat)) row.point = { lat: lead.lead.lat, lon: lead.lead.lon };
+    if (!row.sales) row.sales = lead.sales;
+    removed.add(lead);
+  }
+  return removed;
+}
 async function buildCustomerList({ connectCustomers, customerFigures, fresh }) {
   const [cards, accounts, customers, figures, geo] = await Promise.all([
     dbQuery("SELECT code, account, country, data, imported_at FROM sales_customer_cards"),
@@ -383,6 +546,8 @@ async function buildCustomerList({ connectCustomers, customerFigures, fresh }) {
     customerFigures({ fresh }).catch((error) => ({ error: error instanceof Error ? error.message : String(error), by_code: {} })),
     dbQuery("SELECT key, lat, lon FROM sales_geo_cache WHERE lat IS NOT NULL").catch(() => ({ rows: [] })),
   ]);
+  const formers = await dbQuery("SELECT code, account, country, data FROM sales_former_customers").catch(() => ({ rows: [] }));
+  const formerByCode = new Map(formers.rows.map((row) => [row.code, row]));
   const isCarrier = await carrierDetector();
   const carrierCustomers = [];
   // A customer's town position (found by the possible-customer search), for
@@ -393,37 +558,49 @@ async function buildCustomerList({ connectCustomers, customerFigures, fresh }) {
   const accountByCode = new Map(accounts.rows.filter((row) => row.code).map((row) => [row.code, row]));
   const connectByCode = new Map(customers.map((row) => [row.code, row]));
   const figureByCode = figures.by_code || {};
-  const codes = new Set([...cardByCode.keys(), ...connectByCode.keys(), ...Object.keys(figureByCode)]);
+  const codes = new Set([...cardByCode.keys(), ...connectByCode.keys(), ...Object.keys(figureByCode), ...formerByCode.keys()]);
   const rows = [];
   for (const code of codes) {
     const cardRow = cardByCode.get(code);
     const card = cardRow?.data || null;
     const connect = connectByCode.get(code) || null;
-    const country = cardRow?.country || salesCountryOf(connect?.land) || figureByCode[code]?.country || "";
+    const formerRow = formerByCode.get(code) || null;
+    const old = formerRow?.data || null;
+    const country = cardRow?.country || salesCountryOf(connect?.land) || figureByCode[code]?.country || formerRow?.country || "";
     if (!country) continue;
     const account = accountByCode.get(code) || null;
-    const carrierHit = isCarrier(code, card?.name || connect?.name || figureByCode[code]?.name || "");
+    const name = card?.name || connect?.name || figureByCode[code]?.name || old?.name || code;
+    const city = card?.city || connect?.city || old?.city || "";
+    const postcode = card?.postcode || connect?.postcode || old?.postcode || "";
+    const carrierHit = isCarrier(code, name);
     if (carrierHit) {
       carrierCustomers.push({
-        code, country, name: card?.name || connect?.name || figureByCode[code]?.name || code, city: card?.city || connect?.city || "",
-        postcode: card?.postcode || connect?.postcode || "", phone: card?.phone_broken ? "" : card?.phone || "", ...carrierHit,
+        code, country, name, city, postcode, phone: card ? (card.phone_broken ? "" : card.phone || "") : old && !old.phone_broken ? old.phone || "" : "", ...carrierHit,
       });
       continue;
     }
+    // A former customer: in the relation list, without a card and without
+    // purchases in the last 12 months (its details can be out of date).
+    const former = formerRow && !cardRow && !(Number(figureByCode[code]?.value) > 0) ? {
+      account: formerRow.account || "", marked: Boolean(old?.marked), phone: old?.phone_broken ? "" : old?.phone || "", phone_lost: Boolean(old?.phone_broken),
+      phone2: old?.phone2 || "", name2: old?.name2 || "", address2: old?.address2 || "", postcode2: old?.postcode2 || "", country_name: old?.country_name || "",
+    } : null;
     rows.push({
       code,
-      account_number: cardRow?.account || "",
+      former,
+      account_number: cardRow?.account || formerRow?.account || "",
       country,
-      name: card?.name || connect?.name || figureByCode[code]?.name || code,
-      name2: card?.name2 || "",
-      address: card?.address || "",
-      postcode: card?.postcode || connect?.postcode || "",
-      city: card?.city || connect?.city || "",
+      name,
+      name2: card?.name2 || old?.name2 || "",
+      address: card?.address || old?.address || "",
+      postcode,
+      city,
+      phone: former?.phone || "",
       address2: card?.address2 || "",
       postcode2: card?.postcode2 || "",
       city2: card?.city2 || "",
       card,
-      point: pointOf(country, card?.city || connect?.city || "", card?.postcode || connect?.postcode || ""),
+      point: pointOf(country, city, postcode),
       card_imported_at: cardRow?.imported_at || null,
       gebied: connect?.gebied || "",
       type: connect?.type || "",
@@ -439,7 +616,7 @@ async function buildCustomerList({ connectCustomers, customerFigures, fresh }) {
   // for the financial control ("submitted"). Their country from the postcode
   // (0000-000 Portugal, 00000 Spain; the form is Portuguese, so else PT).
   for (const account of accounts.rows) {
-    if (account.code && (cardByCode.has(account.code) || connectByCode.has(account.code) || figureByCode[account.code])) continue;
+    if (account.code && (cardByCode.has(account.code) || connectByCode.has(account.code) || figureByCode[account.code] || formerByCode.has(account.code))) continue;
     const postcode = String(account.postcode || "").trim();
     const country = account.status === "lead" && ["PT", "ES"].includes(account.country) ? account.country : /^\d{5}$/.test(postcode) ? "ES" : "PT";
     rows.push({
@@ -458,9 +635,13 @@ async function buildCustomerList({ connectCustomers, customerFigures, fresh }) {
       },
     });
   }
+  const notSameRow = (await dbQuery("SELECT value FROM sales_settings WHERE key = 'former_not_same'").catch(() => ({ rows: [] }))).rows[0];
+  const merged = mergeFormerWithLeads(rows, new Set(Array.isArray(notSameRow?.value?.pairs) ? notSameRow.value.pairs : []));
   rows.sort((left, right) => (right.figures?.value || 0) - (left.figures?.value || 0) || left.name.localeCompare(right.name));
   return {
-    customers: rows,
+    customers: rows.filter((row) => !merged.has(row)),
+    former_customers: rows.filter((row) => row.former && !merged.has(row)).length,
+    former_geo: { ...formerGeoJob },
     carrier_customers: carrierCustomers.sort((left, right) => left.name.localeCompare(right.name)),
     range: figures.range || null,
     last_year: figures.last_year || null,
@@ -1033,6 +1214,23 @@ export function createSalesRoutes({ sendJson, readRequestJson, requirePermission
         sendJson(res, 200, await buildCustomerList({ connectCustomers: ptCustomers, customerFigures, fresh: url.searchParams.get("fresh") === "1" }));
         return true;
       }
+      // "Not the same shop": a former customer wrongly matched with a possible customer.
+      if (pathname === "/api/sales/former/not-same" && method === "POST") {
+        const body = await readRequestJson(req);
+        const pair = `${text(body?.code, 40).toUpperCase()}|${id(body?.account_id)}`;
+        if (!/^.+\|[1-9]\d*$/.test(pair)) {
+          sendJson(res, 400, { error: "Which former customer and possible customer?" });
+          return true;
+        }
+        const current = (await dbQuery("SELECT value FROM sales_settings WHERE key = 'former_not_same'")).rows[0]?.value?.pairs || [];
+        await dbQuery(
+          `INSERT INTO sales_settings (key, value, updated_by, updated_at) VALUES ('former_not_same', $1, $2, now())
+           ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = now()`,
+          [JSON.stringify({ pairs: [...new Set([...current, pair])] }), by],
+        );
+        sendJson(res, 200, { ok: true });
+        return true;
+      }
       // ---- Possible customers: start a search / how far it is
       if (pathname === "/api/sales/leads/search") {
         if (method === "GET") {
@@ -1087,7 +1285,10 @@ export function createSalesRoutes({ sendJson, readRequestJson, requirePermission
           return true;
         }
         try {
-          sendJson(res, 200, await importCustomerCards(Buffer.from(base64, "base64"), body?.file_name, by));
+          const buffer = Buffer.from(base64, "base64");
+          const decoded = decodeConnectText(buffer);
+          // The relation list (all customers, old too) or the customer cards.
+          sendJson(res, 200, isConnectRelationList(decoded) ? await importRelationList(decoded, body?.file_name, by) : await importCustomerCards(buffer, body?.file_name, by));
         } catch (importError) {
           sendJson(res, 400, { error: importError instanceof Error ? importError.message : String(importError) });
         }

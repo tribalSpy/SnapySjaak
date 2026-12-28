@@ -7437,6 +7437,20 @@ const databaseMigrations = [
       imported_at timestamptz NOT NULL DEFAULT now()
     )
   `,
+  // Connect's "Relatie Lijst" of all customers, old and current (Sales
+  // manager › Customers upload): the ones without a card and without
+  // purchases in the last 12 months show as former customers.
+  `
+    CREATE TABLE IF NOT EXISTS sales_former_customers (
+      code text PRIMARY KEY,
+      account text NOT NULL DEFAULT '',
+      country text NOT NULL DEFAULT '',
+      data jsonb NOT NULL DEFAULT '{}'::jsonb,
+      source_file text NOT NULL DEFAULT '',
+      imported_by text NOT NULL DEFAULT '',
+      imported_at timestamptz NOT NULL DEFAULT now()
+    )
+  `,
   // Carriers (PT / ES transport companies) and which one delivers which
   // customer (Sales manager › Carriers). A carrier is never deleted, only
   // made inactive; seed_key marks the ones from the starting list.

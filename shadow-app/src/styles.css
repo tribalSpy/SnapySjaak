@@ -6218,3 +6218,8 @@ td.ik-grower-cheap { background: rgba(0, 158, 115, 0.16); color: #3ddc97; font-w
 .sm-carrier-links li { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; }
 .sm-carrier-links li > div { flex-basis: 100%; }
 .sm-transport { display: flex; flex-direction: column; gap: 6px; }
+
+/* Sales manager: former customers (Connect relation list) */
+.sm-map-lead.former { fill: #14b8a6; }
+.sm-key.former { background: #14b8a6; width: 8px; height: 8px; }
+.sm-status.former { background: rgba(20,184,166,0.2); }
