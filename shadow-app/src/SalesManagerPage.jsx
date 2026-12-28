@@ -554,7 +554,7 @@ function VisitsTab({ apiJson, currentUser, meta, accounts, reloadAccounts, setEr
   // each next one an hour later.
   async function planVisit(event) {
     event.preventDefault();
-    const rowsByKey = new Map(groupCustomers((customerData?.customers || []).filter((customer) => !customer.is_retour), false).map((row) => [planKeyOf(row), row]));
+    const rowsByKey = new Map(groupCustomers((customerData?.customers || []).filter((customer) => !customer.is_retour), true).map((row) => [planKeyOf(row), row]));
     const picked = plan.picks.map((key) => rowsByKey.get(key) || { key, point: null, name: key });
     const ordered = visitOrder(picked);
     const addHour = (time, hours) => {
@@ -663,7 +663,7 @@ function VisitPlanner({ data, visits, picks, onPicks }) {
   const [kind, setKind] = useState("all");
   const [search, setSearch] = useState("");
   const [radius, setRadius] = useState(10);
-  const all = groupCustomers((data?.customers || []).filter((customer) => !customer.is_retour), false)
+  const all = groupCustomers((data?.customers || []).filter((customer) => !customer.is_retour), true)
     .filter((row) => !(row.status === "lost" && row.account_only));
   const byKey = new Map(all.map((row) => [planKeyOf(row), row]));
   const anchor = picks.length ? byKey.get(picks[0]) : null;
@@ -1061,18 +1061,71 @@ function fileToBase64(file) {
   });
 }
 
-// One row per company (codes sharing a Connect account) or per code.
+// Which Connect codes are one company: the same Rekening (Connect's invoice
+// account) -- except a placeholder / collective one (fewer than 5 digits, or
+// shared by 3+ differently named companies: 0, 1, 138999 ...); sub-customers
+// -- the same start of the code (5PAG01, 5PAG02 ...) with the same address or
+// the same first word of the name; or the same address and postcode with the
+// same first word of the name (some warehouse addresses serve many companies).
+const PLAIN = (value) => String(value || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+const NAME_WORD_STOP = new Set(["floristeria", "florista", "floristaria", "flores", "flor", "the", "los", "las", "casa", "jardin", "jardim", "viveros", "viveiro"]);
+function companyFamilies(customers) {
+  const parent = new Map();
+  const find = (key) => {
+    let root = key;
+    while (parent.get(root) !== root) root = parent.get(root);
+    let node = key;
+    while (parent.get(node) !== root) { const next = parent.get(node); parent.set(node, root); node = next; }
+    return root;
+  };
+  const join = (a, b) => { const left = find(a); const right = find(b); if (left !== right) parent.set(left < right ? right : left, left < right ? left : right); };
+  const byKey = new Map();
+  const link = (bucket, code) => { if (!byKey.has(bucket)) byKey.set(bucket, code); else join(byKey.get(bucket), code); };
+  const firstWordOf = (customer) => PLAIN(customer.name).split(" ").find((word) => word.length >= 4 && !NAME_WORD_STOP.has(word)) || "";
+  const namesPerRekening = new Map();
+  for (const customer of customers) {
+    if (customer.account_only || !customer.code) continue;
+    parent.set(customer.code, customer.code);
+    if (customer.account_number) {
+      const names = namesPerRekening.get(customer.account_number) || new Set();
+      names.add(firstWordOf(customer) || PLAIN(customer.name));
+      namesPerRekening.set(customer.account_number, names);
+    }
+  }
+  const realRekening = (value) => /^\d{5,}$/.test(String(value || "")) && (namesPerRekening.get(value)?.size || 0) < 3;
+  for (const customer of customers) {
+    if (customer.account_only || !customer.code) continue;
+    const code = customer.code;
+    const country = customer.country || "";
+    const address = PLAIN(customer.address);
+    const postcode = PLAIN(customer.postcode);
+    const firstWord = firstWordOf(customer);
+    const start = code.slice(0, 4).toUpperCase();
+    if (realRekening(customer.account_number)) link(`A|${customer.account_number}`, code);
+    if (address.length >= 8 && firstWord) link(`D|${country}|${address}|${postcode}|${firstWord}`, code);
+    if (start.length === 4) {
+      if (address.length >= 8) link(`S|${country}|${start}|${address}`, code);
+      if (firstWord) link(`W|${country}|${start}|${firstWord}`, code);
+    }
+  }
+  return (code) => (parent.has(code) ? find(code) : code);
+}
+// One row per company (see companyFamilies) or per code.
 function groupCustomers(customers, perCompany) {
   const groups = new Map();
+  const familyOf = perCompany ? companyFamilies(customers) : null;
   for (const customer of customers) {
-    const key = customer.account_only ? `S${customer.account_id}` : perCompany && customer.account_number ? `A${customer.account_number}` : `C${customer.code}`;
+    const key = customer.account_only ? `S${customer.account_id}` : perCompany && customer.code ? `G${familyOf(customer.code)}` : `C${customer.code}`;
     const group = groups.get(key) || { key, members: [] };
     group.members.push(customer);
     groups.set(key, group);
   }
-  return [...groups.values()].map(({ key, members }) => {
+  return [...groups.values()].map(({ key, members: unsorted }) => {
+    // The main code first: with a card, then the most bought, then the shortest name, then the code.
+    const members = [...unsorted].sort((left, right) => (right.card ? 1 : 0) - (left.card ? 1 : 0) || (right.figures?.value || 0) - (left.figures?.value || 0)
+      || String(left.name || "").length - String(right.name || "").length || String(left.code || "").localeCompare(String(right.code || "")));
     const byValue = [...members].sort((left, right) => (right.figures?.value || 0) - (left.figures?.value || 0));
-    const lead = byValue[0];
+    const lead = members.find((member) => member.figures?.value === byValue[0].figures?.value) || byValue[0];
     const months = {};
     const yoy = [0, 0, 0, 0];
     let hasYoy = false;
@@ -1153,6 +1206,11 @@ function groupCustomers(customers, perCompany) {
       } : null,
     };
   });
+}
+// "5PAG01 · 5PAG02 … (14 codes)" for a company with many sub-customers.
+function codesLabel(codes, empty = "") {
+  if (!codes.length) return empty;
+  return codes.length <= 4 ? codes.join(" · ") : `${codes.slice(0, 3).join(" · ")} … (${codes.length} codes)`;
 }
 function yoyChange(yoy) {
   if (!yoy) return null;
@@ -1362,7 +1420,7 @@ function CustomerDetail({ row, range, lastYear, onMakeAccount, onSetStatus, onNo
         <div>
           <h3>{row.name}</h3>
           {row.name2 && <div className="muted">{row.name2}</div>}
-          <div className="muted">{row.codes.join(" · ") || "No Connect code yet"}{row.account_number ? ` · Rekening ${row.account_number}` : ""} · {COUNTRY_LABEL[row.country]} · <span className={`sm-status ${row.status}`}>{STATUS_LABEL[row.status] || row.status}</span></div>
+          <div className="muted" title={row.codes.join(" · ")}>{codesLabel(row.codes, "No Connect code yet")}{row.account_number ? ` · Rekening ${row.account_number}` : ""} · {COUNTRY_LABEL[row.country]} · <span className={`sm-status ${row.status}`}>{STATUS_LABEL[row.status] || row.status}</span></div>
           {row.status === "submitted" && <div className="sm-warn">Signed form in -- not active for purchases until the financial control is done and it is activated in New accounts.</div>}
         </div>
         <button type="button" className="link-button" onClick={onClose}>✕</button>
@@ -1732,7 +1790,7 @@ function CustomersTab({ apiJson, setError, setMessage, reloadAccounts, chooseTab
         {show === "customers" && formerRows.length > 0 && <label className="sm-check"><input type="checkbox" checked={formerOnMap} onChange={(event) => setFormerOnMap(event.target.checked)} /> Former customers on the map</label>}
         <button type="button" onClick={() => setFinder({})}>Find possible customers</button>
         <label className="sm-check"><input type="checkbox" checked={onlyBuying} onChange={(event) => setOnlyBuying(event.target.checked)} /> Only buying</label>
-        <label className="sm-check"><input type="checkbox" checked={perCompany} onChange={(event) => setPerCompany(event.target.checked)} /> One row per company (same Rekening)</label>
+        <label className="sm-check"><input type="checkbox" checked={perCompany} onChange={(event) => setPerCompany(event.target.checked)} /> One row per company (same Rekening, sub-customers: same code start / address)</label>
         <button type="button" onClick={() => fileRef.current?.click()} disabled={uploading}>{uploading ? "Uploading…" : "Upload Connect cards / relation list"}</button>
         <input ref={fileRef} type="file" accept=".csv,.txt" multiple hidden onChange={upload} />
         <button type="button" className="link-button" onClick={() => load(true)} disabled={loading}>{loading ? "Loading…" : "Refresh figures"}</button>
@@ -1775,7 +1833,7 @@ function CustomersTab({ apiJson, setError, setMessage, reloadAccounts, chooseTab
                 <tr key={row.key} className={`clickable-row${openKey === row.key ? " selected-row" : ""}`} onClick={() => setOpenKey(openKey === row.key ? "" : row.key)}>
                   <td>
                     <strong>{row.name}</strong>
-                    <div className="muted small">{row.codes.join(" · ") || "no Connect code yet"}</div>
+                    <div className="muted small" title={row.codes.join(" · ")}>{codesLabel(row.codes, "no Connect code yet")}</div>
                   </td>
                   <td><span className={`sm-status ${row.status}`}>{STATUS_LABEL[row.status] || row.status}</span></td>
                   <td>
@@ -2230,7 +2288,7 @@ function CarriersTab({ apiJson, setError, setMessage }) {
             {customerRows.map(({ row, links, guesses }) => (
               <tr key={row.key} className={openCustomer === row.key ? "selected-row" : ""}>
                 <td><button type="button" className="link-button" onClick={() => setOpenCustomer(openCustomer === row.key ? "" : row.key)}><strong>{row.name}</strong></button>
-                  <div className="muted small">{row.codes.join(" · ") || STATUS_LABEL[row.status] || row.status}</div></td>
+                  <div className="muted small" title={row.codes.join(" · ")}>{codesLabel(row.codes, STATUS_LABEL[row.status] || row.status)}</div></td>
                 <td>{row.city}<div className="muted small">{row.place ? `${row.place.name}, ${row.country}` : row.country}{row.point?.approx ? " ≈" : ""}</div></td>
                 <td className="num">{row.value ? euro(row.value) : "—"}</td>
                 <td className="small">
