@@ -6198,3 +6198,23 @@ td.ik-grower-cheap { background: rgba(0, 158, 115, 0.16); color: #3ddc97; font-w
 .sm-planner-nr { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; margin-right: 6px; border-radius: 9px; background: #22c55e; color: #0b2e17; font-size: 0.72rem; }
 .sm-planner-km { margin-left: 8px; font-variant-numeric: tabular-nums; font-size: 0.8rem; opacity: 0.85; }
 .sm-planner-row.on { border-color: #22c55e; background: rgba(34,197,94,0.12); }
+
+/* Sales manager › Carriers */
+.sm-map-depot rect { fill: #c2410c; stroke: rgba(255,255,255,0.9); stroke-width: 1.4; cursor: pointer; }
+.sm-map-depot.on rect { fill: #ea580c; stroke-width: 2.2; }
+.sm-map-depot.dim { opacity: 0.35; }
+.sm-map-route { fill: none; stroke: #ea580c; stroke-width: 2; stroke-dasharray: 7 5; pointer-events: none; }
+.sm-key.depot { background: #c2410c; border-radius: 1px; width: 8px; height: 8px; transform: rotate(45deg); margin-right: 6px; }
+.sm-form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px 12px; }
+.sm-form-grid label, .sm-carrier-form .sm-wide { display: flex; flex-direction: column; gap: 2px; font-size: 0.85rem; }
+.sm-carrier-form { display: flex; flex-direction: column; gap: 10px; }
+.sm-guesses { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.sm-guess { padding: 2px 8px; border-radius: 10px; font-size: 0.8rem; border: 1px solid rgba(127,127,127,0.35); background: transparent; cursor: pointer; white-space: nowrap; }
+.sm-guess span { opacity: 0.75; margin-left: 4px; font-size: 0.75rem; }
+.sm-guess.high { border-color: rgba(21,128,61,0.6); background: rgba(21,128,61,0.12); }
+.sm-guess.mid { border-color: rgba(245,158,11,0.6); background: rgba(245,158,11,0.1); }
+.sm-guess:hover:not(:disabled) { filter: brightness(1.15); }
+.sm-carrier-links { list-style: none; margin: 0 0 6px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.sm-carrier-links li { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; }
+.sm-carrier-links li > div { flex-basis: 100%; }
+.sm-transport { display: flex; flex-direction: column; gap: 6px; }

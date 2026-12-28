@@ -7437,6 +7437,46 @@ const databaseMigrations = [
       imported_at timestamptz NOT NULL DEFAULT now()
     )
   `,
+  // Carriers (PT / ES transport companies) and which one delivers which
+  // customer (Sales manager › Carriers). A carrier is never deleted, only
+  // made inactive; seed_key marks the ones from the starting list.
+  `
+    CREATE TABLE IF NOT EXISTS sales_carriers (
+      id bigserial PRIMARY KEY,
+      name text NOT NULL,
+      country text NOT NULL DEFAULT '',
+      hq_town text NOT NULL DEFAULT '',
+      hq_region text NOT NULL DEFAULT '',
+      lat double precision,
+      lon double precision,
+      bases jsonb NOT NULL DEFAULT '[]'::jsonb,
+      tags text[] NOT NULL DEFAULT '{}',
+      description text NOT NULL DEFAULT '',
+      website text NOT NULL DEFAULT '',
+      phone text NOT NULL DEFAULT '',
+      email text NOT NULL DEFAULT '',
+      contact text NOT NULL DEFAULT '',
+      notes text NOT NULL DEFAULT '',
+      active boolean NOT NULL DEFAULT true,
+      seed_key text NOT NULL DEFAULT '',
+      created_by text NOT NULL DEFAULT '',
+      created_at timestamptz NOT NULL DEFAULT now(),
+      updated_at timestamptz NOT NULL DEFAULT now()
+    )
+  `,
+  "CREATE UNIQUE INDEX IF NOT EXISTS sales_carriers_seed_idx ON sales_carriers (seed_key) WHERE seed_key <> ''",
+  // customer_key: "c:<Connect code>" or "a:<sales account id>".
+  `
+    CREATE TABLE IF NOT EXISTS sales_customer_carriers (
+      customer_key text NOT NULL,
+      carrier_id bigint NOT NULL REFERENCES sales_carriers(id) ON DELETE CASCADE,
+      role text NOT NULL DEFAULT 'main',
+      note text NOT NULL DEFAULT '',
+      created_by text NOT NULL DEFAULT '',
+      created_at timestamptz NOT NULL DEFAULT now(),
+      PRIMARY KEY (customer_key, carrier_id)
+    )
+  `,
   // ---- Campagnes media (server/media.js) -- made on the BEAST PC.
   `
     CREATE TABLE IF NOT EXISTS media_themes (

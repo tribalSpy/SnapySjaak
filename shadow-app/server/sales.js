@@ -726,6 +726,119 @@ async function runLeadSearch({ radiusKm, kinds, countries, by }) {
 }
 
 // ---- Follow-up tasks (best effort) -----------------------------------------
+// ---- Carriers (PT / ES) ---------------------------------------------------------
+// Transport companies that bring the flowers from Holland to Portugal / Spain,
+// and which one delivers which customer. The starting list (from the sales
+// manager's research, Dec 2026) is put in once; after that it is only edited
+// here (a carrier is made inactive, never deleted). Positions are the town of
+// the head office / bases (town centre, enough for "on its way home").
+const CARRIER_TAGS = ["flowers", "plants", "reefer", "groupage", "full loads", "express"];
+const CARRIER_SEED = [
+  ["transwhite", "Transwhite", "PT", "Caldas da Rainha", "Leiria", 39.4036, -9.1386, ["reefer", "groupage"], "Linha semanal regular; plataforma logística própria em Maasdijk (Westland)."],
+  ["logiqueen", "Logiqueen", "PT", "Caldas da Rainha", "Leiria", 39.4036, -9.1386, ["reefer", "express"], "Temperatura controlada e serviço expresso; filial nos Países Baixos."],
+  ["frigodia", "Frigodia", "PT", "Albergaria-a-Velha", "Aveiro", 40.6926, -8.4806, ["reefer", "groupage", "full loads"], "Grupagem semanal e cargas completas em temperatura controlada (−25 °C a +25 °C) para o Benelux."],
+  ["flor-do-norte", "Transportes Flor do Norte", "PT", "Vila Nova de Gaia", "Porto", 41.1239, -8.6118, ["flowers", "plants", "reefer"], "Plantas, flores e carga refrigerada entre a Holanda e Portugal."],
+  ["logistic-flowers", "Logistic Flowers Transport", "PT", "Montijo", "Setúbal", 38.7066, -8.9739, ["flowers", "plants"], "Carrinhos CC (flores e plantas) a partir dos leilões holandeses."],
+  ["tircool", "Tircool", "PT", "Caldas da Rainha", "Leiria", 39.4036, -9.1386, ["reefer"], "Transporte internacional de frio, presença habitual na rota dos Países Baixos."],
+  ["serviroad", "Serviroad", "PT", "Porto", "Porto", 41.1496, -8.6110, ["reefer", "flowers"], "Carga refrigerada, medicamentos e flores entre o Benelux e Portugal."],
+  ["pascoal", "Transportes Pascoal", "PT", "Coimbra", "Coimbra", 40.2033, -8.4103, ["reefer"], "Exportação / importação frigorífica para os Países Baixos, Bélgica e Alemanha."],
+  ["transbesouro", "Transbesouro", "PT", "Faro", "Faro", 37.0194, -7.9304, ["reefer", "flowers", "express"], "Frigorífico rápido (dupla tripulação) de hortofrutícolas e flores."],
+  ["vougafrio", "Vougafrio", "PT", "Avanca (Estarreja)", "Aveiro", 40.8061, -8.5733, ["reefer"], "Refrigerado e congelado, rotas regulares para o Norte da Europa."],
+  ["rama", "Transportes Rama", "PT", "Mealhada (Casal Comba)", "Aveiro", 40.3980, -8.4580, ["groupage"], "Rodoviário internacional, linhas regulares para o Benelux."],
+  ["transfrio", "Transfrio", "PT", "Loures", "Lisboa", 38.8309, -9.1685, ["reefer"], "Temperatura controlada para os principais mercados europeus."],
+  ["primafrio", "Primafrio", "ES", "Alhama de Murcia", "Murcia", 37.8517, -1.4250, ["reefer", "full loads"], "Líder europeu em frigorífico de hortofrutícolas; bases na Holanda (Roosendaal)."],
+  ["grupo-mazo", "Grupo Mazo", "ES", "Alzira", "Valencia", 39.1510, -0.4351, ["reefer"], "Grande frota frigorífica, linhas diárias para os Países Baixos, Bélgica e Reino Unido."],
+  ["j-carrion", "J. Carrión", "ES", "Huércal de Almería", "Almería", 36.8840, -2.4370, ["reefer"], "Uma das maiores frigoríficas de Espanha, rotas constantes para o Benelux."],
+  ["campillo-palmera", "Campillo Palmera", "ES", "Molina de Segura", "Murcia", 38.0540, -1.2070, ["reefer", "full loads", "groupage"], "Temperatura controlada, carga completa e grupagem para toda a Europa."],
+  ["el-mosca", "Transportes El Mosca", "ES", "Molina de Segura", "Murcia", 38.0540, -1.2070, ["reefer"], "Grande operador logístico (grupo Logista), frota frigorífica internacional."],
+  ["disfrimur", "Disfrimur", "ES", "Sangonera la Seca", "Murcia", 37.9600, -1.2150, ["reefer"], "Refrigerado de alimentos e distribuição internacional."],
+  ["logiflor", "Logiflor", "ES", "Vilassar de Mar", "Barcelona", 41.5050, 2.3920, ["flowers", "plants"], "Referência em Espanha no transporte de flores e plantas vivas desde os leilões holandeses."],
+  ["nord-cargo", "Nord Cargo", "ES", "Sant Celoni", "Barcelona", 41.6890, 2.4890, ["reefer", "groupage", "express"], "Refrigerado e grupagem rápida (24–48 h) entre Espanha e o Benelux."],
+  ["frionogalte", "Frionogalte", "ES", "Puerto Lumbreras", "Murcia", 37.5630, -1.8090, ["reefer"], "Frigorífico internacional entre o sudeste espanhol e a Europa Central / Países Baixos."],
+  ["castillo-trans", "Castillo Trans", "ES", "Benejúzar", "Alicante", 38.0780, -0.8390, ["reefer"], "Frota refrigerada para Países Baixos, Alemanha e França."],
+  ["trafema", "Trafema", "ES", "Vigo", "Pontevedra", 42.2406, -8.7207, ["reefer", "groupage"], "Grupagem internacional de congelados (−18 °C) e refrigerados. Bases: Vigo, Madrid, Sevilha.", [["Madrid", 40.4168, -3.7038], ["Sevilla", 37.3891, -5.9845]]],
+  ["caudete", "Transportes Caudete", "ES", "Caudete", "Albacete", 38.7050, -1.0120, ["reefer"], "Temperatura controlada, linhas regulares para o Benelux."],
+  ["acotral", "Acotral", "ES", "Antequera", "Málaga", 37.0190, -4.5610, ["reefer"], "Grande frota frigorífica, operação nacional e rotas internacionais regulares."],
+  ["marcotran", "Marcotran", "ES", "Pedrola", "Zaragoza", 41.7890, -1.2140, ["reefer", "full loads"], "Operador logístico grande, divisão internacional de frio e cargas completas."],
+];
+let carrierSeedDone = false;
+async function ensureCarrierSeed() {
+  if (carrierSeedDone) return;
+  for (const [key, name, country, town, region, lat, lon, tags, description, bases = []] of CARRIER_SEED) {
+    await dbQuery(
+      `INSERT INTO sales_carriers (seed_key, name, country, hq_town, hq_region, lat, lon, tags, description, bases, created_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'starting list') ON CONFLICT (seed_key) WHERE seed_key <> '' DO NOTHING`,
+      [key, name, country, town, region, lat, lon, tags, description, JSON.stringify(bases.map(([baseTown, baseLat, baseLon]) => ({ town: baseTown, lat: baseLat, lon: baseLon })))],
+    );
+  }
+  carrierSeedDone = true;
+}
+function carrierRow(row) {
+  return {
+    ...row,
+    id: Number(row.id),
+    lat: row.lat === null ? null : Number(row.lat),
+    lon: row.lon === null ? null : Number(row.lon),
+    bases: Array.isArray(row.bases) ? row.bases : [],
+    tags: row.tags || [],
+  };
+}
+function cleanBases(value) {
+  return (Array.isArray(value) ? value : []).slice(0, 10).map((base) => ({
+    town: text(base?.town, 120),
+    lat: Number.isFinite(Number(base?.lat)) && base?.lat !== "" && base?.lat !== null ? Number(base.lat) : null,
+    lon: Number.isFinite(Number(base?.lon)) && base?.lon !== "" && base?.lon !== null ? Number(base.lon) : null,
+  })).filter((base) => base.town);
+}
+function cleanCarrier(source, current = {}) {
+  const pick = (key, max = 500) => (source?.[key] !== undefined ? text(source[key], max) : current[key] ?? "");
+  const number = (key) => {
+    if (source?.[key] === undefined) return current[key] ?? null;
+    const value = source[key] === "" || source[key] === null ? NaN : Number(source[key]);
+    return Number.isFinite(value) ? value : null;
+  };
+  return {
+    name: pick("name", 160),
+    country: ["PT", "ES", "NL", ""].includes(pick("country", 2)) ? pick("country", 2) : "",
+    hq_town: pick("hq_town", 120),
+    hq_region: pick("hq_region", 120),
+    lat: number("lat"),
+    lon: number("lon"),
+    bases: source?.bases !== undefined ? cleanBases(source.bases) : current.bases || [],
+    tags: source?.tags !== undefined ? (Array.isArray(source.tags) ? source.tags : []).map((tag) => text(tag, 30)).filter((tag) => CARRIER_TAGS.includes(tag)) : current.tags || [],
+    description: pick("description", 1000),
+    website: pick("website", 300),
+    phone: pick("phone", 80),
+    email: pick("email", 200),
+    contact: pick("contact", 200),
+    notes: pick("notes", 2000),
+    active: source?.active !== undefined ? source.active !== false : current.active !== false,
+  };
+}
+// A new town without a position: looked up (town name only goes out).
+async function placeCarrier(fields) {
+  const country = fields.country === "ES" ? "ES" : fields.country === "PT" ? "PT" : "";
+  if (country && fields.hq_town && (fields.lat === null || fields.lon === null)) {
+    const point = await townPoint({ country, city: fields.hq_town, postcode: "" }).catch(() => null);
+    if (point) { fields.lat = point.lat; fields.lon = point.lon; }
+  }
+  for (const base of fields.bases) {
+    if (country && (base.lat === null || base.lon === null)) {
+      const point = await townPoint({ country, city: base.town, postcode: "" }).catch(() => null);
+      if (point) { base.lat = point.lat; base.lon = point.lon; }
+    }
+  }
+  return fields;
+}
+const CARRIER_COLUMNS = ["name", "country", "hq_town", "hq_region", "lat", "lon", "bases", "tags", "description", "website", "phone", "email", "contact", "notes", "active"];
+function carrierValues(fields) {
+  return CARRIER_COLUMNS.map((column) => (column === "bases" ? JSON.stringify(fields.bases) : fields[column]));
+}
+function cleanCustomerKey(value) {
+  const key = text(value, 80);
+  return /^(c:[^\s,;]{1,60}|a:\d+)$/.test(key) ? (key.startsWith("c:") ? `c:${key.slice(2).toUpperCase()}` : key) : "";
+}
+
 async function taskForFollowup(followup, accountName, by) {
   if (!followup.assigned_to) return null;
   try {
@@ -926,6 +1039,76 @@ export function createSalesRoutes({ sendJson, readRequestJson, requirePermission
         } catch (importError) {
           sendJson(res, 400, { error: importError instanceof Error ? importError.message : String(importError) });
         }
+        return true;
+      }
+
+      // ---- Carriers + which carrier delivers which customer
+      if (pathname === "/api/sales/carriers" && method === "GET") {
+        await ensureCarrierSeed();
+        const [carriers, links] = await Promise.all([
+          dbQuery("SELECT * FROM sales_carriers ORDER BY active DESC, country, name"),
+          dbQuery("SELECT customer_key, carrier_id, role, note, created_by, created_at FROM sales_customer_carriers ORDER BY created_at"),
+        ]);
+        sendJson(res, 200, { carriers: carriers.rows.map(carrierRow), links: links.rows.map((row) => ({ ...row, carrier_id: Number(row.carrier_id) })), tags: CARRIER_TAGS });
+        return true;
+      }
+      if (pathname === "/api/sales/carriers" && method === "POST") {
+        const fields = await placeCarrier(cleanCarrier(await readRequestJson(req)));
+        if (!fields.name) {
+          sendJson(res, 400, { error: "Give the carrier a name" });
+          return true;
+        }
+        const values = carrierValues(fields);
+        const row = (await dbQuery(
+          `INSERT INTO sales_carriers (${CARRIER_COLUMNS.join(", ")}, created_by) VALUES (${CARRIER_COLUMNS.map((_, index) => `$${index + 1}`).join(", ")}, $${values.length + 1}) RETURNING *`,
+          [...values, by],
+        )).rows[0];
+        sendJson(res, 200, { carrier: carrierRow(row) });
+        return true;
+      }
+      if ((match = pathname.match(/^\/api\/sales\/carriers\/(\d+)$/)) && method === "PATCH") {
+        const carrierId = id(match[1]);
+        const current = (await dbQuery("SELECT * FROM sales_carriers WHERE id = $1", [carrierId])).rows[0];
+        if (!current) {
+          sendJson(res, 404, { error: "No such carrier" });
+          return true;
+        }
+        const body = await readRequestJson(req);
+        const fields = cleanCarrier(body, carrierRow(current));
+        // A changed town without new coordinates: look the town up again.
+        if (body?.hq_town !== undefined && body.hq_town !== current.hq_town && body.lat === undefined) { fields.lat = null; fields.lon = null; }
+        await placeCarrier(fields);
+        if (!fields.name) {
+          sendJson(res, 400, { error: "Give the carrier a name" });
+          return true;
+        }
+        const values = carrierValues(fields);
+        const row = (await dbQuery(
+          `UPDATE sales_carriers SET ${CARRIER_COLUMNS.map((column, index) => `${column} = $${index + 1}`).join(", ")}, updated_at = now() WHERE id = $${values.length + 1} RETURNING *`,
+          [...values, carrierId],
+        )).rows[0];
+        sendJson(res, 200, { carrier: carrierRow(row) });
+        return true;
+      }
+      if (pathname === "/api/sales/carriers/links" && (method === "POST" || method === "DELETE")) {
+        const body = await readRequestJson(req);
+        const customerKey = cleanCustomerKey(body?.customer_key);
+        const carrierId = id(body?.carrier_id);
+        if (!customerKey || !carrierId) {
+          sendJson(res, 400, { error: "Choose a customer and a carrier" });
+          return true;
+        }
+        if (method === "DELETE") {
+          await dbQuery("DELETE FROM sales_customer_carriers WHERE customer_key = $1 AND carrier_id = $2", [customerKey, carrierId]);
+        } else {
+          const role = ["main", "backup"].includes(body?.role) ? body.role : "main";
+          await dbQuery(
+            `INSERT INTO sales_customer_carriers (customer_key, carrier_id, role, note, created_by) VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT (customer_key, carrier_id) DO UPDATE SET role = EXCLUDED.role, note = EXCLUDED.note`,
+            [customerKey, carrierId, role, text(body?.note, 500), by],
+          );
+        }
+        sendJson(res, 200, { ok: true });
         return true;
       }
 
