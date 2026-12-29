@@ -17412,6 +17412,10 @@ function FustReferenceActions({ canManage }) {
   }
 
   const visibleRows = onlyUnmatched ? rows.filter((row) => !row.matched_by) : rows;
+  // Imported and unchanged carriers leave the to-import table (listed below
+  // it); a changed one stays, marked "Imported, changed since".
+  const alreadyImported = carrierSummary.filter((carrier) => carrier.imported && !carrier.imported.changed);
+  const toImport = carrierSummary.filter((carrier) => !(carrier.imported && !carrier.imported.changed));
 
   return (
     <div className="fust-reference-actions">
@@ -17472,7 +17476,7 @@ function FustReferenceActions({ canManage }) {
                 </tr>
               </thead>
               <tbody>
-                {carrierSummary.map((carrier) => (
+                {toImport.map((carrier) => (
                   <tr key={carrier.match_key}>
                     <td>
                       <input
@@ -17522,12 +17526,38 @@ function FustReferenceActions({ canManage }) {
                     </td>
                   </tr>
                 ))}
-                {!carrierSummary.length && !summaryLoading && (
-                  <tr><td colSpan="12">No matched carriers for this date.</td></tr>
+                {!toImport.length && !summaryLoading && (
+                  <tr><td colSpan="12">{alreadyImported.length ? "Everything for this date is imported." : "No matched carriers for this date."}</td></tr>
                 )}
               </tbody>
             </table>
           </div>
+          {!!alreadyImported.length && (
+            <details className="fust-imported-list">
+              <summary>Already imported ({alreadyImported.length}) -- they come back above when their figures change in Fust Planning</summary>
+              <div className="table-wrap">
+                <table className="data-table">
+                  <thead><tr><th>Country</th><th>Carrier / customer</th><th>Codes</th><th>Imported</th><th>DC</th><th>DCS</th><th>DCO</th><th>CC</th><th>VK</th><th>PAL</th></tr></thead>
+                  <tbody>
+                    {alreadyImported.map((carrier) => (
+                      <tr key={carrier.match_key}>
+                        <td>{carrier.country}</td>
+                        <td>{carrier.customer_name || "-"}</td>
+                        <td>{carrier.ready_codes.length} code(s){carrier.pending_codes.length ? ` · ${carrier.pending_codes.length} still pending` : ""}</td>
+                        <td>{carrier.imported.at ? new Date(carrier.imported.at).toLocaleString("nl-NL", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "yes"}</td>
+                        <td>{carrier.imported.metrics.dc ?? 0}</td>
+                        <td>{carrier.imported.metrics.dcs ?? 0}</td>
+                        <td>{carrier.imported.metrics.dco ?? 0}</td>
+                        <td>{carrier.imported.metrics.cctag ?? 0}</td>
+                        <td>{carrier.imported.metrics.vk ?? 0}</td>
+                        <td>{carrier.imported.metrics.pal ?? 0}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </details>
+          )}
           {!!unmatchedCodes.length && (
             <div className="notice danger">
               {unmatchedCodes.length} code(s) not imported -- neither Carrier 1 nor Carrier 2 is in the carrier/customer table. Add one of the names exactly as below (same country, or as an Alias), then Refresh summary:
