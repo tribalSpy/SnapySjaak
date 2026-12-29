@@ -410,6 +410,37 @@ export default function SalesManagerPage({ apiJson, currentUser }) {
 // Per country: customers, who is buying, purchase value, accounts by status and
 // the signed forms waiting for the financial control, each on a small map; and
 // what is planned today / this week: visits and follow-ups (with the overdue).
+// Our webshop with its demo login: opened in a new tab. Signing in there for
+// you is not possible from here (another website), so the login and password
+// are shown with copy buttons.
+function WebshopDemo({ settings, chooseTab }) {
+  const [open, setOpen] = useState(false);
+  const [shown, setShown] = useState(false);
+  const [copied, setCopied] = useState("");
+  const url = settings.webshop_url || "";
+  const copy = (value, what) => navigator.clipboard?.writeText(value).then(() => { setCopied(what); setTimeout(() => setCopied(""), 1500); });
+  if (!url) {
+    return <div className="sm-webshop muted">Webshop demo: set the webshop link and demo login in <button type="button" className="link-button" onClick={() => chooseTab("settings")}>Settings</button>.</div>;
+  }
+  return (
+    <div className="sm-webshop">
+      <button type="button" className="primary" onClick={() => { window.open(url, "_blank", "noopener"); setOpen(true); }}>Open webshop (demo)</button>
+      {!open && <button type="button" className="link-button" onClick={() => setOpen(true)}>Show demo login</button>}
+      {open && (
+        <div className="sm-webshop-login">
+          <span className="muted">Sign in on the webshop with:</span>
+          <span>Login <code>{settings.webshop_login || "—"}</code></span>
+          {settings.webshop_login && <button type="button" onClick={() => copy(settings.webshop_login, "login")}>{copied === "login" ? "Copied" : "Copy"}</button>}
+          <span>Password <code>{settings.webshop_password ? (shown ? settings.webshop_password : "••••••••") : "—"}</code></span>
+          {settings.webshop_password && <button type="button" className="link-button" onClick={() => setShown(!shown)}>{shown ? "Hide" : "Show"}</button>}
+          {settings.webshop_password && <button type="button" onClick={() => copy(settings.webshop_password, "password")}>{copied === "password" ? "Copied" : "Copy"}</button>}
+          <button type="button" className="link-button" onClick={() => setOpen(false)}>✕</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function DashboardTab({ apiJson, currentUser, meta, setError, chooseTab }) {
   const [data, setData] = useState(() => salesCached(CUSTOMERS_URL));
   const [visits, setVisits] = useState([]);
@@ -482,6 +513,7 @@ function DashboardTab({ apiJson, currentUser, meta, setError, chooseTab }) {
   );
   return (
     <div className="sm-tab">
+      <WebshopDemo settings={meta.settings || {}} chooseTab={chooseTab} />
       <div className="sm-dash-countries">
         {countryBox("PT")}
         {countryBox("ES")}
@@ -2612,6 +2644,9 @@ function SettingsTab({ apiJson, meta, setError, setMessage, onSaved }) {
         {input("terms_url", "Link to the general terms", "https://…")}
         {input("control_emails", "Financial control: gets every signed form to process (emails, comma separated)", "support@…")}
         {input("notify_emails", "Also notify when a form is signed (emails, comma separated)")}
+        {input("webshop_url", "Our webshop (link for the Dashboard button)", "https://…")}
+        {input("webshop_login", "Webshop demo login")}
+        <label><span>Webshop demo password</span><input type="password" autoComplete="new-password" value={draft.webshop_password || ""} onChange={(event) => setDraft({ ...draft, webshop_password: event.target.value })} /></label>
         <label className="sm-wide"><span>Bank details shown for a bank transfer</span><textarea rows={3} value={draft.bank_text || ""} onChange={(event) => setDraft({ ...draft, bank_text: event.target.value })} placeholder={"IBAN …\nBIC …"} /></label>
       </div>
       <div className="row-actions"><button type="button" className="primary" onClick={save}>Save settings</button></div>

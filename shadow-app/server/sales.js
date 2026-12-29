@@ -152,6 +152,10 @@ function normalizeSettings(value) {
     // Where a signed new-account form goes for processing and the financial
     // control before the customer is activated (e.g. support@...).
     control_emails: text(source.control_emails, 600),
+    // Our webshop and its demo login (for showing it to a shop on a visit).
+    webshop_url: /^https?:\/\//i.test(text(source.webshop_url, 300)) ? text(source.webshop_url, 300) : "",
+    webshop_login: text(source.webshop_login, 160),
+    webshop_password: text(source.webshop_password, 160),
   };
 }
 async function readSalesSettings() {
@@ -170,7 +174,7 @@ async function writeSalesSettings(value, by) {
 }
 // What the shop sees of our settings (no notification addresses).
 function publicSettings(settings) {
-  const { notify_emails: _hidden, ...rest } = settings;
+  const { notify_emails: _hidden, webshop_url: _shop, webshop_login: _login, webshop_password: _password, ...rest } = settings;
   return rest;
 }
 
