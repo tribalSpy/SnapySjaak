@@ -990,6 +990,38 @@ const CARRIER_SEED = [
   // Dutch head office; we use them for Portugal and Spain as well.
   ["getru", "Getru", "NL", "Bleiswijk", "Zuid-Holland", 51.9750, 4.5330, ["flowers", "plants", "reefer"], "Dutch carrier (head office Bleiswijk); we also use them for Portugal and Spain."],
 ];
+// Public contact details (looked up on the companies' own websites, else a
+// directory -- said so in the notes; 29-12-2026). Filled in only where the
+// carrier's field is still empty, so what someone typed is never overwritten.
+const CARRIER_CONTACTS = {
+  transwhite: { website: "https://www.transwhite.com", email: "import@logiqueen.com", phone: "+351 262 877 248", notes: "Same group as Logiqueen (transwhite.com/contacts): import@logiqueen.com = EU -> PT, export@logiqueen.com = PT -> EU, customerservice@logiqueen.com. 2nd phone +351 262 880 493. NL warehouse: Koopvaardijweg 7, Oosterhout." },
+  logiqueen: { website: "https://www.transwhite.com", email: "import@logiqueen.com", phone: "+351 262 880 493", notes: "logiqueen.com goes to transwhite.com: same group as Transwhite. import@ = EU -> PT, export@ = PT -> EU. Traffic +351 262 877 248." },
+  frigodia: { website: "https://www.frigodia.pt", notes: "Their website has only a contact form (and facebook.com/Frigodia); no email or phone found." },
+  "flor-do-norte": { phone: "+351 256 782 149", notes: "Phone from a directory (Transportes Flor do Norte, Lda, Rua do Loureiro de Baixo 688, V.N. Gaia) -- not checked. Not the same as Flor do Norte - Comercio de Plantas e Flores." },
+  serviroad: { website: "https://www.serviroad.pt", email: "transport@serviroad.pt", phone: "+351 263 589 011", notes: "General geral@serviroad.pt. NL: Serviroad Europe BV, Hazeldonk 6253, Breda, geral@serviroad.nl." },
+  pascoal: { website: "https://transpascoal.com", email: "contact@transpascoal.com", phone: "+351 239 910 240", notes: "Benelux import operations +351 915 454 008; commercial comercial@transpascoal.com. Head office Santa Luzia, Barcouço (Mealhada)." },
+  transbesouro: { website: "https://www.transbesouro.com", email: "info@transbesouro.com", phone: "+351 289 832 884", notes: "Mobile +351 91 617 39 39. Sítio de Bela Salema, Faro." },
+  vougafrio: { website: "https://vougafrio.pt", email: "geral@vougafrio.pt", phone: "+351 234 841 424" },
+  rama: { phone: "+351 239 917 200", notes: "Phone from a directory (Transportes Rama, Lda, Santa Luzia, Mealhada); no website or email found." },
+  transfrio: { website: "https://www.transfrio.pt", phone: "+351 21 303 2435", notes: "Website has only a contact form (no email). Also +351 21 303 2538." },
+  primafrio: { website: "https://www.primafrio.com", email: "info@primafrio.com", phone: "+34 968 30 91 87" },
+  "grupo-mazo": { website: "https://grupomazo.com", email: "mazo@grupomazo.com", phone: "+34 96 240 40 11", notes: "Also +34 96 240 30 94; barcelona@grupomazo.com." },
+  "j-carrion": { website: "https://www.jcarrion.es", email: "info@jcarrion.es", phone: "+34 950 21 20 20" },
+  "campillo-palmera": { website: "https://www.campillopalmera.com", phone: "+34 968 64 70 00", notes: "Phone from a directory (their website did not open); no email found." },
+  "el-mosca": { website: "https://elmosca.es", email: "elmosca@elmosca.es", phone: "+34 968 389 222", notes: "Now part of Logista." },
+  disfrimur: { website: "https://www.disfrimur.com", phone: "+34 968 80 40 45", notes: "Website has only a contact form; phone from a directory." },
+  "nord-cargo": { website: "https://www.nordcargo.com", email: "sales@nordcargo.com", phone: "+34 937 704 900", notes: "Phone = their Barcelona office. NL (Moerdijk) +31 168 385 858." },
+  frionogalte: { website: "https://frionogalte.es", email: "info@frionogalte.es", phone: "+34 968 40 00 24" },
+  "castillo-trans": { website: "https://www.castillotrans.com", email: "info@castillotrans.com", phone: "+34 966 736 737" },
+  trafema: { website: "https://www.trafema.com", email: "trafema@trafema.com", phone: "+34 986 487 176", notes: "Head office Mos (Pontevedra, near Vigo)." },
+  acotral: { website: "https://www.acotral.com", email: "acotral@acotral.com", phone: "+34 951 117 717", notes: "Also +34 951 117 077." },
+  marcotran: { website: "https://www.marcotran.com", email: "marcotran@marcotran.com", phone: "+34 976 619 001" },
+  getru: { website: "https://getru.nl", email: "info@getru.com", phone: "+31 10 440 14 00" },
+  "logistic-flowers": { notes: "No contact details found online under this name (29-12-2026)." },
+  tircool: { notes: "No contact details found online under this name (29-12-2026)." },
+  logiflor: { notes: "Not found in Vilassar de Mar. logiflor.es is a carrier in Dos Hermanas (Sevilla) -- probably another company." },
+  caudete: { notes: "Transportes Caudete S.A., Ctra. La Estación s/n, 02660 Caudete; no public email / phone found (transportescaudete.com is not theirs)." },
+};
 let carrierSeedDone = false;
 async function ensureCarrierSeed() {
   if (carrierSeedDone) return;
@@ -999,6 +1031,15 @@ async function ensureCarrierSeed() {
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'starting list') ON CONFLICT (seed_key) WHERE seed_key <> '' DO NOTHING`,
       [key, name, country, town, region, lat, lon, tags, description, JSON.stringify(bases.map(([baseTown, baseLat, baseLon]) => ({ town: baseTown, lat: baseLat, lon: baseLon })))],
     );
+    const contact = CARRIER_CONTACTS[key];
+    if (contact) {
+      await dbQuery(
+        `UPDATE sales_carriers SET website = CASE WHEN website = '' THEN $2 ELSE website END, email = CASE WHEN email = '' THEN $3 ELSE email END,
+           phone = CASE WHEN phone = '' THEN $4 ELSE phone END, notes = CASE WHEN notes = '' THEN $5 ELSE notes END
+         WHERE seed_key = $1`,
+        [key, contact.website || "", contact.email || "", contact.phone || "", contact.notes || ""],
+      );
+    }
   }
   carrierSeedDone = true;
 }

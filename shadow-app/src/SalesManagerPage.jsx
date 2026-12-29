@@ -2115,7 +2115,113 @@ function CarrierEditor({ carrier, prefill = null, tags, apiJson, setError, setMe
   );
 }
 
-function CarriersTab({ apiJson, setError, setMessage }) {
+// ---- Quote requests to the carriers -----------------------------------------------
+// Per carrier the towns of our current customers (with a Connect code, not
+// prospects / possible / former) that lie on its way home or are already
+// linked to it, and a draft email asking for its transport prices to those
+// towns -- in Portuguese, Spanish or English. Opened in the user's own mail
+// program or copied; nothing is sent from here.
+const QUOTE_LANGUAGES = { pt: "Português", es: "Español", en: "English" };
+function titleTown(value) {
+  return String(value || "").toLowerCase().replace(/(^|[\s(/-])(\p{L})/gu, (all, before, letter) => `${before}${letter.toUpperCase()}`).replace(/\s+/g, " ").trim();
+}
+function quoteTowns(entries, carrier) {
+  const towns = new Map();
+  for (const { row, links, guesses } of entries) {
+    if (row.account_only || isLooseRow(row)) continue;
+    const linked = links.some((link) => link.carrier_id === carrier.id);
+    const onWay = guesses.slice(0, 3).some((guess) => guess.carrier.id === carrier.id);
+    if (!linked && !onWay) continue;
+    const town = titleTown(row.city) || row.place?.name || "?";
+    const code = String(row.postcode || "").replace(/\s+/g, "").slice(0, row.country === "PT" ? 4 : 5);
+    const key = `${row.country}|${PLAIN(town)}`;
+    const entry = towns.get(key) || { town, code, region: row.place?.name || "", country: row.country, customers: 0, linked: 0 };
+    entry.customers += 1;
+    if (linked) entry.linked += 1;
+    if (!entry.code && code) entry.code = code;
+    towns.set(key, entry);
+  }
+  return [...towns.values()].sort((left, right) => left.country.localeCompare(right.country) || left.region.localeCompare(right.region) || left.town.localeCompare(right.town));
+}
+function quoteEmail({ language, carrier, towns, settings, user }) {
+  const seller = settings?.seller_name || "Sjaak van der Vijver B.V.";
+  const address = settings?.seller_address || "Jupiter 322, 2675 LW Honselersdijk, Netherlands";
+  const signature = [user?.display_name || user?.name || user?.username || "", seller, [settings?.seller_phone, settings?.seller_email].filter(Boolean).join(" · ")].filter(Boolean).join("\n");
+  const countries = [...new Set(towns.map((town) => town.country))];
+  const lines = towns.map((town) => {
+    const where = [town.code, town.region && PLAIN(town.region) !== PLAIN(town.town) ? town.region : ""].filter(Boolean).join(", ");
+    const count = { pt: `${town.customers} cliente${town.customers === 1 ? "" : "s"}`, es: `${town.customers} cliente${town.customers === 1 ? "" : "s"}`, en: `${town.customers} customer${town.customers === 1 ? "" : "s"}` }[language];
+    return `- ${town.town}${where ? ` (${where})` : ""} -- ${count}`;
+  }).join("\n");
+  if (language === "pt") {
+    const land = countries.length > 1 ? "Portugal e Espanha" : countries[0] === "ES" ? "Espanha" : "Portugal";
+    return {
+      subject: `Pedido de cotação: transporte de flores e plantas Holanda -> ${land}`,
+      body: `Bom dia,\n\nSomos a ${seller}, exportador de flores e plantas em ${address} (Westland, Holanda). Fornecemos floristas e centros de jardinagem em ${land} e procuramos transporte regular para os nossos clientes.\n\nGostaríamos de receber a vossa melhor cotação para o transporte desde Honselersdijk para as seguintes localidades, onde temos clientes:\n\n${lines}\n\nPor favor indiquem:\n- preço por carro CC (Danish trolley), por palete e por caixa;\n- dias de carga na Holanda, dias de entrega e tempo de trânsito;\n- hora limite de carga (cut-off);\n- se o transporte é em temperatura controlada;\n- taxas adicionais (combustível, portagens, entrega ao cliente, mínimo por entrega);\n- quantidade mínima por envio e condições de devolução dos carros CC vazios.\n\nObrigado desde já. Com os melhores cumprimentos,\n\n${signature}`,
+    };
+  }
+  if (language === "es") {
+    const land = countries.length > 1 ? "España y Portugal" : countries[0] === "PT" ? "Portugal" : "España";
+    return {
+      subject: `Solicitud de presupuesto: transporte de flores y plantas Holanda -> ${land}`,
+      body: `Buenos días,\n\nSomos ${seller}, exportador de flores y plantas en ${address} (Westland, Holanda). Suministramos a floristerías y centros de jardinería en ${land} y buscamos transporte regular para nuestros clientes.\n\nNos gustaría recibir su mejor presupuesto para el transporte desde Honselersdijk a las siguientes localidades, donde tenemos clientes:\n\n${lines}\n\nPor favor, indíquennos:\n- precio por carro CC (Danish trolley), por palé y por caja;\n- días de carga en Holanda, días de entrega y tiempo de tránsito;\n- hora límite de carga (cut-off);\n- si el transporte es a temperatura controlada;\n- recargos (combustible, peajes, entrega al cliente, mínimo por entrega);\n- cantidad mínima por envío y condiciones para la devolución de los carros CC vacíos.\n\nMuchas gracias de antemano. Un cordial saludo,\n\n${signature}`,
+    };
+  }
+  const land = countries.length > 1 ? "Portugal and Spain" : countries[0] === "ES" ? "Spain" : "Portugal";
+  return {
+    subject: `Quote request: transport of flowers and plants Holland -> ${land}`,
+    body: `Good morning,\n\nWe are ${seller}, an exporter of flowers and plants at ${address} (Westland, Holland). We supply florists and garden centres in ${land} and are looking for regular transport to our customers.\n\nWe would like to receive your best quote for transport from Honselersdijk to the following towns, where we have customers:\n\n${lines}\n\nPlease let us know:\n- the price per CC trolley (Danish trolley), per pallet and per box;\n- loading days in Holland, delivery days and transit time;\n- the loading cut-off time;\n- whether the transport is temperature-controlled;\n- surcharges (fuel, tolls, delivery to the customer, minimum per delivery);\n- the minimum per shipment and how empty CC trolleys are returned.\n\nThank you in advance. Kind regards,\n\n${signature}`,
+  };
+}
+function QuoteRequestCard({ carrier, towns, settings, user, setMessage }) {
+  const [language, setLanguage] = useState(carrier.country === "PT" ? "pt" : carrier.country === "ES" ? "es" : "en");
+  const [draft, setDraft] = useState(null);
+  const generated = quoteEmail({ language, carrier, towns, settings, user });
+  const mail = draft || generated;
+  const mailto = `mailto:${encodeURIComponent(carrier.email || "")}?subject=${encodeURIComponent(mail.subject)}&body=${encodeURIComponent(mail.body)}`;
+  return (
+    <div className="sm-cust-detail sm-quote">
+      <div className="sm-cust-head">
+        <div>
+          <h4>{carrier.name} <span className="muted small">{carrier.hq_town}, {carrier.country} · {towns.length} town{towns.length === 1 ? "" : "s"} · {towns.reduce((sum, town) => sum + town.customers, 0)} customers</span></h4>
+          <div className="small">{carrier.email ? <>To: <a href={`mailto:${carrier.email}`}>{carrier.email}</a></> : <span className="sm-warn">No email yet -- add it with "edit" (or use the contact form on their website)</span>}{carrier.phone ? ` · ${carrier.phone}` : ""}{carrier.website ? <> · <a href={/^https?:/i.test(carrier.website) ? carrier.website : `https://${carrier.website}`} target="_blank" rel="noreferrer">website</a></> : null}</div>
+        </div>
+        <select value={language} onChange={(event) => { setLanguage(event.target.value); setDraft(null); }} aria-label="Language">
+          {Object.entries(QUOTE_LANGUAGES).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+        </select>
+      </div>
+      <input value={mail.subject} onChange={(event) => setDraft({ ...mail, subject: event.target.value })} aria-label="Subject" />
+      <textarea rows={14} value={mail.body} onChange={(event) => setDraft({ ...mail, body: event.target.value })} aria-label="Email text" />
+      <div className="row-actions">
+        <a className="button-link primary" href={mailto}>Open in email</a>
+        <button type="button" onClick={() => navigator.clipboard?.writeText(`${mail.subject}\n\n${mail.body}`).then(() => setMessage(`Quote request for ${carrier.name} copied.`))}>Copy</button>
+        {draft && <button type="button" className="link-button" onClick={() => setDraft(null)}>Back to the generated text</button>}
+      </div>
+    </div>
+  );
+}
+function QuoteRequests({ entries, carriers, settings, user, setMessage, onClose }) {
+  const [onlyWithEmail, setOnlyWithEmail] = useState(false);
+  const list = carriers.filter((carrier) => carrier.active).map((carrier) => ({ carrier, towns: quoteTowns(entries, carrier) }))
+    .filter((item) => item.towns.length && (!onlyWithEmail || item.carrier.email))
+    .sort((left, right) => right.towns.length - left.towns.length || left.carrier.name.localeCompare(right.carrier.name));
+  return (
+    <div className="sm-quotes">
+      <div className="sm-cust-head">
+        <div>
+          <h3>Quote requests</h3>
+          <p className="muted small">Per carrier the towns of our current customers that lie on its way home (top-3 guess) or are linked to it. Check the text, then "Open in email" (your own mail program) or Copy -- nothing is sent from here.</p>
+        </div>
+        <button type="button" className="link-button" onClick={onClose}>✕</button>
+      </div>
+      <label className="sm-check"><input type="checkbox" checked={onlyWithEmail} onChange={(event) => setOnlyWithEmail(event.target.checked)} /> Only carriers with an email</label>
+      {!list.length && <p className="muted">No carrier passes our customers' towns (or the customers have no position yet).</p>}
+      {list.map(({ carrier, towns }) => <QuoteRequestCard key={carrier.id} carrier={carrier} towns={towns} settings={settings} user={user} setMessage={setMessage} />)}
+    </div>
+  );
+}
+
+function CarriersTab({ apiJson, setError, setMessage, meta, currentUser }) {
   const [carrierData, setCarrierData] = useState(() => salesCached(CARRIERS_URL));
   const [customerData, setCustomerData] = useState(() => salesCached(CUSTOMERS_URL));
   const [country, setCountry] = useState("");
@@ -2128,6 +2234,7 @@ function CarriersTab({ apiJson, setError, setMessage }) {
   const [openCustomer, setOpenCustomer] = useState("");
   const [busy, setBusy] = useState(false);
   const [filePicks, setFilePicks] = useState({});
+  const [quotes, setQuotes] = useState(false);
   const loadCarriers = useCallback((force = true) => cachedSalesJson(apiJson, CARRIERS_URL, { force }).then(setCarrierData).catch((loadError) => setError(loadError.message)), [apiJson, setError]);
   const loadCustomers = useCallback((force = true) => cachedSalesJson(apiJson, CUSTOMERS_URL, { force }).then(setCustomerData).catch((loadError) => setError(loadError.message)), [apiJson, setError]);
   useEffect(() => { loadCarriers(false); loadCustomers(false); }, [loadCarriers, loadCustomers]);
@@ -2188,7 +2295,9 @@ function CarriersTab({ apiJson, setError, setMessage }) {
         <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search carrier, town, customer…" />
         <label className="sm-check"><input type="checkbox" checked={showInactive} onChange={(event) => setShowInactive(event.target.checked)} /> Show inactive</label>
         <button type="button" onClick={() => { setEditing({}); setOpenId(0); }}>Add carrier</button>
+        <button type="button" className="primary" onClick={() => setQuotes(!quotes)} disabled={!customerData}>Quote requests</button>
       </div>
+      {quotes && <QuoteRequests entries={rows} carriers={carriers} settings={meta?.settings} user={currentUser} setMessage={setMessage} onClose={() => setQuotes(false)} />}
       <p className="muted small">
         A carrier loads in Holland and drives home to its base; it is fair to assume it delivers the customers on that way. The guess = the detour from the border
         (Irun / La Jonquera) via the customer to its base, in straight-line km; a carrier that already delivers customers within {CARRIER_NEARBY_KM} km comes first, flower / plant specialists get a small head start.
