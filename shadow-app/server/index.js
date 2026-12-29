@@ -6247,9 +6247,22 @@ async function summarizeFustReferenceActionsByCarrier(date) {
     }
   }
 
+  // Already imported for this day (its fust-api action exists): when, and
+  // whether the figures changed since (then importing again updates it).
+  const importedById = new Map((await readFustActions().catch(() => []))
+    .filter((action) => isFustApiImportedAction(action) && !action.deleted && String(action.action_date || "").slice(0, 10) === date)
+    .map((action) => [String(action.id || "").trim(), action]));
   const allKeys = new Set([...readyGroups.keys(), ...pendingByKey.keys(), ...notPlannedByKey.keys()]);
   const carriers = [...allKeys].map((matchKey) => {
     const ready = readyGroups.get(matchKey) || null;
+    const importedAction = importedById.get(createFustApiReferenceActionId(matchKey, date)) || null;
+    const metricKeys = Object.keys(ready?.metrics || {});
+    const imported = importedAction ? {
+      action_id: importedAction.id,
+      at: importedAction.updated_at || importedAction.created_at || "",
+      metrics: importedAction.metrics || {},
+      changed: Boolean(ready) && metricKeys.some((key) => Number(importedAction.metrics?.[key] || 0) !== Number(ready.metrics[key] || 0)),
+    } : null;
     const pending = pendingByKey.get(matchKey) || null;
     const notPlanned = notPlannedByKey.get(matchKey) || null;
     const base = ready || pending || notPlanned;
@@ -6264,6 +6277,7 @@ async function summarizeFustReferenceActionsByCarrier(date) {
       not_planned_codes: notPlanned?.codes || [],
       metrics: ready?.metrics || emptyFustMetrics(),
       is_ready: Boolean(ready),
+      imported,
       fallback_codes: fallbackByKey.get(matchKey) || [],
     };
   }).sort((left, right) => String(left.customer_name || "").localeCompare(String(right.customer_name || "")));

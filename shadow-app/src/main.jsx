@@ -17314,7 +17314,9 @@ function FustReferenceActions({ canManage }) {
         // Pre-select every carrier that's actually ready -- staff can
         // uncheck specific ones, but the common case (import everything
         // that's ready today) shouldn't require clicking each row.
-        setSelectedKeys(new Set((payload.carriers || []).filter((c) => c.is_ready).map((c) => c.match_key)));
+        // Already imported and unchanged: not pre-selected (importing again
+        // would only rewrite the same figures).
+        setSelectedKeys(new Set((payload.carriers || []).filter((c) => c.is_ready && (!c.imported || c.imported.changed)).map((c) => c.match_key)));
       })
       .catch((loadError) => setError(loadError.message))
       .finally(() => setSummaryLoading(false));
@@ -17448,6 +17450,9 @@ function FustReferenceActions({ canManage }) {
               {creatingActions ? "Importing..." : `Import selected (${selectedKeys.size})`}
             </button>
           </div>
+          {/* The result right here (the page-wide notice is far below the lists). */}
+          {message && <div className="notice success">{message}</div>}
+          {error && <div className="notice danger">{error}</div>}
           <div className="table-wrap">
             <table className="data-table">
               <thead>
@@ -17503,6 +17508,17 @@ function FustReferenceActions({ canManage }) {
                       <span className={`ukdocs-status-badge ${carrier.is_ready ? "success" : carrier.pending_codes.length ? "info" : "muted"}`}>
                         {carrier.is_ready ? "Ready" : carrier.pending_codes.length ? "Pending data" : "Nothing planned"}
                       </span>
+                      {carrier.imported && (
+                        <div style={{ fontSize: "0.85em", marginTop: 4 }}>
+                          <span className={`ukdocs-status-badge ${carrier.imported.changed ? "info" : "success"}`}>
+                            {carrier.imported.changed ? "Imported, changed since" : "Imported"}
+                          </span>
+                          <div className="muted">
+                            {carrier.imported.at ? new Date(carrier.imported.at).toLocaleString("nl-NL", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : ""}
+                            {` · DC ${carrier.imported.metrics.dc ?? 0}`}{carrier.imported.changed ? " -- import again to update" : ""}
+                          </div>
+                        </div>
+                      )}
                     </td>
                   </tr>
                 ))}
