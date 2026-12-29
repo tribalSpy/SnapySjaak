@@ -1539,6 +1539,7 @@ function LeadFinder({ apiJson, setError, setMessage, onClose, onDone }) {
   const [radius, setRadius] = useState(30);
   const [kinds, setKinds] = useState(["florist", "garden_centre"]);
   const [countries, setCountries] = useState(["PT", "ES"]);
+  const [around, setAround] = useState("customers");
   const [status, setStatus] = useState(null);
   const [importing, setImporting] = useState(false);
   const fileRef = useRef(null);
@@ -1567,7 +1568,7 @@ function LeadFinder({ apiJson, setError, setMessage, onClose, onDone }) {
   const toggle = (list, setList, key) => setList(list.includes(key) ? list.filter((entry) => entry !== key) : [...list, key]);
   async function start() {
     try {
-      const payload = await apiJson("/api/sales/leads/search", { method: "POST", body: JSON.stringify({ radius_km: Number(radius), kinds, countries }) });
+      const payload = await apiJson("/api/sales/leads/search", { method: "POST", body: JSON.stringify({ radius_km: Number(radius), kinds, countries, around }) });
       wasRunning.current = true;
       setStatus((current) => ({ ...(current || {}), job: payload.job }));
     } catch (startError) {
@@ -1599,11 +1600,16 @@ function LeadFinder({ apiJson, setError, setMessage, onClose, onDone }) {
       <div className="sm-cust-head">
         <div>
           <h3>Find possible customers</h3>
-          <div className="muted">Shops near the towns of our customers, from OpenStreetMap. Saved as accounts with status "possible customer" -- make one a prospect and plan a visit. Found again later, nothing you changed is overwritten.</div>
+          <div className="muted">Shops near the towns of our customers (or of our former customers), from OpenStreetMap. Saved as accounts with status "possible customer" -- make one a prospect and plan a visit. Found again later, nothing you changed is overwritten.</div>
         </div>
         <button type="button" className="link-button" onClick={onClose}>✕</button>
       </div>
       <div className="sm-plan">
+        <label className="sm-check">Around <select value={around} onChange={(event) => setAround(event.target.value)} disabled={running}>
+          <option value="customers">our customers</option>
+          <option value="former">former customers</option>
+          <option value="both">customers + former customers</option>
+        </select></label>
         <label className="sm-check">Radius <input type="number" min={2} max={50} value={radius} onChange={(event) => setRadius(event.target.value)} style={{ width: 70 }} disabled={running} /> km</label>
         {LEAD_KIND_OPTIONS.map(([key, label]) => (
           <label key={key} className="sm-check"><input type="checkbox" checked={kinds.includes(key)} onChange={() => toggle(kinds, setKinds, key)} disabled={running} /> {label}</label>

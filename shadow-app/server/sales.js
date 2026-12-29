@@ -826,6 +826,25 @@ export function collectLeadTowns(cardRows, accountRows, countries) {
   return { towns: [...towns.values()].map((town) => ({ ...town, customers: [...town.customers] })), known };
 }
 
+// The towns of the former customers (Connect's relation list), to search
+// around them too: their shops become possible customers like the others,
+// found "near former customers". Transport companies are left out; a town
+// that is also a customer town keeps the customers.
+export function addFormerLeadTowns(towns, formerRows, countries, isCarrier = () => null) {
+  const byKey = new Map(towns.map((town) => [`${town.country}|${plainName(town.city)}|${String(town.postcode || "").slice(0, 5)}`, town]));
+  const added = new Map();
+  for (const row of formerRows) {
+    const data = row.data || {};
+    if (!countries.includes(row.country) || !String(data.city || "").trim() || isCarrier(row.code, data.name || "")) continue;
+    const key = `${row.country}|${plainName(data.city)}|${String(data.postcode || "").slice(0, 5)}`;
+    if (byKey.has(key)) continue;
+    const town = added.get(key) || { country: row.country, city: data.city, postcode: data.postcode || "", customers: [], former: true };
+    if (!town.customers.includes(data.name || row.code)) town.customers.push(data.name || row.code);
+    added.set(key, town);
+  }
+  return [...towns, ...added.values()];
+}
+
 // The search itself (no database): towns -> points -> shops within the
 // radius of the nearest customer town. `locate` finds a town's point;
 // `progress` is told how far it is.
@@ -836,7 +855,7 @@ export async function searchLeads({ towns, known, radiusKm, kinds, locate = look
   for (const [index, town] of towns.entries()) {
     try {
       const point = await locate(town);
-      if (point) points.push({ ...point, country: town.country, city: town.city, customers: town.customers });
+      if (point) points.push({ ...point, country: town.country, city: town.city, customers: town.customers, former: Boolean(town.former) });
       else problems.push(`Town not found: ${town.city} (${town.country})`);
     } catch (error) {
       problems.push(`${town.city}: ${error instanceof Error ? error.message : error}`);
@@ -871,7 +890,7 @@ export async function searchLeads({ towns, known, radiusKm, kinds, locate = look
         if (!best || best.km > radiusKm) continue;
         if (known.has(plainName(lead.name))) { skipped += 1; continue; }
         if (!leads.has(lead.source_ref)) {
-          leads.set(lead.source_ref, { ...lead, country: best.point.country, near_customer: text(`${best.point.customers.slice(0, 3).join(", ")} (${townLabel(best.point.city)})`, 300), near_km: Math.round(best.km * 10) / 10 });
+          leads.set(lead.source_ref, { ...lead, country: best.point.country, near_customer: text(`${best.point.former ? "former customer " : ""}${best.point.customers.slice(0, 3).join(", ")} (${townLabel(best.point.city)})`, 300), near_km: Math.round(best.km * 10) / 10 });
         }
       }
     } catch (error) {
@@ -937,14 +956,20 @@ async function saveLeads(leadList, by) {
   return result;
 }
 
-async function runLeadSearch({ radiusKm, kinds, countries, by }) {
+async function runLeadSearch({ radiusKm, kinds, countries, around = "customers", by }) {
   Object.assign(leadJob, { running: true, started_at: new Date().toISOString(), finished_at: "", by, step: "Finding our customers' towns", towns: 0, towns_done: 0, centres: 0, centres_done: 0, found: 0, added: 0, updated: 0, skipped: 0, error: "", problems: [] });
   try {
     const [cards, accounts] = await Promise.all([
       dbQuery("SELECT code, country, data FROM sales_customer_cards"),
       dbQuery("SELECT id, name, status, city, postcode, country, source_ref FROM sales_accounts"),
     ]);
-    const { towns, known } = collectLeadTowns(cards.rows, accounts.rows, countries);
+    const collected = collectLeadTowns(cards.rows, accounts.rows, countries);
+    const { known } = collected;
+    let towns = around === "former" ? [] : collected.towns;
+    if (around !== "customers") {
+      const formers = (await dbQuery("SELECT code, country, data FROM sales_former_customers")).rows;
+      towns = addFormerLeadTowns(towns, formers, countries, await carrierDetector());
+    }
     const found = await searchLeads({ towns, known, radiusKm, kinds, locate: townPoint, progress: (update) => Object.assign(leadJob, update) });
     leadJob.problems = found.problems;
     leadJob.step = "Saving the possible customers";
@@ -1302,7 +1327,8 @@ export function createSalesRoutes({ sendJson, readRequestJson, requirePermission
             sendJson(res, 400, { error: "Choose at least one kind of shop and one country" });
             return true;
           }
-          runLeadSearch({ radiusKm, kinds, countries, by }).catch(() => {});
+          const around = ["customers", "former", "both"].includes(body?.around) ? body.around : "customers";
+          runLeadSearch({ radiusKm, kinds, countries, around, by }).catch(() => {});
           sendJson(res, 200, { job: leadJob });
           return true;
         }
