@@ -2105,6 +2105,11 @@ function countStateRecords(fileName, payload) {
   if (fileName === "ukdocs-state.json") {
     return (Array.isArray(payload.print_collections) ? payload.print_collections.length : 0) + (Array.isArray(payload.customers) ? payload.customers.length : 0);
   }
+  // Only points to the uploaded planning / split file: one record per upload
+  // (not the 5 fields of each -- removing both uploads is a normal action).
+  if (fileName === "expedition-stickers.json") {
+    return (payload.planning_file ? 1 : 0) + (payload.split_file ? 1 : 0);
+  }
   let count = 0;
   for (const value of Object.values(payload)) {
     if (Array.isArray(value)) count += value.length;
