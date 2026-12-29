@@ -410,6 +410,15 @@ async function placeFormerTowns() {
     formerGeoJob.finished_at = new Date().toISOString();
   }
 }
+// Towns still to look up after a restart (or a lookup that failed): tried
+// again when the customer list is opened -- not more than every 30 minutes.
+function resumeFormerTowns() {
+  if (formerGeoJob.running) return;
+  const last = Date.parse(formerGeoJob.finished_at || "") || 0;
+  if (last && Date.now() - last < 30 * 60 * 1000) return;
+  formerGeoJob.finished_at = new Date().toISOString();
+  placeFormerTowns().catch((error) => console.error("Former customer towns:", error?.message || error));
+}
 async function importRelationList(textValue, fileName, by) {
   const rows = parseConnectRelationList(textValue);
   if (!rows.length) throw new Error("No customers found in the relation list");
@@ -1253,6 +1262,7 @@ export function createSalesRoutes({ sendJson, readRequestJson, requirePermission
       // ---- Customers (PT / ES): the table + map, and the card upload
       if (pathname === "/api/sales/customers" && method === "GET") {
         sendJson(res, 200, await buildCustomerList({ connectCustomers: ptCustomers, customerFigures, fresh: url.searchParams.get("fresh") === "1" }));
+        resumeFormerTowns();
         return true;
       }
       // "Not the same shop": a former customer wrongly matched with a possible customer.
