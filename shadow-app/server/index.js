@@ -6285,6 +6285,50 @@ async function summarizeFustReferenceActionsByCarrier(date) {
   return { date, carriers, unmatched_codes: unmatchedCodes, unmatched_details: unmatchedDetails };
 }
 
+// One state per day for the import calendar (same rules as the summary and
+// the import: ready = DC-Actual landed; imported = its fust-api action for
+// that day exists and has the same figures).
+function fustReferenceDayOf(value) {
+  if (value instanceof Date) {
+    const pad = (number) => String(number).padStart(2, "0");
+    return `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}`;
+  }
+  return String(value || "").slice(0, 10);
+}
+async function fustReferenceImportCalendar(from, to) {
+  const rows = await rematchFustReferenceRows(await getFustReferenceActions({ from, to }));
+  const actions = new Map((await readFustActions().catch(() => []))
+    .filter((action) => isFustApiImportedAction(action) && !action.deleted)
+    .map((action) => [String(action.id || "").trim(), action]));
+  const byDay = new Map();
+  for (const row of rows) {
+    const day = fustReferenceDayOf(row.action_date);
+    if (!byDay.has(day)) byDay.set(day, []);
+    byDay.get(day).push(row);
+  }
+  const days = {};
+  for (const [day, dayRows] of byDay) {
+    const groups = groupFustReferenceActionsByCarrier(dayRows);
+    let imported = 0;
+    let changed = 0;
+    let waiting = 0;
+    for (const group of groups.values()) {
+      const action = actions.get(createFustApiReferenceActionId(group.match_key, day));
+      if (!action || String(action.action_date || "").slice(0, 10) !== day) { waiting += 1; continue; }
+      const differs = Object.keys(group.metrics || {}).some((key) => Number(action.metrics?.[key] || 0) !== Number(group.metrics[key] || 0));
+      if (differs) changed += 1; else imported += 1;
+    }
+    const pendingCodes = dayRows.filter((row) => row.matched_by && !fustReferenceActionIsReady(row) && !fustReferenceActionNothingPlanned(row)).length;
+    const unmatchedCodes = dayRows.filter((row) => !row.matched_by).length;
+    const ready = groups.size;
+    days[day] = {
+      ready, imported, changed, waiting, pending_codes: pendingCodes, unmatched_codes: unmatchedCodes,
+      status: !ready ? (pendingCodes ? "pending" : "empty") : waiting || changed ? "open" : "done",
+    };
+  }
+  return days;
+}
+
 // Turns matched fust_reference_actions rows for one day into real OUT
 // actions -- one per matched customer, codes summed together (a carrier can
 // cover several codes for the same customer). Unlike the Excel import, these
@@ -31356,6 +31400,31 @@ async function handleApi(req, res, url) {
   // still-pending (carrier resolved but only DC-Planning so far) -- lets
   // staff see and pick specific carriers before anything is actually
   // created, instead of the all-or-nothing create-out-actions below.
+  // Calendar for the selective import: per day of the range, how many
+  // carriers are ready, how many of those are imported (and unchanged since),
+  // how many still wait (new or changed), and codes still pending / unmatched.
+  if (url.pathname === "/api/fust/reference-import/calendar" && req.method === "GET") {
+    if (!requireAnyPermission(res, requestUser, [PERMISSIONS.FUST_OVERVIEW, PERMISSIONS.FUST_MANAGE])) {
+      return;
+    }
+    if (!isDatabaseEnabled()) {
+      sendJson(res, 200, { days: {}, database_enabled: false });
+      return;
+    }
+    const from = String(url.searchParams.get("from") || "").slice(0, 10);
+    const to = String(url.searchParams.get("to") || "").slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || to < from || (Date.parse(to) - Date.parse(from)) > 62 * 86400000) {
+      sendJson(res, 400, { error: "from / to (YYYY-MM-DD, at most 62 days) are required" });
+      return;
+    }
+    try {
+      sendJson(res, 200, { from, to, days: await fustReferenceImportCalendar(from, to), database_enabled: true });
+    } catch (error) {
+      sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
+    }
+    return;
+  }
+
   if (url.pathname === "/api/fust/reference-import/summary" && req.method === "GET") {
     if (!requireAnyPermission(res, requestUser, [PERMISSIONS.FUST_OVERVIEW, PERMISSIONS.FUST_MANAGE])) {
       return;

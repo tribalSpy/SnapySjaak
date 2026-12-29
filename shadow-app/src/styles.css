@@ -6223,3 +6223,21 @@ td.ik-grower-cheap { background: rgba(0, 158, 115, 0.16); color: #3ddc97; font-w
 .sm-map-lead.former { fill: #14b8a6; }
 .sm-key.former { background: #14b8a6; width: 8px; height: 8px; }
 .sm-status.former { background: rgba(20,184,166,0.2); }
+
+/* Fust Planning › import calendar */
+.fust-cal { margin: 10px 0; max-width: 560px; }
+.fust-cal-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 6px; }
+.fust-cal-head .link-button { font-size: 1.2rem; padding: 0 6px; }
+.fust-cal-legend { display: flex; flex-wrap: wrap; gap: 10px; margin-left: auto; font-size: 0.8rem; opacity: 0.85; }
+.fust-cal-key { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 4px; vertical-align: middle; }
+.fust-cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; }
+.fust-cal-dow { font-size: 0.75rem; text-align: center; opacity: 0.6; }
+.fust-cal-day { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 42px; padding: 2px; border-radius: 6px;
+  border: 1px solid rgba(127,127,127,0.25); background: rgba(127,127,127,0.06); cursor: pointer; font-size: 0.9rem; line-height: 1.1; }
+.fust-cal-day small { font-size: 0.7rem; opacity: 0.85; }
+.fust-cal-day.done, .fust-cal-key.done { background: rgba(22,163,74,0.35); border-color: rgba(22,163,74,0.7); }
+.fust-cal-day.open, .fust-cal-key.open { background: rgba(234,179,8,0.38); border-color: rgba(202,138,4,0.85); }
+.fust-cal-day.pending, .fust-cal-key.pending { background: rgba(59,130,246,0.18); border-color: rgba(59,130,246,0.5); }
+.fust-cal-day.today { box-shadow: inset 0 0 0 1px currentColor; }
+.fust-cal-day.on { outline: 2px solid #2a78d6; outline-offset: 1px; font-weight: 700; }
+.fust-cal-day:hover { filter: brightness(1.12); }

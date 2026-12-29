@@ -17285,6 +17285,65 @@ function fustReferenceRowStatus(row) {
 const FUST_REFERENCE_STATUS_LABEL = { unmatched: "Unmatched", pending: "Pending data", ready: "Ready", not_planned: "Nothing planned" };
 const FUST_REFERENCE_STATUS_TONE = { unmatched: "danger", pending: "info", ready: "success", not_planned: "muted" };
 
+// Import calendar: one month, each day coloured by its import state --
+// green all ready carriers imported, yellow still something to import (new
+// or changed since), blue only data still coming (nothing ready yet), grey
+// nothing that day. Click a day to open it in the import table.
+const FUST_CAL_LABEL = { done: "all imported", open: "still to import", pending: "data still coming", empty: "" };
+function FustImportCalendar({ month, onMonth, days, selected, onPick, loading }) {
+  const [year, monthNumber] = month.split("-").map(Number);
+  const first = new Date(year, monthNumber - 1, 1);
+  const daysInMonth = new Date(year, monthNumber, 0).getDate();
+  const lead = (first.getDay() + 6) % 7;
+  const pad = (number) => String(number).padStart(2, "0");
+  const shift = (delta) => {
+    const next = new Date(year, monthNumber - 1 + delta, 1);
+    onMonth(`${next.getFullYear()}-${pad(next.getMonth() + 1)}`);
+  };
+  const today = new Date();
+  const todayIso = `${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`;
+  const cells = [...Array(lead).fill(null), ...Array.from({ length: daysInMonth }, (_, index) => `${month}-${pad(index + 1)}`)];
+  const counts = Object.entries(days || {}).filter(([day]) => day.startsWith(month)).reduce((all, [, entry]) => ({ ...all, [entry.status]: (all[entry.status] || 0) + 1 }), {});
+  return (
+    <div className="fust-cal">
+      <div className="fust-cal-head">
+        <button type="button" className="link-button" onClick={() => shift(-1)} aria-label="Previous month">‹</button>
+        <strong>{first.toLocaleDateString("en-GB", { month: "long", year: "numeric" })}</strong>
+        <button type="button" className="link-button" onClick={() => shift(1)} aria-label="Next month">›</button>
+        {loading && <span className="muted">loading…</span>}
+        <span className="fust-cal-legend">
+          <span><i className="fust-cal-key open" /> still to import{counts.open ? ` (${counts.open})` : ""}</span>
+          <span><i className="fust-cal-key done" /> all imported{counts.done ? ` (${counts.done})` : ""}</span>
+          <span><i className="fust-cal-key pending" /> data still coming</span>
+        </span>
+      </div>
+      <div className="fust-cal-grid">
+        {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((name) => <div key={name} className="fust-cal-dow">{name}</div>)}
+        {cells.map((day, index) => {
+          if (!day) return <div key={`x${index}`} />;
+          const entry = days?.[day] || { status: "empty" };
+          const title = entry.status === "empty" ? "Nothing to import" : [
+            FUST_CAL_LABEL[entry.status],
+            entry.ready ? `${entry.imported} of ${entry.ready} carrier(s) imported` : "",
+            entry.changed ? `${entry.changed} changed since the import` : "",
+            entry.waiting ? `${entry.waiting} not imported yet` : "",
+            entry.pending_codes ? `${entry.pending_codes} code(s) still waiting for DC-Actual` : "",
+            entry.unmatched_codes ? `${entry.unmatched_codes} code(s) without a carrier in the table` : "",
+          ].filter(Boolean).join(" · ");
+          return (
+            <button type="button" key={day} title={title}
+              className={`fust-cal-day ${entry.status}${day === selected ? " on" : ""}${day === todayIso ? " today" : ""}`}
+              onClick={() => onPick(day)}>
+              <span>{Number(day.slice(8))}</span>
+              {entry.ready > 0 && <small>{entry.imported}/{entry.ready}</small>}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function FustReferenceActions({ canManage }) {
   const [fromDate, setFromDate] = useState(() => daysAgoIso(6));
   const [toDate, setToDate] = useState(() => todayIso());
@@ -17303,6 +17362,22 @@ function FustReferenceActions({ canManage }) {
   const [importResults, setImportResults] = useState([]);
   const [summaryLoading, setSummaryLoading] = useState(false);
   const [selectedKeys, setSelectedKeys] = useState(() => new Set());
+  const [calendarMonth, setCalendarMonth] = useState(() => String(createDate || "").slice(0, 7));
+  const [calendarDays, setCalendarDays] = useState({});
+  const [calendarLoading, setCalendarLoading] = useState(false);
+  const loadCalendar = useCallback(() => {
+    if (!/^\d{4}-\d{2}$/.test(calendarMonth)) return;
+    const [year, month] = calendarMonth.split("-").map(Number);
+    const last = new Date(year, month, 0).getDate();
+    setCalendarLoading(true);
+    apiJson(`/api/fust/reference-import/calendar?from=${calendarMonth}-01&to=${calendarMonth}-${String(last).padStart(2, "0")}`)
+      .then((payload) => setCalendarDays(payload.days || {}))
+      .catch(() => setCalendarDays({}))
+      .finally(() => setCalendarLoading(false));
+  }, [calendarMonth]);
+  useEffect(() => { loadCalendar(); }, [loadCalendar]);
+  // A date picked in another month (date field) turns the calendar there.
+  useEffect(() => { if (/^\d{4}-\d{2}/.test(createDate || "")) setCalendarMonth(createDate.slice(0, 7)); }, [createDate]);
 
   function loadSummary() {
     setSummaryLoading(true);
@@ -17404,6 +17479,7 @@ function FustReferenceActions({ canManage }) {
       setMessage(`OUT actions for ${createDate}: created ${summary.created}, updated ${summary.updated}, skipped ${summary.skipped || 0}, removed ${summary.removed || 0}, failed ${summary.failed} (${summary.unmatched} not-ready or unmatched code row(s) left out).`);
       setRefreshKey((current) => current + 1);
       loadSummary();
+      loadCalendar();
     } catch (createError) {
       setError(createError.message);
     } finally {
@@ -17454,6 +17530,8 @@ function FustReferenceActions({ canManage }) {
               {creatingActions ? "Importing..." : `Import selected (${selectedKeys.size})`}
             </button>
           </div>
+          <FustImportCalendar month={calendarMonth} onMonth={setCalendarMonth} days={calendarDays} selected={createDate} loading={calendarLoading}
+            onPick={(day) => setCreateDate(day)} />
           {/* The result right here (the page-wide notice is far below the lists). */}
           {message && <div className="notice success">{message}</div>}
           {error && <div className="notice danger">{error}</div>}
