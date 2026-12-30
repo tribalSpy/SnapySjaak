@@ -13228,6 +13228,32 @@ function inkoopResultOnDay(result, date) {
   return out;
 }
 
+// A lot that window split over several invoice lines (45248280: 7 x 20 =
+// 80 + 60 for two lines of 17-12) comes back from those pairs in its parts:
+// put together again to the one lot (its pieces and value), or it shows as
+// "4 x 20" twice and a link counts only one part (18-12, Sassen).
+function inkoopMergeLotParts(result) {
+  const rows = result?.only_in_erp;
+  if (!Array.isArray(rows) || !rows.some((row) => row?.paired_on_other_day)) return result;
+  const merged = [];
+  const byLot = new Map();
+  for (const row of rows) {
+    const lot = String(row?.lot ?? "").trim();
+    if (!row?.paired_on_other_day || !lot) { merged.push(row); continue; }
+    const key = `${lot}|${String(row?.date || "").slice(0, 10)}`;
+    const seen = byLot.get(key);
+    if (!seen) {
+      const copy = { ...row };
+      byLot.set(key, copy);
+      merged.push(copy);
+      continue;
+    }
+    seen.pieces = Math.round(((Number(seen.pieces) || 0) + (Number(row.pieces) || 0)) * 1000) / 1000;
+    seen.t_price = Math.round(((parseFloat(seen.t_price) || 0) + (parseFloat(row.t_price) || 0)) * 100) / 100;
+  }
+  return merged.length === rows.length ? result : { ...result, only_in_erp: merged };
+}
+
 // A lot of this day that this day's window paired with an invoice line of
 // another day (a pair by supplier belongs to the line's day) is only kept
 // there when that day's own window paired it the same way. Each day has its
@@ -13259,7 +13285,7 @@ async function inkoopResultOnDayKept(match, date) {
     }
     const extra = candidates.filter((item) => !present.has(`${item.lot}|${item.lineDay}`) && !already.has(item.lot))
       .map((item) => ({ ...item.erp, paired_on_other_day: item.lineDay }));
-    return extra.length ? { ...onDay, only_in_erp: [...(onDay.only_in_erp || []), ...extra] } : onDay;
+    return extra.length ? inkoopMergeLotParts({ ...onDay, only_in_erp: [...(onDay.only_in_erp || []), ...extra] }) : onDay;
   } catch (error) {
     console.warn(`Inkoop ${date}: checking the lots paired on other days failed:`, error instanceof Error ? error.message : error);
     return onDay;
@@ -14300,7 +14326,8 @@ async function loadStoredInkoopDays(state, from, to) {
     if (!row.result) return { ...inkoopEmptyDayBundle(date, maps), status: row.status, stale: true, computed: false };
     return {
       date,
-      result: row.result,
+      // Days stored before the lot parts were put together: the same here.
+      result: inkoopMergeLotParts(row.result),
       aggregateContext: { ...maps, aggregateResult: deserializeInkoopAggregate(row.aggregate) },
       status: row.status,
       stale: row.status !== "ready" || row.fingerprint !== fingerprint,
