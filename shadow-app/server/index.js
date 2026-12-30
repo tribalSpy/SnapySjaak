@@ -14094,7 +14094,8 @@ async function storeInkoopDaySummaryFromBundle(bundle, fingerprint) {
 // in the background).
 // 2: a matched line with the same money both sides (pieces per bunch vs
 // per stem) is no issue.
-const INKOOP_ISSUES_STORE_VERSION = 2;
+// 3: a lot split over lines of another day is one lot again (45248280).
+const INKOOP_ISSUES_STORE_VERSION = 3;
 
 // A day's issues as they are stored: built from the day exactly as it is
 // read back from storage (its own part of the aggregate), every line (the
