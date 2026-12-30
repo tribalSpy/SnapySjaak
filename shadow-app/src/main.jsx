@@ -452,7 +452,10 @@ async function apiJsonRequest(path, options = {}) {
     });
   }
   if (!response.ok) {
-    throw new Error(payload.error || `Request failed with ${response.status}`);
+    const failure = new Error(payload.error || `Request failed with ${response.status}`);
+    failure.status = response.status;
+    failure.payload = payload;
+    throw failure;
   }
   return payload;
 }
@@ -30134,11 +30137,29 @@ function inkoopDetectiveLotText(lot) {
 }
 
 // Link invoice line(s) and lot(s) by hand -- the comparison uses it first.
+// Lines and lots days apart: the server asks first (10-12 lines on 18-12's
+// lots took two days' own lots) -- saved only when confirmed here.
 async function inkoopSaveManualPair({ lineIds, lots, dates, note, source }) {
-  return apiJson("/api/inkoop/manual-pairs", {
+  const send = (confirmFarDays) => apiJson("/api/inkoop/manual-pairs", {
     method: "POST",
-    body: JSON.stringify({ invoice_line_ids: lineIds, lots, dates, note, source }),
+    body: JSON.stringify({ invoice_line_ids: lineIds, lots, dates, note, source, ...(confirmFarDays ? { confirm_far_days: true } : {}) }),
   });
+  try {
+    return await send(false);
+  } catch (saveError) {
+    if (saveError?.status !== 409 || !saveError.payload?.confirm_far_days) throw saveError;
+    if (!window.confirm(saveError.message)) throw new Error(`Not linked: lines and lots ${saveError.payload.gap_days} days apart.`);
+    return send(true);
+  }
+}
+
+// A link by hand whose days lie further apart than the server allows
+// without asking (INKOOP_HAND_LINK_MAX_DAYS = 3): days apart, else 0.
+function inkoopPairDaysApart(pair) {
+  const days = (pair?.dates || []).filter(Boolean).sort();
+  if (days.length < 2) return 0;
+  const apart = Math.round((Date.parse(days[days.length - 1]) - Date.parse(days[0])) / 86400000);
+  return apart > 3 ? apart : 0;
 }
 
 function InkoopDetectiveSuggestionRow({ item, lineById, lotByNumber, accepted, saved, onAccept, reason }) {
@@ -30362,7 +30383,10 @@ function InkoopManualPairsCard({ from, to, refreshKey, onChanged, grower = "" })
           <tbody>
             {shown.map((pair) => (
               <tr key={pair.id}>
-                <td>{(pair.dates || []).map(inkoopShortDate).join(", ")}</td>
+                <td>
+                  {(pair.dates || []).map(inkoopShortDate).join(", ")}
+                  {inkoopPairDaysApart(pair) ? <div className="ik-far-link" title="The comparison pairs a line only with lots of its own day or close to it -- lots this far away usually belong to that day's own invoice lines, which then show as open.">⚠ {inkoopPairDaysApart(pair)} days apart: check</div> : null}
+                </td>
                 <td>{(pair.growers || []).join(", ")}</td>
                 <td title={pair.invoice_line_ids.join(", ")}>{pair.line_text || pair.invoice_line_ids.join(", ")}</td>
                 <td title={pair.lots.join(", ")}>{pair.lots.join(", ")}{pair.lot_text ? <div className="muted">{pair.lot_text}</div> : null}</td>

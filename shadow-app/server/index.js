@@ -13203,6 +13203,9 @@ const INKOOP_ERP_ANCHORED_LISTS = new Set(["matched_ok", "matched_mismatch", "on
 // Four days either side: an invoice over a weekend (Friday purchase,
 // Monday invoice) still finds its ERP row.
 const INKOOP_DAY_TOLERANCE_DAYS = 4;
+// A link by hand whose invoice line(s) and lot(s) are more days apart than
+// this is asked again (Friday's lines with Monday's lots = 3 is fine).
+const INKOOP_HAND_LINK_MAX_DAYS = 3;
 // Processing (Koning painting) is followed from here: our flowers sent and
 // the lots back are matched from this day on, whatever period is shown.
 const INKOOP_PROCESSING_HISTORY_START = "2026-11-01";
@@ -34118,6 +34121,29 @@ async function handleApi(req, res, url) {
         ...body, id: crypto.randomUUID(), by: requestUser.username, at: new Date().toISOString(),
       }]);
       if (!pair) throw new Error("Choose at least one invoice line and one Connect lot");
+      // Lines and lots days apart (10-12 invoice lines on 23 lots of 18-12,
+      // linked 21-12: same pieces and €, but another day's lots -- 18-12 and
+      // 21-12 lost their own lots): asked once more before it is saved.
+      if (body?.confirm_far_days !== true) {
+        const [lineRows, lotDays] = await Promise.all([
+          getInkoopInvoiceLinesByIds(pair.invoice_line_ids).catch(() => []),
+          getInkoopErpDatesForLots(pair.lots.filter((lot) => /^\d{1,18}$/.test(lot))).catch(() => ({ from: "", to: "" })),
+        ]);
+        const lineDays = lineRows.map((row) => row.invoice_date).filter(Boolean).sort();
+        if (lineDays.length && lotDays.from && lotDays.to) {
+          const daysBetween = (left, right) => Math.round((Date.parse(right) - Date.parse(left)) / 86400000);
+          const gap = Math.max(0, daysBetween(lineDays[lineDays.length - 1], lotDays.from), daysBetween(lotDays.to, lineDays[0]));
+          if (gap > INKOOP_HAND_LINK_MAX_DAYS) {
+            const span = (from, to) => (from === to ? from : `${from} – ${to}`);
+            sendJson(res, 409, {
+              confirm_far_days: true, gap_days: gap,
+              error: `The invoice line(s) are of ${span(lineDays[0], lineDays[lineDays.length - 1])}, the lot(s) of ${span(lotDays.from, lotDays.to)}: ${gap} days apart. `
+                + `The comparison itself pairs a line only with lots of its own day or close to it. Lots this far away usually belong to that other day's invoice lines, which then lose them. Link anyway?`,
+            });
+            return;
+          }
+        }
+      }
       const state = await readInkoopState();
       const lineIds = new Set(pair.invoice_line_ids);
       const lots = new Set(pair.lots);
