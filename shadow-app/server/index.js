@@ -11538,6 +11538,89 @@ function matchInkoopVeilingLines(erpRows, invoices, supplierMap = {}, supplierNa
   combinedEvidence(onlyInInvoice, { identicalTies: true });
   combinedEvidence(supplierNotLinked, { identicalTies: true });
 
+  // A day that balances, split wrong: the brief number in Connect put a lot
+  // on the wrong line (23-12 Zentoo Altaj: lot 45277846 of 2800 on FBV60KA
+  // 1820, FBV60GA 3500 open, lot 45272665 of 2520 free; 10-12: lot 45208210
+  // of 3500 on FBK8TJA 420, the pool 3080 short on FBK8SAA). The same
+  // grower, day, product, price and box size: the pairs that differ, the
+  // open lines and that day's free lots together exactly the same pieces
+  // and euros -- one group match, each line its own pieces and value.
+  // Never lines linked by hand, another price, or another day's lots.
+  const dayRebalance = () => {
+    const keyOf = (item) => {
+      const resolved = resolveInkoopSupplierCode(item?.supplier_gln, item?.supplier_fh_number, item?.supplier_name, supplierMap, supplierNameMap, manualLinks, supplierFhMap);
+      const codes = [...new Set([...resolved.codes, ...String(item?.supplier_code || "").split(/[/+]/)].map((code) => normalizeInkoopKey(code)).filter(Boolean))].sort();
+      const product = normalizeInkoopKey(item?.vbn_code) || normalizeInkoopKey(item?.description);
+      if (!codes.length || !product || !(Number(item?.quantity) > 0) || !(Number(item?.unit_price) > 0)) return null;
+      return { codes, key: [codes.join("/"), normalizeUkdocsText(item?.invoice_date).slice(0, 10), Number(item.unit_price).toFixed(3), inkoopMatchBoxSize(item) || "", product].join("|") };
+    };
+    const groups = new Map();
+    const add = (item, kind) => {
+      const found = keyOf(item);
+      if (!found) return;
+      if (!groups.has(found.key)) groups.set(found.key, { codes: new Set(found.codes), pairs: [], open: [] });
+      groups.get(found.key)[kind].push(item);
+    };
+    for (const item of matchedMismatch) {
+      const lot = item?.erp_row;
+      if (!lot || item.manual_pair_id || item.pool_surplus || item.afgemeld_trnum || item.matched_as_correction || item.confirmed_return
+        || /^linked by hand/i.test(String(item.supplier_match_type || ""))) continue;
+      if ((item.diffs || []).some((diff) => diff.field === "unit_price") || !priceFits(lot, item.unit_price)) continue;
+      if (String(lot.date || "").slice(0, 10) !== normalizeUkdocsText(item.invoice_date).slice(0, 10)) continue;
+      add(item, "pairs");
+    }
+    if (!groups.size) return;
+    for (const item of onlyInInvoice) add(item, "open");
+    const sum = (rows, field) => rows.reduce((total, row) => total + (parseFloat(row?.[field]) || 0), 0);
+    const freeRows = [...new Set([...erpByPav.values(), ...erpBySupplierCode.values()].flat())].filter((row) => !consumedErpRows.has(row));
+    for (const group of groups.values()) {
+      if (!group.pairs.length || group.pairs.length + group.open.length < 2) continue;
+      const sample = group.pairs[0];
+      const day = normalizeUkdocsText(sample.invoice_date).slice(0, 10);
+      const perBox = inkoopMatchBoxSize(sample);
+      const lines = [...group.pairs, ...group.open];
+      const linePieces = sum(lines, "quantity");
+      const lineValue = sum(lines, "total");
+      const pairPieces = group.pairs.reduce((total, item) => total + (Number(item.erp_row.pieces) || 0), 0);
+      const pairValue = group.pairs.reduce((total, item) => total + (parseFloat(item.erp_row.t_price) || 0), 0);
+      const free = freeRows.filter((row) => String(row?.date || "").slice(0, 10) === day
+        && [row?.suppl, row?.avc, row?.transp, resolveErpRowSupplierCode(row, validSupplierCodes)].some((code) => group.codes.has(normalizeInkoopKey(code)))
+        && priceFits(row, sample.unit_price) && Number(row.pieces) > 0
+        && (!perBox || !(Number(row?.cont) > 0) || Number(row.cont) === perBox)
+        && inkoopLotNameScore(sample, row) > 0);
+      const wanted = linePieces - pairPieces;
+      let lots = [];
+      if (Math.abs(wanted) <= INKOOP_MATCH_TOLERANCE) lots = [];
+      else if (wanted > 0 && free.length && !inkoopValuesDiffer(sum(free, "pieces"), wanted)) lots = free;
+      else if (wanted > 0 && free.length && free.length <= 14) lots = findInkoopPiecesCombination(free, wanted) || null;
+      else lots = null;
+      if (!lots) continue;
+      const lotValue = pairValue + sum(lots, "t_price");
+      if (inkoopValuesDiffer(pairPieces + sum(lots, "pieces"), linePieces) || Math.abs(lotValue - lineValue) > 0.05) continue;
+      const lotNumbers = [...new Set([
+        ...group.pairs.flatMap((item) => (item.split_lots?.length ? item.split_lots : String(item.erp_row.lot ?? "").split("+")).map((lot) => String(lot).trim())),
+        ...lots.map((row) => String(row.lot)),
+      ].filter(Boolean))];
+      const firstLot = group.pairs[0].erp_row;
+      const note = `day balances: ${lines.length} invoice line(s) = ${lotNumbers.length} lot(s) (same grower, product, price, day; ${linePieces} pieces, € ${Math.round(lineValue * 100) / 100})`;
+      for (const row of lots) consumedErpRows.add(row);
+      for (const item of group.pairs) matchedMismatch.splice(matchedMismatch.indexOf(item), 1);
+      for (const item of group.open) onlyInInvoice.splice(onlyInInvoice.indexOf(item), 1);
+      for (const line of lines) {
+        const { diffs, erp_row: ownLot, ...base } = line;
+        matchedOk.push({
+          ...base,
+          supplier_code: line.supplier_code || resolveErpRowSupplierCode(ownLot || lots[0] || firstLot, validSupplierCodes),
+          supplier_match_type: note,
+          erp_row: { ...firstLot, lot: lotNumbers.join("+"), pieces: Number(line.quantity), t_price: Number(line.total) },
+          matched_as_group: true,
+          split_lots: lotNumbers,
+        });
+      }
+    }
+  };
+  dayRebalance();
+
   // Unconsumed rows from both pools are genuine "recorded but nothing
   // claimed it" gaps -- a supplier-code-keyed row (Handel/AI2 lines with no
   // real PAV) that no invoice line ever matched is exactly as real a gap as
@@ -13853,7 +13936,12 @@ const INKOOP_EMPTY_DAY_BUCKET = {
 // 2026-12-03b: the WW codes too.
 // 2026-12-04a: a hand link of a processor's invoice (Koning) with its return
 // lots (KONPAK), same pieces, the lots dearer: matched ("processing").
-const INKOOP_MATCH_RULES_VERSION = "2026-12-08a";
+// 2026-12-30a: a day that balances but was split wrong (a lot's brief number
+// on the wrong line) is one group match: the grower's differing pairs, open
+// lines and free lots of that day, product, price and box size together
+// exactly the same pieces and euros (Zentoo Altaj 10-12 and 23-12; Ten Have
+// EUPHOR P NOBLESSE 07-12 and 09-12: one lot of 12 for two lines of 6).
+const INKOOP_MATCH_RULES_VERSION = "2026-12-30a";
 
 function inkoopStateFingerprint(state) {
   return crypto.createHash("sha1").update(JSON.stringify([
