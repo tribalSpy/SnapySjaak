@@ -33706,6 +33706,75 @@ async function handleApi(req, res, url) {
     return;
   }
 
+  // "≈ balanced by the grower's day total": what the total counted. The
+  // grower's Connect lots and invoice lines of that day as the grower-day
+  // totals count them -- a lot can count for the grower through its invoice
+  // line's brief number or its Aanv. while Connect books it under another
+  // code (a pool): then it is not in "This grower" -- shown here with the
+  // code it is under and whether it is linked already.
+  if (url.pathname === "/api/inkoop/balanced-by" && req.method === "GET") {
+    if (!requirePermission(res, requestUser, PERMISSIONS.INKOOP_VIEW)) {
+      return;
+    }
+    try {
+      const date = inkoopIsoDate(url.searchParams.get("date"));
+      const wanted = normalizeUkdocsText(url.searchParams.get("grower"));
+      if (!date || !wanted) throw new Error("date and grower are required");
+      const product = normalizeInkoopProductName(url.searchParams.get("description"));
+      const state = await readInkoopState();
+      const window = inkoopDayWindow(date);
+      if (heavyInkoopReadGone(req, res)) return;
+      const [allErpRows, invoiceRows] = await Promise.all([getInkoopErpLines(window), getInkoopInvoiceLines(window)]);
+      const maps = { supplierMap: state.supplier_map, supplierNameMap: state.supplier_name_map, manualLinks: state.manual_supplier_links, supplierFhMap: state.supplier_fh_map };
+      const matchedLotCodes = await inkoopStoredMatchedLotCodes(window.from, window.to, null, maps);
+      const erpRows = inkoopErpRowsForInvoiceGrowers(excludeInkoopInternalBunchRows(allErpRows, state.supplier_bw_map, inkoopExcludedErpCodes(state), invoiceRows, inkoopHandLinkedLots(state)), invoiceRows, {
+        ...maps,
+        growerOfCode: buildInkoopCodeNameMap(state.supplier_map, state.supplier_name_map, state.supplier_fh_map, state.facturation_groups),
+        nonGrowerCodes: inkoopNonGrowerCodes,
+        matchedLotCodes,
+      });
+      // Named exactly as computeInkoopGrowerDayTotals names them.
+      const validSupplierCodes = new Set([...Object.values(state.supplier_map || {}), ...Object.values(state.supplier_name_map || {}), ...Object.values(state.supplier_fh_map || {})].map((entry) => normalizeInkoopKey(entry?.code)).filter(Boolean));
+      const codeToName = buildInkoopCodeNameMap(state.supplier_map, state.supplier_name_map, state.supplier_fh_map, state.facturation_groups);
+      const growerOfLine = (line) => inkoopGrowerNameForInvoiceLine(line, codeToName, maps.supplierMap, maps.supplierNameMap, maps.manualLinks, maps.supplierFhMap);
+      const same = (name) => normalizeUkdocsText(name).toLowerCase() === wanted.toLowerCase();
+      const lots = [];
+      for (const row of erpRows) {
+        if (String(row?.date || "").slice(0, 10) !== date) continue;
+        const name = row?.matched_invoice_line ? growerOfLine(row.matched_invoice_line) : codeToName.get(resolveErpRowSupplierCode(row, validSupplierCodes));
+        if (!same(name)) continue;
+        const lot = String(row?.lot ?? "").trim();
+        lots.push({
+          lot, description: normalizeUkdocsText(row?.description), pieces: Number(row?.pieces) || 0, value: parseFloat(row?.t_price) || 0,
+          pav: normalizeUkdocsText(row?.pav), suppl: normalizeUkdocsText(row?.suppl), booked_under: normalizeUkdocsText(row?.booked_under),
+          linked: matchedLotCodes.has(lot), same_product: Boolean(product) && normalizeInkoopProductName(row?.description) === product,
+        });
+      }
+      const lines = [];
+      for (const line of invoiceRows) {
+        if (inkoopInvoiceLineIsNotAPurchase(line) || String(line?.invoice_date || "").slice(0, 10) !== date || !same(growerOfLine(line))) continue;
+        lines.push({
+          description: normalizeUkdocsText(line?.description), pieces: Number(line?.quantity) || 0, value: Number(line?.total) || 0,
+          reference_bt: normalizeUkdocsText(line?.reference_bt), invoice_number: normalizeUkdocsText(line?.invoice_number),
+          same_product: Boolean(product) && normalizeInkoopProductName(line?.description) === product,
+        });
+      }
+      const total = (list, onlyProduct) => {
+        const rows = onlyProduct ? list.filter((row) => row.same_product) : list;
+        return { pieces: rows.reduce((sum, row) => sum + row.pieces, 0), value: Math.round(rows.reduce((sum, row) => sum + row.value, 0) * 100) / 100 };
+      };
+      sendJson(res, 200, {
+        date, grower: wanted, product,
+        day: { connect: total(lots, false), invoice: total(lines, false) },
+        product_totals: product ? { connect: total(lots, true), invoice: total(lines, true) } : null,
+        lots, lines,
+      });
+    } catch (error) {
+      sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
+    }
+    return;
+  }
+
   if (url.pathname === "/api/inkoop/grower-lines" && req.method === "GET") {
     if (!requirePermission(res, requestUser, PERMISSIONS.INKOOP_VIEW)) {
       return;

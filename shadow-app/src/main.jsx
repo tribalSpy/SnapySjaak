@@ -25154,6 +25154,7 @@ function InkoopTrackTraceWorkspace({ bar, setBar, overview, company, matchRound 
           }}
           invoiceText={drawer.issue_type !== "gap_erp" ? inkoopInvoiceTranscript(drawer.detail) : ""}
           lotText={drawer.erp_row ? inkoopErpTranscript(drawer.erp_row) : ""}
+          extra={drawer.explained && drawer.grower && issueDay(drawer) ? <InkoopBalancedBy grower={drawer.grower} day={String(issueDay(drawer)).slice(0, 10)} description={drawer.description} /> : null}
           settings={fuSettings}
           onClose={() => setDrawer(null)}
           onSaved={() => setIssueRound((value) => value + 1)}
@@ -25469,7 +25470,59 @@ async function inkoopFollowupFollow(list, changes, label) {
 // The drawer of one line: status, department, category, due date and note,
 // with its history. A move or "resolved" asks for a reason. Shared by the
 // Follow-up menu and Track & Trace.
-function IkFollowupDrawer({ item, invoiceText, lotText, settings, onClose, onSaved }) {
+// "≈ balanced by the grower's day total": what it balances against -- the
+// grower's day as the day totals count it (pieces and money on both sides,
+// the day and this line's product), and the Connect lots counted for the
+// grower that are not linked yet: often booked under another code (a pool,
+// via the brief number), so not in "This grower" -- find them by lot number
+// under Other growers / pools, tick them with this line and Link.
+function InkoopBalancedBy({ grower, day, description }) {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let cancelled = false;
+    setData(null);
+    setError("");
+    apiJson(`/api/inkoop/balanced-by?${new URLSearchParams({ date: day, grower, description: description || "" }).toString()}`)
+      .then((payload) => { if (!cancelled) setData(payload); })
+      .catch((loadError) => { if (!cancelled) setError(loadError.message); });
+    return () => { cancelled = true; };
+  }, [grower, day, description]);
+  if (error) return <div className="notice danger">{error}</div>;
+  if (!data) return <div className="muted">Loading the grower's day…</div>;
+  const round = (value) => Math.round(value * 100) / 100;
+  const sides = (totals) => {
+    const same = round(totals.connect.pieces) === round(totals.invoice.pieces) && Math.abs(totals.connect.value - totals.invoice.value) <= 0.05;
+    return (
+      <>
+        invoice {round(totals.invoice.pieces)} pcs · {formatInkoopEuro(totals.invoice.value)} | Connect {round(totals.connect.pieces)} pcs · {formatInkoopEuro(totals.connect.value)}
+        {same ? <span className="ik-balanced-ok"> ✓ the same</span> : <span className="muted"> (differs)</span>}
+      </>
+    );
+  };
+  const open = (data.lots || []).filter((lot) => !lot.linked).sort((left, right) => Number(right.same_product) - Number(left.same_product));
+  const linked = (data.lots || []).filter((lot) => lot.linked);
+  return (
+    <div className="ik-balanced">
+      <strong>What it balances against ({fustOverviewDate(day)})</strong>
+      <div>Day: {sides(data.day)}</div>
+      {data.product_totals && <div>This product: {sides(data.product_totals)}</div>}
+      <div>Connect lots counted for {grower}, not linked yet ({open.length}):</div>
+      <ul>
+        {open.map((lot) => (
+          <li key={lot.lot} className={lot.same_product ? "ik-balanced-alike" : ""}>
+            Lot <strong>{lot.lot}</strong> · {lot.description} · {round(lot.pieces)} pcs · {formatInkoopEuro(lot.value)}
+            <span className="muted"> · in Connect under {lot.booked_under || lot.suppl || "?"}{lot.pav ? ` · brief ${lot.pav}` : ""}</span>
+          </li>
+        ))}
+        {!open.length && <li className="muted">None -- the line's pieces sit in a linked lot with more pieces than its own line (or the day balances over the other lines).</li>}
+      </ul>
+      <div className="muted small">{linked.length} lot(s) of this day are linked already. Highlighted: the same product. A lot under another code is under "Other growers / pools": search its lot number there, tick it with this line and Link.</div>
+    </div>
+  );
+}
+
+function IkFollowupDrawer({ item, invoiceText, lotText, settings, onClose, onSaved, extra = null }) {
   // What was agreed: as saved; a claim from before it was kept on its own
   // has it in its text ("Claim: Full Credit").
   const claimOf = (line) => ({
@@ -25527,6 +25580,7 @@ function IkFollowupDrawer({ item, invoiceText, lotText, settings, onClose, onSav
       {item.invoice_number && <div>Invoice <InkoopInvoiceLink invoiceNumber={item.invoice_number} /></div>}
       {invoiceText && <div className="ik-inv-text">{invoiceText}</div>}
       {lotText && <div className="ik-con-text">{lotText}</div>}
+      {extra}
       {item.reason && INKOOP_FU_EXTRA_TYPES.includes(item.type) && <div className="muted">{item.reason}</div>}
       {item.credit && <div className="ik-credit-in">✓ {ikRetourCreditText(item.credit)}</div>}
       <div>Difference <InkoopMoneyDiff value={item.money_diff} /> · day {fustOverviewDate(item.day || item.date)}{item.gone ? " · no longer open (matched since)" : ""}</div>

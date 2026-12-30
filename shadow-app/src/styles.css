@@ -6245,3 +6245,8 @@ td.ik-grower-cheap { background: rgba(0, 158, 115, 0.16); color: #3ddc97; font-w
 .sm-webshop { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 12px; }
 .sm-webshop-login { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 10px; border: 1px solid rgba(255, 255, 255, 0.15); border-radius: 8px; }
 .sm-webshop-login code { user-select: all; }
+
+.ik-balanced { display: grid; gap: 4px; padding: 8px 10px; border: 1px solid rgba(250, 204, 21, 0.35); border-radius: 8px; }
+.ik-balanced ul { margin: 0; padding-left: 18px; display: grid; gap: 2px; }
+.ik-balanced-alike { color: #facc15; }
+.ik-balanced-ok { color: #4ade80; }
