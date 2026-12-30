@@ -34212,12 +34212,17 @@ async function handleApi(req, res, url) {
       // Lines and lots days apart (10-12 invoice lines on 23 lots of 18-12,
       // linked 21-12: same pieces and €, but another day's lots -- 18-12 and
       // 21-12 lost their own lots): asked once more before it is saved.
+      const [lineRows, lotDays] = await Promise.all([
+        getInkoopInvoiceLinesByIds(pair.invoice_line_ids).catch(() => []),
+        getInkoopErpDatesForLots(pair.lots.filter((lot) => /^\d{1,18}$/.test(lot))).catch(() => ({ from: "", to: "" })),
+      ]);
+      const lineDays = lineRows.map((row) => row.invoice_date).filter(Boolean).sort();
+      // The link's days: the invoice lines' own and the lots' too, whatever
+      // the page sent (bloombouquet 21-12 lines linked to 22-12 lots kept
+      // only 22-12: the 21-12 day was not compared again and still listed
+      // the lines as open).
+      pair.dates = [...new Set([...pair.dates, ...lineDays, lotDays.from, lotDays.to].filter((date) => inkoopIsoDate(date)))].sort();
       if (body?.confirm_far_days !== true) {
-        const [lineRows, lotDays] = await Promise.all([
-          getInkoopInvoiceLinesByIds(pair.invoice_line_ids).catch(() => []),
-          getInkoopErpDatesForLots(pair.lots.filter((lot) => /^\d{1,18}$/.test(lot))).catch(() => ({ from: "", to: "" })),
-        ]);
-        const lineDays = lineRows.map((row) => row.invoice_date).filter(Boolean).sort();
         if (lineDays.length && lotDays.from && lotDays.to) {
           const daysBetween = (left, right) => Math.round((Date.parse(right) - Date.parse(left)) / 86400000);
           const gap = Math.max(0, daysBetween(lineDays[lineDays.length - 1], lotDays.from), daysBetween(lotDays.to, lineDays[0]));
